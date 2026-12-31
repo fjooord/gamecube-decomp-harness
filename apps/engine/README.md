@@ -37,7 +37,10 @@ The engine removes the temporary home after write-up or interruption.
 If the engine dies, the kernel kills its CLIs. At startup, the engine checks each home's owner PID
 and process start time. It removes abandoned homes that belong to the current user.
 
-The engine serializes tool calls per conversation. Workers see all 16 tools throughout the job.
+The engine serializes tool calls per conversation. Workers see 16 tools throughout the job.
+Images with `/opt/gc/accessor` also offer `test_accessor`. Give it a member such as `TPoint::mValue`
+or a global name, and an existing getter or setter name without parentheses.
+It compares uses across the game in a disposable copy, records one test and stops after 300 seconds.
 A tool that belongs to the other phase returns a one-sentence refusal.
 A reviewer has its own conversation and only six tools. It can call `read`, `grep`, `glob`, `diff`, `draft` and `why`.
 
@@ -120,29 +123,63 @@ Keep databases and exports private. Both contain transcripts and source code.
 
 Workers keep partial gains in the tree and call `finish` for a match, a frame-only partial or when out of ideas.
 Only a passed real check can replace the best patch at `result.check.patch`.
-At 100%, an independent CLI session reviews the patch and its source context through Token Gateway.
+For exact results and eligible partial results, the judge reviews the whole patch. The engine shows edits marked `clearFake` first.
+The flag warns that removing an invented helper at that site changed only the stack.
+Another use of the same helper can change instructions or registers. The judge decides whether to refuse the patch.
+Older journal entries with `by: "rule"` still identify refusals from the former rule.
+For an exact result, a `dead` edit goes to the judge. For each new function absent from the linker map, `edits.sites` lists where
+the edit does nothing and where the same function changes instructions or registers.
+When `helps` is false, removing the edit improves that function. The judge sees this direction even in a summary.
+Those losses give the form no support in `edits.sites`.
+A local read once with only a stack difference adds a warning to the judge's edit facts.
+An independent CLI session reviews the patch and its source context through Token Gateway.
 The reviewer sees the initial instruction differences, stack-only status, worker claim and both versions of the function.
 It gets up to eight distinct sets of changed lines from exact tests on the same job and revision.
 Each test may start on a different intermediate tree. Changes over 1,200 characters are omitted in full.
 `exactTestsOmitted` counts distinct changes left out. The evidence kit also counts skipped examples over 400 characters or beyond three per group.
 When the scorer supplies `warnings` and `evidence`, each list in the judge's `facts` keeps up to 12 complete messages within 2,400 characters.
+The judge also gets the full `falls` list, including the `frame` or `code` change when available.
+When an import provides support, its claim precedes the scorer's counts in the evidence.
+When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
+Imports use the scorer's default because the journal lacks their earlier experiments.
 `warningsOmitted` and `evidenceOmitted` count any messages left out. The worker receives all warnings even on a clue.
-It can inspect the finished game source read-only. Each attempt allows up to 20 inspections, 20 model calls and five minutes.
+It can inspect the finished game source read-only. Each attempt allows up to 20 inspections, 40 model calls and five minutes.
 By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-astra` for Astra at high effort.
-Both workers use a separate Opus 5.6 session at high effort for review.
-`ENGINE_REVIEWER_MODEL` overrides the reviewer choice.
+Opus 5.6 at high effort reads first. `ENGINE_REVIEWER_MODEL` overrides the first reader.
+If it accepts, GPT-6.3 Astra at high effort reads the same input in a fresh session without the first answer.
+This also applies to imports and shared repairs. Only agreement sends a patch to publication.
+A first refusal gives the worker a clue. A second refusal puts the job on hold without feedback or a match.
+If Astra fails twice or the engine stops during its reading, the job stays held with reason `no second reading`.
+The journal saves the patch and available answers. The target stays closed until an audit settles it.
+
+Use `engine held` to list pending jobs and `engine settle JOB accept "reason"` or `engine settle JOB refuse "reason"`.
+Both commands take `--db PATH`. Acceptance queues an import from that job on the current game.
+Use `engine index` first for a batch journal. Changed edits require two new readings.
+Refusal reopens the target and leaves the audit reason as a clue.
 Each review records the CLI version, model, effort, time, tokens and verdict.
 The judge gives a class and states the evidence in its reason. Supported and plausible both mean natural.
-A trick is a nudge. Its forced lines and required hint go to the worker. The lead can see the classes in `status` and the evidence in `job`.
+A trick from the first reader is a nudge. Its forced lines and required hint go to the worker. The lead can see the classes in `status` and the evidence in `job`.
 Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
 
 Set `ENGINE_REVIEW_FACTS` to the folder containing the match evidence kit (`facts.py`, `edits.py`, `source.py` and the
 slot-reporting `gc` binary). The local builder image needs the searcher's Python packages and the matching recorder.
-After a 100% check, a one-core offline copy of that job's game version compares the checked patch to its parent.
+Before review, a one-core offline copy of that job's game version compares the checked patch to its parent.
+For matches, code-right results and shared repairs the kit receives every affected unit, function and both scores.
+This includes improvements, losses and permitted falls, so the kit can check shared inlines in other units.
 The temporary commit exists only in that copy. A `facts` event saves the report and time, or the failed step.
-The reviewer gets a shorter `facts` field with slot alignment, counts of source forms, possible callees and other exact edits.
+The reviewer gets a shorter `facts` field with slot alignment, possible callees and other exact edits.
+It shows up to 12 edit effects, prioritizing clear fakes, side and dead edits, then stack-only changes. The judge sees only pre-run form counts.
+Each remaining edit gets a summary with its location, function when known and undo effects. Stack differences come first in the summaries.
+`onlyThisRun` marks forms without an earlier example. A changed callee carries its origin.
+When a quoted or inspected file changed in this run, the engine lists the functions affected by its published patches.
+These changes cannot independently support another match. The list follows the worker's pinned commit through refreshes and audits.
+Workers see a label once per changed file on read, grep or diff. Library entries identify their origin.
+The shell returns raw output because an arbitrary command can combine or transform several files.
+Draft and compiler examples use the prepared game’s original sources in `build/gc-base/people`.
+The local game and private Daytona image must both contain that directory. The shared update leaves it untouched.
 A name and argument count can select the wrong overload. A matching alternative need not be good source.
-A missing kit, timeout or invalid result leaves out its measurements. Scorer facts still reach review. Set `ENGINE_REVIEW_FACTS=false` to skip the kit.
+For missing, empty or incomplete measurements the judge sees the reason and must check every edit without the missing evidence.
+Scorer facts still reach review. Set `ENGINE_REVIEW_FACTS=false` to skip the kit.
 
 A natural verdict submits the match to the shared game. An unsure verdict saves the patch for the lead and skips integration.
 A nudge saves the patch and forced lines as a clue. The worker can keep coding in the same session.
@@ -154,15 +191,16 @@ between 75% and 100% of the current backoff, which doubles up to 30 seconds.
 Buffering keeps incomplete tool calls out of the CLI. A killed CLI gets one restart in the same conversation.
 If coding fails with unchecked edits, the engine runs the final check once and applies the same review rules.
 An unfinished review can outlast the coding deadline.
-After three unreadable answers, the engine keeps the patch as `unsure` with reason `no readable verdict`.
+After three unreadable answers from the first reader, the engine keeps the patch as `unsure` with reason `no readable verdict`.
 It stays out of combined builds. The journal records each raw answer and its usage as `review-unreadable`.
 The export includes them in `unreadableReviews`. Gateway errors do not count toward the three answers.
 
-If only the stack frame differs, the worker stops unless independent evidence supports another edit.
-The engine saves the partial with reason `frame-only` when the turn ends. It sends no extra coding request.
+If only the stack frame differs, the engine tries [code right](#code-right-stack-open) before extracting a shared repair.
+Publication ends coding. If the check names unsupported edits, remove them and call `finish` again.
+Outside the shared game, the engine saves a frame-only partial when the turn ends. It sends no extra coding request.
 For other partial passes, the worker can continue if more than a third of the budget remains.
 Two consecutive such passes without a new best end coding. A new best resets the count.
-The engine keeps the best accepted patch through lower scores, resets and interruptions. Only a successful shared build counts as a match.
+The engine keeps the best accepted patch through lower scores, resets and interruptions. A match requires 100% in the shared build.
 When the CLI stops without an accepted finish, the engine sends one reminder. A second stop triggers the final check.
 The engine also ends coding at the deadline or 75% of the configured context window.
 The engine checks any remaining unchecked edits once, including at both limits. An exact result still needs review and integration.
@@ -230,12 +268,24 @@ The engine records the starting commit of every job, test and check. The latest 
 A running job keeps its original read-only base until it changes checkout or ends coding.
 When the last worker releases an old version, the engine removes its copy.
 
-After a natural exact review, `finish` waits for its turn to apply the patch to the latest commit in a private builder.
+After a natural review, `finish` waits for its turn to apply the patch to the latest commit in a private builder.
 If a clean merge changes the added or removed lines, the engine checks and reviews the new diff again.
+If only the parent moved, the publisher repeats `gc check` for an ordinary exact match.
+A lost frame vote alone does not reverse the review. A new wrong name or value at 100%, a map error or a code loss blocks publication.
+Corrections log how many ordinary matches moved to a different parent without another compiler check.
 Ninja builds and links the game. The engine compares all functions and rejects unused files, conflicts, failed builds,
-incomparable reports, missed targets and any drop in another score. A refusal leaves the latest version intact.
+incomparable reports and missed targets. Only an [owner-approved import](#import-outside-patches) can reopen an exact function.
+For matches and repairs, an unfinished function may lose points only if the passed check for this patch lists its unit and symbol in `falls`.
+When the worker reports any falls, the engine checks the same patch and try count in a fresh sandbox on its pinned game.
+Only the fresh result supplies the decision, evidence and permitted falls. A different patch or a failed recheck cannot authorize a loss.
+The new score must reach `to - 0.05` or the drop must be at most `from - to + 0.05` points.
+Clean builds and corrections enforce the same limits.
+A refusal leaves the latest version intact.
 The worker receives the reason and a fresh checkout with its changes applied where possible. It keeps its remaining coding time.
-A successful build updates the baseline sources, objects and report. The engine refreshes the similarity index at most once per ten minutes.
+A successful build updates the baseline sources, objects and report. Similarity and inline examples keep the original prepared game's indices.
+Every waiting target that reaches 100% becomes done. A correction that removes that match reopens the waiting entry.
+The lead's `status` and `job` show how many functions
+the published job made exact in `gained`, including functions that were never queued.
 
 For a worker on another machine, the pinned checkout offers a lazy `bundle` effect shared by workers on that revision.
 It returns `bytes` and an `install` command. Run the command with those bytes on standard input in a fresh, writable copy
@@ -280,9 +330,13 @@ On later restarts, omit `--verdicts` and `--prepared`.
 ### Apply a later review audit
 
 Use the same commands with a fresh backup and the updated verdicts file.
-An audit can withdraw integrated matches. It never revives refused patches or earlier clues.
+An audit can withdraw matches, shared repairs and code-right results. It never revives refused patches or earlier clues.
 The engine replays accepted changes in publication order, including saved matches still in write-up.
 A new nudge becomes a clue. Later patches that no longer fit stay out, with individual refusal reasons in the journal.
+On a different parent, a code-right result must pass the compiler gate and stock stack comparison again.
+Its target must still improve without any loss elsewhere. The journal marks a failed replay as `code-right gate failed`.
+On a different parent, a repair must pass the compiler gate again and keep three independent code gains or a repaired size or value.
+An earlier gain can disappear when its prerequisite is withdrawn. The same limits on losses still apply.
 The file can include `class`, `evidence` and `hint` in each verdict. Use `supported` or `plausible` with `natural`,
 and `trick` with `nudge`. Only a nudge can have a hint.
 
@@ -301,9 +355,75 @@ The engine checks the common prefix and measures later changes. Inspect any refu
 before restarting. A clean check in progress or a blocked game prevents the switch.
 The previous build series stays in `before_switch`. Old verification results cannot cover the new game.
 
+### Code right, stack open
+
+A worker can publish an improvement below 100% when only the stack differs.
+The worker's diff is a hint. A fresh checkout checks the same patch with `gc check`.
+The builder runs `gc diff` from a private folder without the optional compiler port. This selects stock MWCC.
+The score must agree, with no instruction, register or operand difference outside stack locations.
+No other function can lose points, even from a frame change. Other functions may improve.
+
+The facts tool removes each edit alone. Each removal must show a useful instruction or register change in at least one function.
+Stack changes, unchanged code, harmful effects and results for a group alone cannot support an edit.
+An incomplete measurement blocks publication. The engine returns file and line locations for unsupported edits.
+Remove them and submit the revised patch for all checks again.
+Both readers get the whole patch and a reminder that a stack argument gives no support here.
+They examine scorer warnings closely. A warning alone cannot refuse a patch.
+
+The shared build repeats the stock comparison. The journal records `check.code_right` and the build records `codeRight` with the target and its size.
+The dashboard shows **Code right, stack open** under Gains. Its count and bytes cover distinct open targets in the current game.
+The target stays open and the next worker starts with the published source. A later exact result removes it from that count.
+Only functions that actually reach 100% add to the exact total, including other functions finished by the same patch.
+
 ## Import outside patches
 
 Supply a JSON array. Each entry has `symbol`, `unit`, `source`, `patch` (a Git diff) and `note` (the claim for review).
+An import can also include `support` with up to 1,500 characters of outside evidence.
+The engine passes it to `gc check --support` in the private import sandbox and saves it with the check.
+The judge must verify the lead's claim in the tree. Workers cannot set this field.
+
+An owner can approve a frame loss on a match or repair. Add this field to that import entry only.
+
+```json
+"allow": {"by":"Owner","words":"Accept this frame loss.","rows":[{"unit":"demo","function":"helper","to":99.9,"change":"frame"}]}
+```
+
+The engine records the decision and shows it to both judges. They still judge the code.
+The private compiler must confirm a frame change and a score at least `to` minus 0.05 on the publication parent.
+Corrections repeat that check. Clean verification checks the recorded evidence against the parent and the linked scores.
+The function becomes available again. Status reports `lost` alongside `gained`.
+
+Add `"code_right": true` to submit a saved patch under [code right](#code-right-stack-open).
+Supply the target source and one patch per entry. Omit `repair`. Untagged partial imports do not enter this path.
+Use `bun cli.ts import --from patches.json --db run.sqlite` from the engine directory.
+For a queued import, read the job's check reasons in the journal. A batch import prints the rejected lines.
+
+Use `"repair": true` for a shared header and its callers that improve the game while the target stays below 100%.
+This import requires `support`. Supply the target's source or an edited header. The engine looks up the target unit in `objdiff.json`.
+An import can also change only `.cpp` files if every change improves code or is an owner-approved frame loss.
+A repaired size or value also proves a repair, without any gain in score and in any file: `gc check` passes, `sizes` or `values` has a row
+with the state `repaired`, and nothing falls. See [the size in the linker map](gc/README.md#the-size-in-the-linker-map) and
+[what a function uses](gc/README.md#what-a-function-uses). The target must still be below 100%, so name any unfinished function of the file.
+The compiler report omits functions whose score stays the same, so inspect those edits when preparing the import.
+The private check, facts kit and judge examine the whole patch. Three separate functions must improve by code.
+Copies of a template count once. Frame changes and gains without a change type do not count.
+The scorer decides which falls the support permits. The shared build, correction and clean check enforce the same limits as for matches.
+If the game moves after review, the publisher runs `gc check` on the new build.
+It reuses the review only for the identical patch, with every reviewed code gain or every reviewed size and value still present.
+No new or deeper fall is allowed. A code fall must cost at most 0.5 points and requires three independent new matches.
+Otherwise the engine sends the patch back for a fresh check and review.
+The engine compares code falls by unit and function. Both scores must agree within 0.05 points.
+If a worker and a clean check disagree, the engine retries once only when the base changed.
+If the repair measurements disagree with the clean check twice, the repair job records an engine fault.
+The journal counts a repair separately. Each function that reaches 100% counts in `gained`. The unfinished target remains available.
+If the import finishes its own target, the engine reviews the whole patch as a normal match with its support and permitted falls.
+
+For a mixed worker patch the engine tests the shared header in a separate job. No worker repair can lower a score.
+A worker patch with a repaired size or value goes out whole, as one such job. The worker then goes on from the new base.
+After a loss it adds one changed caller file at a time. After a compile error it adds the named callers,
+or tries all caller files once if the error names none. The target file always stays private.
+Each finish runs at most four new extraction checks and reuses earlier results on the same revision.
+After publication the same worker continues with its remaining edits on the new game.
 
 ```sh
 node_modules/.bin/engine import --from patches.json --workers 5

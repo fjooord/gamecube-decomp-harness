@@ -104,14 +104,17 @@ pub fn apply_patch(folder: str, patch: str, level: u64, scratch: str) needs { st
 }
 
 /// The unified diff from `/work` to `tree` for `files`.
-pub fn tree_diff(tree: str, files: [str]) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+pub fn tree_diff(tree: str, files: [str]) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } { tree_diff_with(tree, files, 3)? }
+
+/// The same with so many lines around each change.
+pub fn tree_diff_with(tree: str, files: [str], around: u64) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let out = ""
     for f in files {
         let was = std.sys.Fs.exists("$WORK/$f")?
         let is_there = std.sys.Fs.exists("$tree/$f")?
         let a = if was { "$WORK/$f" } else { "/dev/null" }
         let b = if is_there { "$tree/$f" } else { "/dev/null" }
-        let run = std.sys.run_bytes(command("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", a, b], tree), 0)?
+        let run = std.sys.run_bytes(command("git", ["diff", "--no-index", "-U$around", "--no-color", "--no-ext-diff", a, b], tree), 0)?
         let text = std.text.from_utf8_lossy(run.stdout)
         // The names in git's own header are those of the two folders.
         let .Some(at) = (try text.find("\n@@ ")).ok() else { continue }
@@ -198,8 +201,23 @@ priv fn run_compiler(u: Unit, tree: str, more: [str], made: str, real: bool, too
     }
 }
 
+/// The parts of the compiler's output with an error. A file can have many warnings before the first one, and only the first part of a file
+/// says which file it is.
+pub fn only_errors(output: str) -> str {
+    let out = ""
+    let place = ""
+    for part in "\n$output".split("\n### ") {
+        let lines = part.lines()
+        let named = lines.filter({ l => l.starts_with("#") && ["File: ", "In: ", "From: "].any({ w => l[1..].trim().starts_with(w) }) })
+        if !named.is_empty() { place = "${std.text.join(named, "\n")}\n" }
+        if !part.contains("Error:") { continue }
+        out.push("### ${lines[0]}\n${if named.is_empty() { place } else { "" }}${std.text.join(lines[1..].to_vec(), "\n").trim()}\n")
+    }
+    if out == "" { output.clone() } else { out }
+}
+
 priv fn compiler_message(run: std.sys.BytesOutput) -> str {
-    let text = "${std.text.from_utf8_lossy(run.stdout)}${std.text.from_utf8_lossy(run.stderr)}".trim()
+    let text = only_errors("${std.text.from_utf8_lossy(run.stdout)}${std.text.from_utf8_lossy(run.stderr)}").trim()
     if text.len() == 0 { return "the compiler stopped with ${run.status}" }
     text[0..text.floor_char_boundary(std.num.min(text.len(), 1500))].clone()
 }

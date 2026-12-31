@@ -80,7 +80,7 @@ for (const [cli, model] of [["codex", "gpt-6.3-astra"], ["claude", "claude-opus-
         const box = yield* sandbox({ image, commandSeconds: 5 })
         const { customTools } = tools(job, id, journal, box, {
           firstDiff: [], writing: false, budgetMs: 30000, deadline: Date.now() + 30000, repeats: 0
-        }, async () => { throw new Error("Unexpected review") }, () => {})
+        }, async () => { throw new Error("Unexpected review") }, () => {}, { second: async () => { throw new Error("Unexpected review") } })
         const retry = () => { throw new Error("Unexpected retry") }
         const turn = (text: string, readOnly: boolean) => Effect.promise(signal => session.turn(text, {
           tools: readOnly ? inspectionTools(customTools) : customTools, retry

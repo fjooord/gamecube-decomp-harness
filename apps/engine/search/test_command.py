@@ -29,9 +29,15 @@ name = os.path.basename(sys.argv[0])
 if name == "clang-format":
     sys.stdout.write(sys.stdin.read())
 elif name == "unshare":
+    if os.environ["HANG"] == "no-userns":
+        sys.exit("unshare: Operation not permitted")
     step("check")
     say(status="passed", reasons=[], score_before=90, score_after=100)
 elif name == "gc":
+    if sys.argv[1] == "check":
+        assert "b = 2" in (box / "work/f.cpp").read_text()
+        say(status="passed", reasons=[], score_before=90, score_after=100)
+        sys.exit()
     step("score")
     say(results=[{"score": 95, "delta": 5}])
 else:
@@ -49,7 +55,7 @@ else:
         else:
             better += moved or better > 0
             if better > 3: step("after a better try")
-            match = moved and os.environ["HANG"] in ("", "check")
+            match = moved and os.environ["HANG"] in ("", "check", "no-userns")
             say(why="", state="same" if match else "registers", gap=0, moves=0, wrong=0, differ=0 if match else 1 if moved else 5, names=[], lines=[], all_lines=[3, 4, 5], pasted=[], code=str(hash(code)))
 """ % sys.executable
 
@@ -61,7 +67,7 @@ LONG = 30
 class Call:
     """One call of the command that hangs at a step."""
 
-    def __init__(self, hang, seconds):
+    def __init__(self, hang, seconds, private=False):
         self.folder = tempfile.TemporaryDirectory()
         box = Path(self.folder.name)
         for name in ("measure", "gc", "unshare", "clang-format"):
@@ -73,6 +79,7 @@ class Call:
         os.mkfifo(box / "hangs")
         self.box, self.started = box, time.monotonic()
         env = os.environ | {"HANG": hang, "GC_TOOLS": str(box), "GC_WORK": str(box / "work"), "TMPDIR": str(box / "tmp"), "PATH": f"{box}:{os.environ['PATH']}"}
+        env["GC_SEARCH_PRIVATE"] = "1" if private else "0"
         self.process = subprocess.Popen([sys.executable, HERE / "search.py", "--unit", "u", "--function", "f__Fv", "--seconds", str(seconds)], stdout=subprocess.PIPE, env=env, text=True)
 
     def wait(self):
@@ -101,6 +108,12 @@ class Call:
 
 
 class Command(unittest.TestCase):
+    def test_private_checkout_needs_no_user_namespace(self):
+        said, _, left = Call("no-userns", 24, private=True).end(LONG)
+        self.assertEqual((said["status"], said["score"], left), ("matched", 100, []))
+        said, _, _ = Call("no-userns", 24).end(LONG)
+        self.assertIn("Operation not permitted", said["error"])
+
     def test_a_match_that_passes_the_check(self):
         said, _, left = Call("", 24).end(LONG)
         self.assertEqual((said["status"], said["stopped"], said["score"], left), ("matched", None, 100, []))

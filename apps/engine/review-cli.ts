@@ -23,7 +23,7 @@ export const cliReviewer = (options: Options): Reviewer => async (input, signal)
   try {
     let inspections = 0
     const { text, calls, usage } = await session.turn(JSON.stringify(input), {
-      tools: inspectionTools(options.tools()), retry, reply: options.reply, maxCalls: 20,
+      tools: inspectionTools(options.tools()), retry, reply: options.reply, maxCalls: 40,
       execute: (tool, args, signal) => ++inspections <= 20
         ? tool.execute(args, signal) : Promise.resolve("Inspection limit reached. Return your decision.")
     }, signal)

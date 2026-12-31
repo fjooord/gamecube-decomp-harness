@@ -1,4 +1,6 @@
+import type { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
+import { basename } from "node:path"
 import type { Job } from "./queue"
 
 export const sourcePath = Schema.String.check(Schema.isPattern(/^(?!\/)(?!.*(?:^|\/)\.{1,2}\/)(?!.*\/\/).+\S$/))
@@ -8,7 +10,37 @@ const job = {
   budget_minutes: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThan(0)))
 }
 export const jobs = Schema.NonEmptyArray(Schema.Struct(job))
-export const imports = Schema.NonEmptyArray(Schema.Struct({ ...job, patch: Schema.NonEmptyString, note: Schema.String }))
+const signedText = Schema.String.check(Schema.isPattern(/\S/))
+const approval = Schema.Struct({
+  by: signedText, words: signedText,
+  rows: Schema.NonEmptyArray(Schema.Struct({
+    unit: signedText, function: signedText, change: Schema.Literal("frame"),
+    to: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 }))
+  })).check(Schema.makeFilter(rows => new Set(rows.map(r => JSON.stringify([r.unit, r.function]))).size === rows.length ||
+    "List each allowed function only once."))
+})
+export type Approval = typeof approval.Type
+
+// The job result is a claim. Only the engine's original import event grants permission.
+// A settlement has no saved check yet and can only reuse that same event.
+export function importApproval(db: Database, job: string, claim?: string | null): Approval | undefined {
+  if (claim === null) return
+  const original = db.query<{ permit: string | null }, [string]>(
+    "SELECT data->>'$.allow' permit FROM event WHERE job=? AND kind='import' ORDER BY rowid LIMIT 1").get(job)?.permit
+  if (!original || (claim !== undefined && claim !== original)) return
+  return Schema.decodeUnknownSync(Schema.fromJsonString(approval))(original)
+}
+
+export const imports = Schema.NonEmptyArray(Schema.Struct({
+  ...job, patch: Schema.NonEmptyString, note: Schema.String,
+  allow: Schema.optionalKey(approval),
+  repair: Schema.optionalKey(Schema.Boolean), code_right: Schema.optionalKey(Schema.Boolean),
+  support: Schema.optionalKey(Schema.String.check(Schema.isPattern(/\S/), Schema.isPattern(/^[^\0]*$/), Schema.isMaxCodePoints(1500)))
+}).check(
+  Schema.makeFilter(row => !row.allow || !row.code_right || "Code right cannot allow a fall."),
+  Schema.makeFilter(row => !row.repair || !row.code_right || "Choose either code_right or repair."),
+  Schema.makeFilter(row => !row.repair || !!row.support || "A shared repair import needs support.")
+))
 
 const functions = Schema.Array(Schema.Struct({
   symbol: Schema.NonEmptyString, unit: Schema.NonEmptyString, score: Schema.Number,
@@ -36,6 +68,20 @@ export function pick(open: typeof functions.Type, sources: Map<string, string>, 
 }
 
 export const readJson = (path: string) => Effect.tryPromise(() => Bun.file(path).json())
+export const importJobs = Effect.fn("engine.importJobs")(function* (file: string, game: string) {
+  const rows = yield* Schema.decodeUnknownEffect(imports)(yield* readJson(file))
+  const sources = new Map<string, string>()
+  if (rows.some(r => r.repair)) {
+    const index = yield* Schema.decodeUnknownEffect(project)(yield* readJson(`${game}/objdiff.json`))
+    for (const u of index.units) if (u.metadata?.source_path) sources.set(u.name, u.metadata.source_path)
+  }
+  return yield* Effect.forEach(rows, ({ patch, note, support, repair, code_right, allow, ...target }) => Effect.gen(function* () {
+    const source = repair ? sources.get(target.unit) : target.source
+    if (!source || (source !== target.source && !patch.split("\n").includes("+++ b/" + target.source)))
+      return yield* Effect.fail(new Error("A shared repair needs its target source or one of the edited files"))
+    return { ...target, source, imported: { patch, note, ...(allow && { allow }), ...(repair && { repair }), ...(code_right && { code_right }), ...(support && { support }), from: basename(file) } }
+  }))
+})
 export const writeJson = (path: string, data: unknown) =>
   Effect.tryPromise(() => Bun.write(path, JSON.stringify(data, null, 2) + "\n"))
 

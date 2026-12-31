@@ -1,4 +1,5 @@
 import type { Item, Snapshot } from "../../../../../engine/view/reader";
+import type { Measurement } from "../../../../../engine/measure/history";
 import { codePercent, progress } from "../../../../../engine/measure/progress";
 export type { Item, Snapshot };
 export { codePercent, progress };
@@ -20,8 +21,100 @@ export const uniqueTargets = (rows: Item[]) => new Set(rows.map(r => JSON.string
 export const workerModel = (row: Item) => [row.model, row.thinking].filter(Boolean).join(" · ");
 export const judgeLabel = (grade: unknown) =>
   grade === "supported" ? "proven" : grade === "plausible" ? "looks real" : grade === "trick" ? "fake" : "";
-export const originLabel = (row: Item) => row.recheckOf ? "Patch recheck"
+// The first withdrawals predate judge classes. Keep the original note and
+// verdict in the journal, and apply the display fallback only to withdrawals.
+export const displayClass = (row: Item) => row.judgeClass ?? (row.status === "withdrawn" ? "trick" : undefined);
+export const reviewLabels = { all: "All", rule: "Fake · former rule", reviewer: "Fake · reviewer" };
+const fakeSource = (grade: unknown, by: unknown) =>
+  grade === "trick" ? by === "rule" ? "rule" : "reviewer" : undefined;
+export function reviewLabel(grade: unknown, by: unknown) {
+  const source = fakeSource(grade, by);
+  return source ? reviewLabels[source] : judgeLabel(grade);
+}
+export const gateLabel = (row: Item) => row.judgeClass
+  ? reviewLabel(row.judgeClass, row.reviewBy) : judgeLabel(displayClass(row));
+// Only recorded verdicts can identify who caught a fake. Legacy withdrawals
+// still appear in All, without guessing a source from the display fallback.
+export function reviewGroups(all: Item[]) {
+  const groups: Record<keyof typeof reviewLabels, Item[]> = { all, rule: [], reviewer: [] };
+  for (const r of all) {
+    const source = fakeSource(r.judgeClass, r.reviewBy);
+    if (source) groups[source].push(r);
+  }
+  return groups;
+}
+export const withdrawalReason = (row: Item) => row.judgeClass && row.reason ? row.reason
+  : "Judge reason not recorded" + (row.reason ? " · Earlier withdrawal · " + row.reason : "");
+export const originLabel = (row: Item) => row.repairOf ? "Worker repair" : row.recheckOf ? "Patch recheck"
   : row.importFile ? "Import · " + row.importFile : row.searchSolved ? "Search" : "Worker";
+
+type Change = Measurement["changes"][number];
+export const finished = (c: Change) => c.before < 100 && c.after === 100;
+export const finishedLabel = (count: number) => count + (count === 1 ? " function finished" : " functions finished");
+export const repairLabel = (count: number) => "Shared repair · " + count + (count === 1 ? " function nearer" : " functions nearer");
+export const nearer = (c: Change) => c.after > c.before && c.after < 100;
+// Use the publication decision, never a worker request or a count of improvements.
+export const sharedRepair = (m: Measurement) => m.repair === true;
+export const publishedRepairs = (s: Snapshot) => new Set(s.builds.flatMap(b =>
+  "report" in b.result && sharedRepair(b.result) ? [b.job] : []));
+export const codeRightLabel = "Code right, stack open";
+export function codeRightResults(s: Snapshot) {
+  const jobs = new Set<string>(), open = new Map<string, number>();
+  const target = (c: { unit: string; symbol: string }) => JSON.stringify([c.unit, c.symbol]);
+  // A later publication may finish the target as a side effect. Count each
+  // open target once in the current game, independent of the time filter.
+  for (const { job, result } of s.builds) {
+    if (!("report" in result)) continue;
+    if (result.codeRight) {
+      jobs.add(job);
+      open.set(target(result.codeRight), result.codeRight.bytes);
+    }
+    for (const change of result.changes) if (finished(change)) open.delete(target(change));
+  }
+  return { jobs, count: open.size, bytes: [...open.values()].reduce((sum, n) => sum + n, 0) };
+}
+export const activeWorker = (row: Item) => row.ended === null && !row.repairOf;
+
+/** The current build series already replaces superseded publications. Match
+ * the whole fix before filtering, so finding a sibling preserves its context. */
+export function confirmedChanges(s: Snapshot, found: (...fields: string[]) => boolean) {
+  type Row = Change & { seq: number; job: Item | undefined; changes?: readonly Change[]; repair?: boolean };
+  const matches: Row[] = [], gains: Row[] = [], breakages: Row[] = [];
+  const jobs = new Map(s.rows.map(r => [r.id, r]));
+  let count = 0, gainCount = 0;
+  for (const { at, seq, job: id, result } of s.builds.toReversed()) {
+    if (!id || at < s.since || !("changes" in result)) continue;
+    const job = jobs.get(id);
+    const changes = result.changes.filter(c => c.before !== c.after);
+    const repair = sharedRepair(result);
+    const visible = changes.filter(c => found(c.symbol, c.unit, id, job?.symbol ?? "",
+      job ? originLabel(job) : "", job?.judgeClass ?? "", judgeLabel(job?.judgeClass), repair ? "shared repair" : result.codeRight ? codeRightLabel : ""));
+    if (!visible.length) continue;
+    const isTarget = (c: Change) => c.unit === job?.unit && c.symbol === job.symbol;
+    if (repair) {
+      const improvements = changes.filter(nearer);
+      const primary = improvements.find(isTarget) ?? improvements[0];
+      if (primary) {
+        gainCount += improvements.length;
+        gains.push({ ...primary, job, seq, changes, repair: true });
+      }
+    }
+    const exact = changes.filter(finished);
+    const target = exact.find(isTarget) ?? exact[0];
+    if (target) {
+      count += exact.length;
+      matches.push({ ...target, job, seq, changes });
+    }
+    for (const c of visible) {
+      if (c.after < c.before) breakages.push({ ...c, job, seq });
+      else if (!repair && nearer(c)) {
+        gainCount++;
+        gains.push({ ...c, job, seq });
+      }
+    }
+  }
+  return { matches, gains, breakages, count, gainCount };
+}
 
 export function verificationLabel(s: Snapshot, latest?: number) {
   const v = s.verification;
@@ -98,15 +191,16 @@ export function buildQueue(s: Snapshot) {
 }
 
 export function summary(s: Snapshot) {
-  const active = s.rows.filter(r => r.ended === null);
+  const active = s.rows.filter(activeWorker);
   const finished = s.rows.filter(r => r.ended !== null && r.ended >= s.since);
   const saved = finished.filter(r => r.savedNatural);
   const checked = finished.filter(r => r.exact);
+  const held = s.rows.filter(r => r.status === "held").length;
   const measured = progress(s.builds, s.since);
   // The selector's historical targets omit stack-only differences. This is
   // the whole report, including functions with no source to queue.
   const below100 = measured ? measured.latest.result.total - measured.latest.result.exact : null;
   const workers = active.length ? active : finished.filter(row => s.afterRun || !row.afterRun);
   const models = [...new Set(workers.map(workerModel).filter(Boolean))].join(", ");
-  return { active, finished, saved, checked, measured, below100, models };
+  return { active, finished, saved, checked, held, measured, below100, models };
 }

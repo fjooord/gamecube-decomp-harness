@@ -1,6 +1,8 @@
+import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { TestProgressPanel } from "../harness/subphases/run/components/progress-panel";
-import { formatScore, judgeLabel, originLabel, stamp, workerModel, type Item, type Snapshot } from "../harness/journalSummary";
+import { codeRightLabel, finished, finishedLabel, formatScore, gateLabel, nearer, originLabel, repairLabel, reviewLabel, sharedRepair, stamp, withdrawalReason,
+  workerModel, type Item, type Snapshot } from "../harness/journalSummary";
 import { InfoRows, PanelSection, PanelTitle, Pill } from "@/components/primitives";
 import { asArray, asObject, text } from "@/lib/format";
 
@@ -10,6 +12,38 @@ const pct = (n: unknown) => formatScore(typeof n === "number" ? n : null);
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const time = (at: number) => clock.format(at);
 
+export function compilerDeclines(falls: unknown) {
+  return asArray(falls).map(asObject).map(f => {
+    const kind = f.change === "frame" ? "Stack offset" : f.change === "code" ? "Code" : "Type not recorded";
+    return kind + " · " + f.unit + " · " + f.function + " " + pct(f.from) + " → " + pct(f.to) + " · " + f.bytes + " bytes";
+  });
+}
+
+function movement(data: Record<string, unknown>) {
+  return Array.isArray(data.nearer) && Array.isArray(data.farther)
+    ? data.nearer.length + " nearer · " + data.farther.length + " farther" : "";
+}
+
+export function editEvidence(raw: unknown) {
+  const report = asObject(raw);
+  const edits = asObject(report.edits);
+  const rows = asArray(edits.rows).map(asObject).map((e, i) => {
+    const location = [text(e.file), asArray(e.lines).join("–")].filter(Boolean).join(" ");
+    const name = [location, text(e.text)].filter(Boolean).join(" · ") || "Edit " + (i + 1);
+    const moves = movement(e);
+    const effect = e.without === "other functions" && e.target
+      ? text(e.target) + " on target" + (moves ? "" : " · other functions got worse") : text(e.without, "not measured");
+    return name + "\n" + [e.group ? "Without these edits" : "Without this edit", effect, moves].filter(Boolean).join(" · ");
+  });
+  if (edits.complete === false) rows.push("Some edits were not measured.");
+  const forms = asArray(report.forms).map(asObject).flatMap(f => {
+    if (!text(f.form)) return [];
+    if (f.onlyThisRun === true) return [f.form + " · made in this run, no support"];
+    return typeof f.people === "number" ? [f.form + " · " + f.people + " in earlier human code"] : [];
+  });
+  return [...rows, ...forms].join("\n\n");
+}
+
 export function measurementSummary(raw: unknown) {
   const report = asObject(raw);
   const probes = (raw: unknown, noun: string) => {
@@ -17,7 +51,7 @@ export function measurementSummary(raw: unknown) {
     return typeof tried === "number" && tried > 0 && Array.isArray(exact)
       ? exact.length + " of " + tried + " " + noun + (tried === 1 ? "" : "s") + " matched" : "";
   };
-  return [probes(report.alternatives, "alternative edit"), probes(report.relocations, "relocation")]
+  return [movement(report), probes(report.alternatives, "alternative edit"), probes(report.relocations, "relocation")]
     .filter(Boolean).join(" · ") || text(report.state);
 }
 
@@ -33,9 +67,13 @@ function pretty(raw: string) {
 export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   const withdrawn = job.status === "withdrawn";
   const build = s.builds.findLast((b) => b.job === job.id);
+  const changes = !withdrawn && build && "changes" in build.result ? build.result.changes : [];
+  const gained = changes.filter(finished).length;
+  const repair = build && "report" in build.result && sharedRepair(build.result);
   const integrated = !build ? (job.integration?.reason ? "Previously refused · " + job.integration.reason : "")
     : "reason" in build.result ? "Not integrated · " + build.result.reason
-    : `Integrated · ${build.result.exact}/${build.result.total} exact · ${stamp(build.at)}`;
+    : ["Integrated", build.result.codeRight ? codeRightLabel : repair ? repairLabel(changes.filter(nearer).length) : gained ? finishedLabel(gained) : "",
+      `${build.result.exact}/${build.result.total} exact`, stamp(build.at)].filter(Boolean).join(" · ");
   const fold = (label: string, body: string) =>
     h.details.key(label).class("min-w-0 text-soft").children(
       h.summary.class("cursor-pointer hover:text-fg").children(label),
@@ -52,7 +90,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
     if (kind === "message" || kind === "system" || kind === "start") return null;
     const raw: unknown = JSON.parse(data);
     const d = asObject(raw);
-    const row = (label: string, note = "", tone = "text-fg", detail?: ReturnType<typeof fold>) =>
+    const row = (label: string, note = "", tone = "text-fg", detail?: View.Content<M>) =>
       h.li.key(String(seq)).class("flex gap-3 border-t border-line py-1.5").children(
         h.time.class("shrink-0 text-dim").attr("datetime", new Date(at).toISOString()).attr("title", stamp(at)).children(time(at)),
         h.div.class("min-w-0 break-words").children(
@@ -68,7 +106,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       case "search": return row(d.solved ? (withdrawn ? "Earlier search result · withdrawn" : "Solved by search") : "Search · " + text(d.status),
         [typeof d.score === "number" ? pct(d.score) : "", text(d.reason), typeof d.ms === "number" ? d.ms + " ms" : ""]
           .filter(Boolean).join(" · "), d.solved && !withdrawn ? "text-up" : "text-soft");
-      case "import": return job.recheckOf ? row("Rechecking changed patch") : row("Imported patch", job.importFile);
+      case "import": return job.repairOf ? row("Checking a shared edit from the worker")
+        : job.recheckOf ? row("Rechecking changed patch") : row("Imported patch", job.importFile);
       case "import-error": return row("Import failed", text(raw), "text-down");
       case "version": return row("Updated checkout", text(d.commit).slice(0, 12) + " · " + pct(d.score));
       case "integration": {
@@ -76,11 +115,17 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
         const label = (s.correction && Number(d.seq) <= s.correction.through ? "Rebuilt #" : "Shared build #") + d.seq;
         if (decision.reason) return row(label + " refused", text(decision.reason), "text-warn");
         if (withdrawn) return row("Earlier build #" + d.seq + " · withdrawn", "", "text-warn");
-        return row(label + " integrated", decision.exact + "/" + decision.total + " exact", "text-up");
+        return row(label + (decision.codeRight ? " · " + codeRightLabel : decision.repair === true ? " · shared repair integrated" : " integrated"),
+          decision.exact + "/" + decision.total + " exact", "text-up");
       }
-      case "facts": return d.failed || !d.report
-        ? row("Judge measurements unavailable", text(d.failed), "text-warn")
-        : row("Judge measurements", measurementSummary(d.report), "text-soft", fold("Measured facts", pretty(JSON.stringify(d.report))));
+      case "facts": {
+        if (d.failed || !d.report) return row("Judge measurements unavailable", text(d.failed), "text-warn");
+        const evidence = editEvidence(d.report);
+        return row("Judge measurements", measurementSummary(d.report), "text-soft", h.div.children(
+          evidence ? fold("Edit effects and earlier examples", evidence) : null,
+          fold("Measured facts", pretty(JSON.stringify(d.report))),
+        ));
+      }
       case "call": {
         const args = asObject(d.args);
         if (d.toolName === "finish") return row("Final check requested", text(args.reason));
@@ -105,14 +150,20 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       case "answer":
         return row(text(d.name) + (d.error ? " failed" : ""), typeof d.ms === "number" ? d.ms + " ms" : "",
           d.error ? "text-down" : "text-soft", fold("Tool result", pretty(text(d.text))));
-      case "check":
+      case "check": {
         latestCheck = `${d.status} · ${pct(d.score_after)}`;
+        const falls = compilerDeclines(d.falls);
         return row(`Compiler check · ${d.status} · ${pct(d.score_before)} → ${pct(d.score_after)}`,
-          asArray(d.reasons).join(" "), d.status === "passed" ? "text-up" : "text-down",
-          d.patch ? fold("Diff", text(d.patch)) : undefined);
+          [d.fresh === true && "Rechecked in a fresh checkout", ...asArray(d.reasons)].filter(Boolean).join(" "),
+          d.status === "passed" ? "text-up" : "text-down", h.div.children(
+            falls.length ? fold("Compiler declines (" + falls.length + ")", falls.join("\n")) : null,
+            d.patch ? fold("Diff", text(d.patch)) : null,
+          ));
+      }
       case "review":
         if (job.judgeClass && d.class === job.judgeClass) judgeReason = text(d.why);
-        return row([d.withdrawn ? "Withdrawn" : d.correction ? "Gate correction" : withdrawn ? "Earlier gate" : "Gate", d.verdict, judgeLabel(d.class)].filter(Boolean).join(" · "),
+        if (d.withdrawn && !d.class) return row("Withdrawn · fake", text(d.why, "Judge reason not recorded"), "text-warn");
+        return row([d.withdrawn ? "Withdrawn" : d.correction ? "Gate correction" : withdrawn ? "Earlier gate" : "Gate", d.verdict, reviewLabel(d.class, d.by)].filter(Boolean).join(" · "),
           [d.why, ...asArray(d.lines), d.hint && "Hint · " + d.hint].filter(Boolean).join(" "),
           d.verdict === "natural" && !withdrawn ? "text-up" : "text-warn", d.patch ? fold("Diff", text(d.patch)) : undefined);
       case "retry":
@@ -126,15 +177,18 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
     }
   });
   const check = asObject(asObject(s.result).check);
+  const gateReason = withdrawn ? withdrawalReason(job) : job.fakeReason || judgeReason;
+  const gateTitle = withdrawn ? "Withdrawn" : job.judgeClass === "trick" ? "" : "Judge";
   const rows: [string, string][] = [];
   rows.push(["Origin", originLabel(job)]);
-  if (job.note) rows.push([job.recheckOf ? "Recheck note" : job.importFile ? "Import note" : "Lead note", job.note]);
   if (job.commit) rows.push(["Checkout", job.commit.slice(0, 12)]);
   if (job.model) rows.push(["Worker model", workerModel(job)]);
   if (job.initial !== null) rows.push(["Initial", pct(job.initial)]);
   if (job.best !== null) rows.push(["Best test", pct(job.best)]);
   if (check.status || latestCheck) rows.push(["Compiler check", check.status ? `${check.status} · ${pct(check.score_after)}` : latestCheck]);
-  if (job.verdict) rows.push(["Gate", job.verdict]);
+  if (s.repairGains !== undefined) rows.push(["Independent code gains",
+    s.repairGains + " at compiler check · template copies count once"]);
+  if (job.verdict) rows.push(["Gate", withdrawn || job.judgeClass === "trick" ? gateLabel(job) : job.verdict]);
   if (job.final !== null) rows.push(["Saved", pct(job.final)]);
   if (integrated && !withdrawn) rows.push(["Full build", integrated]);
   if (job.lastTest) rows.push(["Last test", stamp(job.lastTest)]);
@@ -145,10 +199,14 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
     className: "min-w-0 font-mono text-xs",
     children: [
       PanelTitle(h, { children: [stamp(job.started), " · ", Pill(h, { state: job.ended === null ? job.step : job.status })] }),
+      job.note ? h.div.class("mb-3 whitespace-pre-wrap wrap-anywhere leading-relaxed text-soft").children(
+        h.strong.class("text-fg").children(job.recheckOf ? "Recheck note" : job.importFile ? "Import note" : "Lead note"),
+        "\n", job.note,
+      ) : null,
       withdrawn || job.judgeClass || job.hint ? h.div.class("mb-3 wrap-anywhere leading-relaxed").children(
         h.strong.class(withdrawn ? "text-warn" : "text-fg").children(
-          [withdrawn ? "Withdrawn" : "Judge", judgeLabel(job.judgeClass)].filter(Boolean).join(" · ")),
-        withdrawn ? " · " + job.reason : judgeReason ? " · " + judgeReason : null,
+          [gateTitle, gateLabel(job)].filter(Boolean).join(" · ")),
+        gateReason ? " · " + gateReason : null,
         job.hint ? h.div.class("text-soft").children("Hint · " + job.hint) : null,
       ) : null,
       job.idea ? h.div.class("mb-3 break-words leading-relaxed text-soft").children(
@@ -161,11 +219,14 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       ) : null,
       scores.some(score => score.seq > 0) ? h.div.class("mb-3").children(TestProgressPanel(h, scores)) : null,
       rows.length ? InfoRows(h, { rows }) : null,
+      changes.length > 1 ? fold("Full-build changes", changes.map(c =>
+        c.unit + " · " + c.symbol + " " + pct(c.before) + " → " + pct(c.after) + (c.after < c.before ? " ↓" : "")).join("\n")) : null,
       ...(build && "reason" in build.result ? build.result.declines ?? [] : []).map((c, i) =>
         h.div.key("decline-" + i).class("break-words py-1 text-down")
           .children(c.unit + " · " + c.symbol + " " + pct(c.before) + " → " + pct(c.after))),
       ...s.tries.map((other) => h.a.key(other.id).class("block py-1 text-soft underline hover:text-fg")
-        .attr("href", href(other.id)).children((job.recheckOf === other.id ? "Original job" : "Other attempt") +
+        .attr("href", href(other.id)).children((job.repairOf === other.id ? "Worker trace" : other.repairOf === job.id ? "Shared repair attempt"
+          : job.recheckOf === other.id ? "Original job" : "Other attempt") +
           ` · ${stamp(other.started)} · ${other.ended === null ? other.step : other.status}`)),
       check.patch ? fold(withdrawn ? "Withdrawn diff" : "Final diff", text(check.patch)) : null,
       h.details.key("messages").class("py-1 text-soft").children(

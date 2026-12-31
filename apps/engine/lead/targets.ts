@@ -3,6 +3,7 @@ import { Type as T, type Static } from "typebox"
 import { type Catalog, key } from "./report"
 
 export const text = T.String({ minLength: 1, maxLength: 1000, pattern: "\\S" })
+export const note = T.String({ minLength: 1, maxLength: 3000, pattern: "\\S" })
 const score = T.Number({ minimum: 0, maximum: 100 })
 export const filter = T.Object({
   tried: T.Optional(T.Union([T.Literal("never"), T.Literal("before"), T.Literal("nudged")])),
@@ -25,7 +26,7 @@ function available(db: Database, catalog: Catalog, f: Filter) {
   for (const row of db.query<Attempt, []>(`SELECT j.symbol,a.unit,j.id,j.status,a.best,a.nudged,a.note
     FROM job j JOIN lead_attempt a ON a.job=j.id ORDER BY j.rowid`).all()) {
     const id = key(row)
-    if (row.status === "running") blocked.add(id)
+    if (row.status === "running" || row.status === "held") blocked.add(id)
     const h = history.get(id) ?? { attempts: 0, best: null, nudged: false, notes: new Set<string>(), lastJob: "", status: "" }
     h.attempts++
     h.lastJob = row.id

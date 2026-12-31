@@ -4,6 +4,9 @@ import { Effect, Schema } from "effect"
 import type { Job } from "./queue"
 import { sandbox } from "./sandbox"
 import type { Journal } from "./store"
+import type { Check } from "./tools"
+import { precedentGuide } from "./review"
+import { differentFalls } from "./repair"
 
 // The standalone tool compares a commit to its parent. Make that pair in a
 // disposable local copy of the pinned base, without moving even the copy's HEAD.
@@ -27,27 +30,194 @@ const probes = Schema.StructWithRest(Schema.Struct({
   }), extra))
 }), extra)
 const report = Schema.StructWithRest(Schema.Struct({
-  job: Schema.String, source: Schema.String, symbol: Schema.String, revision: Schema.String, scoreAfter: Schema.Literal(100),
+  job: Schema.String, source: Schema.String, symbol: Schema.String, revision: Schema.String, scoreAfter: Schema.Number,
   state: Schema.String, stackOnly: Schema.Boolean, frameOnly: Schema.NullOr(Schema.Boolean),
   exactByPlace: Schema.NullOr(Schema.Boolean), orderOnly: Schema.Boolean,
   wrongSlots: Schema.Array(Schema.Unknown), forms: Schema.Array(Schema.Unknown), calls: Schema.Array(Schema.Unknown),
   alternatives: probes, relocations: probes
 }), extra)
 
+export type Report = typeof report.Type
+const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)
+// A missing or malformed optional search must leave the measured edit intact.
+const form = {
+  form: Schema.String, receiver: Schema.Literals(["self", "other", "qualified", "free", "statement"]),
+  access: Schema.Literals(["read", "write"]), operation: Schema.String, useCount: Schema.NullOr(Schema.Int)
+}
+const precedent = Schema.Struct({
+  ...form, file: Schema.String, line: Schema.Int, function: Schema.String, percent: Schema.Literal(100),
+  start: Schema.Int, source: Schema.String
+})
+const search = Schema.Struct({
+  revision: Schema.optionalKey(Schema.String), unavailable: Schema.optionalKey(Schema.String),
+  queries: Schema.optionalKey(Schema.Array(Schema.Struct({
+    ...form, finished: Schema.Int, unfinished: Schema.Int, unscored: Schema.Int,
+    useMatch: Schema.optionalKey(Schema.Literal("multiple"))
+  })))
+})
+const validExamples = Schema.is(Schema.Array(precedent).check(Schema.isMaxLength(5)))
+const validSearch = Schema.is(search)
+export type EditRow = Record<string, unknown> & {
+  precedents?: readonly (typeof precedent.Type)[]
+  searched?: typeof search.Type
+}
+function checkedRow(row: Record<string, unknown>): EditRow {
+  if (!("precedents" in row || "searched" in row)) return row
+  const { precedents, searched, ...edit } = row
+  if (!validExamples(precedents) || !validSearch(searched)) return edit
+  return { ...edit, precedents, searched }
+}
+const others = (x: Record<string, unknown>) => Array.isArray(x.others) ? x.others.filter(record) : []
+const stack = (x: Record<string, unknown>) => x.without === "stack only" || x.target === "stack only" ||
+  others(x).some(o => o.without === "stack only")
+const priority = (x: Record<string, unknown>) => x.clearFake ? 0 : x.side || x.dead ? 1 : stack(x) ? 2 : 3
+function editRows(r: Report) {
+  return record(r.edits) && Array.isArray(r.edits.rows) ? r.edits.rows.filter(record).map(checkedRow) : []
+}
+
+function invented(row: Record<string, unknown>) {
+  const made = Array.isArray(row.made) ? row.made.filter(record) : []
+  return made.flatMap(x => x.map === false && typeof x.form === "string" ? [x.form] : [])
+}
+
+// A form can be unnecessary in one caller and change instructions in another.
+// Keep the source order, including measurements beyond the detailed rows.
+function formSites(rows: Record<string, unknown>[], source: string) {
+  type Sites = { dead: string[]; registers?: string[]; instructions?: string[] }
+  const sites = new Map<string, Sites>()
+  for (const row of rows) {
+    const effects = others(row).filter(o => o.helps !== false).map(o => o.without)
+    if (row.helps !== false) effects.push(row.target ?? row.without)
+    const effect = row.dead ? "dead" : effects.includes("instructions") ? "instructions"
+      : effects.includes("registers") ? "registers" : undefined
+    if (!effect) continue
+    const line = Array.isArray(row.lines) ? row.lines[0] : "?"
+    const site = `${row.file ?? source}:${line}${row.group ? " (group)" : ""}`
+    for (const form of invented(row)) {
+      const item: Sites = sites.get(form) ?? { dead: [] }
+      const places = item[effect] ??= []
+      if (!places.includes(site)) places.push(site)
+      sites.set(form, item)
+    }
+  }
+  return Object.fromEntries([...sites].filter(([, item]) => item.dead.length))
+}
+
+function localWarnings(row: Record<string, unknown>, symbol: string) {
+  if (!Array.isArray(row.oneUseLocal) || !stack(row)) return []
+  const rest = others(row)
+  const target = (row.target ?? row.without) === "stack only"
+  const all = target && rest.every(o => o.without === "stack only") &&
+    !row.unmeasuredUsers && Number(row.othersCount ?? rest.length) === rest.length
+  const affected = rest.flatMap(o => o.without === "stack only" && typeof o.function === "string" ? [o.function] : [])
+  if (target) affected.unshift(symbol)
+  if (!affected.length) return []
+  const where = all ? "" : " in " + affected.join(", ")
+  return row.oneUseLocal.filter(name => typeof name === "string")
+    .map(name => `${name} is read once, and without it only the stack differs${where}.`)
+}
+
+function location(row: Record<string, unknown>, fallback: string) {
+  return typeof row.file === "string" && Array.isArray(row.lines)
+    ? row.file + ":" + [...new Set(row.lines)].join("-") : String(row.file ?? fallback)
+}
+
+// A dependent group can explain a patch to the judge, but cannot prove
+// each edit on its own. Inspect every undo before the display limit applies.
+export function unsupportedEdits(report?: Report): string[] {
+  const edits = report?.edits
+  const missing = "Code right needs a complete measurement of each edit on its own."
+  if (!report || !record(edits) || !Array.isArray(edits.rows) || !edits.rows.length || !edits.rows.every(record))
+    return [missing]
+  const rows = editRows(report)
+  const singles = new Set(rows.filter(row => !row.group).map(row => location(row, report.source)))
+  const remove = new Set<string>()
+  const code = (effect: unknown, helps: unknown) => helps !== false && (effect === "instructions" || effect === "registers")
+  for (const row of rows) {
+    if (row.group) {
+      if (!Array.isArray(row.places) || !row.places.length || !row.places.every(record)) return [missing]
+      for (const place of row.places) {
+        const site = location(place, report.source)
+        if (!singles.has(site)) remove.add(site)
+      }
+      continue
+    }
+    if (row.complete !== true || row.dead || row.unmeasuredUsers || row.without === "does not compile" ||
+        !(code(row.target ?? row.without, row.helps) || others(row).some(o => code(o.without, o.helps))))
+      remove.add(location(row, report.source))
+  }
+  return [...(edits.complete === true ? [] : [missing]),
+    ...Array.from(remove, site => `Remove the edit at ${site} and check again. Its removal alone shows no proven code benefit.`)]
+}
+
+function editSummary(r: Report, row: Record<string, unknown>) {
+  const affected = others(row)
+  const names = Array.isArray(row.enclosing) ? row.enclosing : []
+  const owner = names[0] ?? affected[0]?.function ?? (row.side ? "outside target" : r.symbol)
+  const count = names.length || Number(row.othersCount ?? 0)
+  const target = row.target ?? row.without
+  const describe = (effect: unknown, helps: unknown) => helps === false ? `${effect} (nearer without this edit)` : effect
+  const effects = new Set(affected.map(x => describe(x.without, x.helps)))
+  if (!effects.size || target !== "nothing changes") effects.add(describe(target, row.helps))
+  const flags = [row.side && "side", row.clearFake && "clearFake", row.dead && "dead"].filter(Boolean)
+  return [location(row, r.source), String(owner) + (count > 1 ? " +" + (count - 1) : ""),
+    [...effects].join(", "), ...flags].join(" | ")
+}
+
+// Confirm placement claims from the worker in a clean checkout before review.
+export function byPlace(evidence?: readonly string[]) {
+  return evidence?.some(line =>
+    /^Shared by many functions: \d+ of \d+ functions with a wrong place come right by place\b/.test(line) ||
+    /^\d+ edits? puts? \d+ wrong places of .+ right at once \(/.test(line))
+}
+
+export const missing = (reason: string) =>
+  `The measurements are missing: ${reason}. Judge every edit without them and pass nothing that you cannot support.`
+
 // Keep the full measurements in the journal. Only this projection is model-facing.
-export function forJudge(r: typeof report.Type) {
+export function forJudge(r: Report) {
   const hits = ({ tried, compiled, exact }: typeof probes.Type) => {
     const examples = exact.filter(e => e.change.length <= 400).slice(0, 3)
       .map(({ label, change, worse }) => ({ label, change, worse }))
     return { tried, compiled, matches: exact.length, omitted: exact.length - examples.length, examples }
   }
-  return { state: r.state, stackOnly: r.stackOnly, frameOnly: r.frameOnly, exactByPlace: r.exactByPlace,
-    wrongSlots: r.wrongSlots.slice(0, 8), orderOnly: r.orderOnly, forms: r.forms.slice(0, 12),
-    calls: r.calls.slice(0, 8), alternatives: hits(r.alternatives), relocations: hits(r.relocations) }
+  const measured = record(r.edits) ? r.edits : {}
+  const rows = editRows(r)
+  const hasDirection = rows.some(row => typeof row.helps === "boolean" || others(row).some(o => typeof o.helps === "boolean"))
+  const sites = formSites(rows, r.source)
+  const warnings = [...new Set(rows.flatMap(row => localWarnings(row, r.symbol)))].slice(0, 12)
+  rows.sort((a, b) => priority(a) - priority(b))
+  const summaries = rows.slice(12).sort((a, b) => Number(stack(b)) - Number(stack(a))).map(x => editSummary(r, x))
+  const edits = { complete: rows.length > 0 && measured.complete === true, omitted: summaries.length, rows: rows.slice(0, 12),
+    ...(warnings.length && { warnings }), ...(summaries.length && { summaries }), ...(Object.keys(sites).length && { sites }) }
+  // Never use counts from a worker's tree, even when reading an older journal.
+  const forms = r.forms.filter(record).slice(0, 12).map(({ form, added, removed, owner, people, peopleAny, onlyThisRun }) =>
+    ({ form, added, removed, owner, people, peopleAny, onlyThisRun }))
+  const calls = r.calls.filter(record).slice(0, 8).map(({ candidates, ...call }) => call)
+  const reason = typeof measured.reason === "string" ? measured.reason : rows.length ? "incomplete report" : "empty edit report"
+  return { ...(!edits.complete && { missing: missing(reason) }), guide: {
+      edits: "What goes wrong when only this edit is taken away.",
+      ...(edits.rows.some(row => Array.isArray(row.precedents)) && {
+        precedents: precedentGuide
+      }),
+      made: "Functions missing from this owner's original source. map means the linker names the function.",
+      others: "Up to 12 affected functions, worst first. othersCount includes those omitted.",
+      ...(hasDirection && { helps: "When helps is false, the function is nearer to the original without this edit. That result is no support for the edit." }),
+      side: "The edit lies outside the target or leaves it unchanged. Judge it where it occurs.",
+      dead: "No function changes without this edit. That alone is no fake. Ask only whether the authors could have written it.",
+      unmeasuredUsers: "Some users of this header were outside the measurement.",
+      oneUseLocal: "A new local read once. This alone proves nothing.",
+      people: "Count in code that people finished before this run.",
+      onlyThisRun: "Our workers made this form in this run. It gives no independent support."
+    },
+    state: r.state, stackOnly: r.stackOnly, frameOnly: r.frameOnly, exactByPlace: r.exactByPlace,
+    wrongSlots: r.wrongSlots.slice(0, 8), orderOnly: r.orderOnly, forms, edits,
+    ...(r.scoreAfter < 100 && { scoreAfter: r.scoreAfter, nearer: r.nearer, farther: r.farther }),
+    calls, alternatives: hits(r.alternatives), relocations: hits(r.relocations) }
 }
 // Scorer facts are independent of the optional evidence kit. Keep entire
 // messages, including any file, line, and count at the end of a warning.
-export function checkFacts(check: { warnings?: readonly string[]; evidence?: readonly string[] }) {
+export function checkFacts(check: Pick<Check, "warnings" | "evidence" | "falls">) {
   function take(items: readonly string[]) {
     let left = 2400
     const kept: string[] = []
@@ -64,31 +234,58 @@ export function checkFacts(check: { warnings?: readonly string[]; evidence?: rea
   const evidence = check.evidence && take(check.evidence)
   const warningsOmitted = check.warnings && warnings && check.warnings.length - warnings.length
   const evidenceOmitted = check.evidence && evidence && check.evidence.length - evidence.length
-  return { ...(warnings && { warnings }), ...(evidence && { evidence }),
+  return { ...(warnings && { warnings }), ...(evidence && { evidence }), ...(check.falls && { falls: check.falls }),
     ...(warningsOmitted && { warningsOmitted }), ...(evidenceOmitted && { evidenceOmitted }) }
 }
 export type Facts = Partial<ReturnType<typeof forJudge>> & ReturnType<typeof checkFacts>
 
+const affectedRows = Schema.Array(Schema.Struct({
+  unit: Schema.NonEmptyString, function: Schema.NonEmptyString, from: Schema.Number, to: Schema.Number
+}))
+
 export const measureFacts = Effect.fn("engine.measureFacts")(function* (
-  job: Job, id: string, journal: Journal, image: string, game: string, kit: string, patch: string, commit?: string
+  job: Job, id: string, journal: Journal, image: string, game: string, kit: string, check: Check, commit?: string
 ) {
-  const start = Date.now()
+  const { patch, score_after: score, falls } = check
+  if (score === null) return
   const dir = resolve(kit)
   let stage = "installation"
-  const measured = yield* Effect.gen(function* () {
+  const measure = Effect.gen(function* () {
     if (!existsSync(resolve(dir, "facts.py")) || !existsSync(resolve(dir, "gc"))) return
+    // The scorer moves allowed declines out of worse. The kit needs all users
+    // of a shared inline, even when the target itself is now exact.
+    stage = "affected functions"
+    const affected = yield* Schema.decodeUnknownEffect(affectedRows)([check.better ?? [], check.worse ?? [], falls ?? []].flat())
     stage = "sandbox"
     const box = yield* sandbox({ image, game, profile: { facts: dir }, cpus: 1, commandSeconds: 110 })
     stage = "candidate"
     const request = yield* box.exec(["python3", "-IS", "-c", candidate],
-      JSON.stringify({ id, symbol: job.symbol, unit: job.unit, source: job.source, commit, patch }), 10)
+      JSON.stringify({ id, symbol: job.symbol, unit: job.unit, source: job.source, commit, patch, affected,
+        ...(score < 100 && { repair: true }) }), 10)
     stage = "measurement"
     const raw = yield* box.exec(["nice", "-n", "19", "python3", "-B", "/facts/facts.py"], request)
     stage = "report"
     const r = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(report))(raw)
     if (r.job !== id || r.symbol !== job.symbol || r.source !== job.source || r.revision !== JSON.parse(request).rev) return
+    if (r.scoreAfter !== score) return
+    if (score < 100 && !Array.isArray(r.nearer)) return
     return r
-  }).pipe(Effect.scoped, Effect.timeout(120000), Effect.catchCause(() => Effect.succeed(undefined)))
-  journal.event(id, "facts", { commit, ms: Date.now() - start, ...(measured ? { report: measured } : { failed: stage }) })
-  return measured && forJudge(measured)
+  }).pipe(Effect.scoped, Effect.timeout(120000), Effect.tapError(error => Effect.sync(() => {
+    if (error._tag === "TimeoutError" || (error._tag === "SandboxError" && (error.cause as { code?: number })?.code === 124))
+      stage = "timeout"
+  })), Effect.catchCause(() => Effect.succeed(undefined)))
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const start = Date.now()
+    const measured = yield* measure
+    const timing = { commit, ms: Date.now() - start }
+    const differences = score < 100 && measured
+      ? Array.isArray(measured.farther) ? differentFalls(falls, measured.farther, true) : ["missing farther"]
+      : []
+    if (differences.length) {
+      journal.event(id, "facts", { ...timing, failed: "falls", incomplete: true, differences, attempt })
+      continue
+    }
+    journal.event(id, "facts", { ...timing, ...(measured ? { report: measured } : { failed: stage }) })
+    return measured ?? { failed: stage }
+  }
 })

@@ -1,0 +1,725 @@
+/// Each shared change of a patch is judged with all the others in place. Else the functions that one of them puts right would speak for the
+/// other, and a change that only moves frames could ride along with a repair of the code.
+///
+/// So each one goes out of the patch alone, and the files that can feel it are built once more.
+namespace gc
+
+/// One thing that many functions share: an inline function, a helper of a source file, or a replacement at every place. `own` are its own
+/// hunks. `hunks` go out together: its own and those that need it, so another cause can be among them. `pulled` are
+/// groups of normal functions that only go because the rest does not compile. `places` are the replacements at every place in it, each of them one change. `sure` says that
+/// others share it. Of a function in a source file only a build can tell.
+pub struct Cause { title: str, names: Vec<str>, file: str, own: Vec<u64>, hunks: Vec<u64>, pulled: Vec<u64> = [], places: u64 = 0, sure: bool = false }
+
+/// What one cause does to a function when all others are in place. `moved` goes from the patch without it to the whole patch. `worse_frame`
+/// says that its frame is farther from the original with the cause, and `code` how many more instructions are wrong without it. That
+/// is never more than what the whole patch repairs in this function: one that is half old and half new can be worse than both.
+pub struct Effect { how: Difference, code: i64 = 0, worse_frame: bool, moved: Moved }
+
+/// What speaks for a cause. `Code`: some code is farther from the original without it, and no other cause explains that, so it needs no vote.
+/// `Size`: the same for the size of a function in the linker map. `Frame`: it only moves frames, and `passed` is its vote. `by_frame` says
+/// that it passes without support too.
+@derive(Eq)
+pub enum Support { Code, Size, Frame, Nothing }
+
+pub struct Vote { cause: Cause, support: Support, passed: bool = true, by_frame: bool = true, text: str = "", effects: Vec<Option<Effect>> = [], right: Vec<str> = [], against: Vec<str> = [] }
+
+/// So often a cause that does not compile alone takes one more with it.
+const MOST_STEPS: u64 = 6
+
+/// A file that others include, such as a header or `NameRefAry.tpp`.
+priv fn is_included(file: str) -> bool { !file.ends_with(".cpp") && !file.ends_with(".c") && !file.ends_with(".cp") }
+
+priv fn least_indent(h: Hunk) -> u64 {
+    let least: u64 = 1000
+    for line in "${h.old}${h.new}".lines() { if line.trim() != "" { least = std.num.min(least, indent(line)) } }
+    least
+}
+
+priv fn is_class(line: str) -> bool {
+    if line.contains("(") { return false }
+    for kind in ["class", "struct", "union", "enum"] { if has_word(line, kind) { return true } }
+    false
+}
+
+/// The function that a hunk stands in, with its first line: two functions can have one name. Or "" twice.
+priv fn function_around(h: Hunk) -> (str, str) {
+    // A statement over more than one line can start with a call, so only the outermost line is the function.
+    let out = ("", "")
+    for line in h.around {
+        if is_class(line) { break }
+        let name = declared(line)
+        if name != "" { out = (name, head_of(line)) }
+    }
+    out
+}
+
+/// A declaration without the body.
+priv fn head_of(line: str) -> str { std.text.join(token_texts(line.split("{")[0].split(";")[0]), " ") }
+
+/// What the lines of one side declare in a class or a file: each name, and its line without the body.
+priv fn declarations(text: str, depth: u64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in text.lines() {
+        if line.trim() == "" || indent(line) != depth || line.trim().starts_with("#") || line.trim().starts_with("//") { continue }
+        let head = line.split("{")[0].split(";")[0]
+        // A field has no brackets.
+        let words = words_of(head.split("=")[0].split("[")[0])
+        let name = if head.contains("(") { declared(head) } else if words.len() > 1 && line.contains(";") { words[words.len() - 1].clone() } else { "" }
+        if name != "" { out.push((name, head_of(line))) }
+    }
+    out
+}
+
+/// A name that a hunk makes, takes away or declares in another way. `fresh` says that only one side has it.
+priv struct NewName { name: str, fresh: bool }
+
+/// Inside of a function there are none.
+priv fn made_names(h: Hunk) -> Vec<NewName> {
+    if function_around(h).0 != "" { return [] }
+    let depth = least_indent(h)
+    let old = declarations(h.old, depth)
+    let new = declarations(h.new, depth)
+    let out: Vec<NewName> = []
+    for (one, other) in [(new.clone(), old.clone()), (old, new)] {
+        for d in one {
+            if other.contains(d) || out.any({ m => m.name == d.0 }) { continue }
+            out.push(NewName { name: d.0.clone(), fresh: !other.any({ x => x.0 == d.0 }) })
+        }
+    }
+    out
+}
+
+/// The line that has this head.
+priv fn as_written(h: Hunk, head: str) -> str {
+    let lines = h.around.clone()
+    for l in "${h.new}${h.old}".lines() { lines.push(l.clone()) }
+    for l in lines {
+        if head_of(l) != head { continue }
+        let text = l.split("{")[0].split(";")[0].trim()
+        return if text.ends_with(",") { "$text ...)" } else { text.clone() }
+    }
+    head.clone()
+}
+
+/// What stands for a hunk, and its first line: the function around it, or what it declares.
+priv fn owner_of(h: Hunk) -> (str, str) {
+    let around = function_around(h)
+    if around.0 != "" { return around }
+    let all = declarations("${h.new}${h.old}", least_indent(h))
+    let made = made_names(h)
+    for d in all { if made.is_empty() || d.0 == made[0].name { return d.clone() } }
+    ("line ${h.to}", "line ${h.to}")
+}
+
+/// Does a hunk need one of these names? A name such as `get` stands in many lines, so a use of a fresh one must come or go.
+priv fn needs_name(h: Hunk, made: Vec<NewName>) -> bool {
+    if made.is_empty() { return false }
+    let old = token_texts(h.old)
+    let new = token_texts(h.new)
+    made.any({ m =>
+        let (a, b) = (count_name(old, m.name), count_name(new, m.name))
+        if m.fresh { a != b } else { a + b > 0 }
+    })
+}
+
+/// Only a declaration or a call by name shows an operator: `a = b` can be any of them.
+priv fn count_name(words: Vec<str>, name: str) -> u64 {
+    let parts = token_texts(name)
+    if parts.len() > 1 { parts.push("(") }
+    let n: u64 = 0
+    for i in 0..words.len() { if i + parts.len() <= words.len() && words[i..i + parts.len()].to_vec() == parts { n += 1 } }
+    n
+}
+
+priv fn calls(h: Hunk, name: str) -> bool { "${h.old}${h.new}".contains("$name(") || function_around(h).0 == name }
+
+/// A line that cannot change code itself: `class TFoo;`, an `#include` or the name of a constant.
+priv fn is_only_a_name(h: Hunk) -> bool {
+    if h.around.len() > 0 && has_word(h.around[0], "enum") { return true }
+    for line in "${h.old}${h.new}".lines() {
+        let t = line.trim()
+        if t == "" || t.starts_with("//") || t.starts_with("#include") || (is_class(t) && t.ends_with(";") && !t.contains("{") && !t.contains("}")) { continue }
+        return false
+    }
+    true
+}
+
+/// The hunks of a patch, sorted: `of` is the group of each one, and `made` the names that a group makes. A group is one function, or a
+/// declaration with its definition.
+priv struct Groups { of: Vec<u64>, made: Vec<Vec<NewName>> }
+
+priv fn group_hunks(e: Edits, owners: Vec<(str, str)>) -> Groups {
+    let n = e.hunks.len()
+    let made = e.hunks.map({ h => made_names(h) })
+    // A name is fresh only when no other hunk has it on the other side.
+    let sides: Vec<(Vec<str>, Vec<str>)> = e.hunks.map({ h =>
+        let depth = least_indent(h)
+        if function_around(h).0 != "" { ([], []) } else { (declarations(h.old, depth).map({ d => d.0.clone() }), declarations(h.new, depth).map({ d => d.0.clone() })) }
+    })
+    for i in 0..n { for k in 0..made[i].len() {
+        let name = made[i][k].name.clone()
+        made[i][k].fresh = !(sides.any({ x => x.0.contains(name) }) && sides.any({ x => x.1.contains(name) }))
+    } }
+    // Of two hunks in one group, the later one has the number of the first.
+    let of: Vec<u64> = Vec.from_fn(n, { i => i })
+    for i in 0..n {
+        for k in 0..n {
+            if of[i] == of[k] || e.hunks[i].count == 0 || e.hunks[k].count == 0 { continue }
+            // The body of a function that gets another head still stands below the old one.
+            let same = e.hunks[i].file == e.hunks[k].file && (owners[i].1 == owners[k].1 || (made[i].any({ m => m.name == owners[k].0 }) && declarations(e.hunks[i].old, least_indent(e.hunks[i])).any({ d => d.1 == owners[k].1 })))
+            // Two that make the same name or need each other, such as a declaration and its definition.
+            let both = needs_name(e.hunks[k], made[i]) && needs_name(e.hunks[i], made[k])
+            if !same && !both { continue }
+            let (from, to) = (std.num.max(of[i], of[k]), std.num.min(of[i], of[k]))
+            for q in 0..n { if of[q] == from { of[q] = to } }
+        }
+    }
+    let all: Vec<Vec<NewName>> = Vec.filled(n, [])
+    for i in 0..n { all[of[i]].append_cloned(made[i]) }
+    Groups { of, made: all }
+}
+
+/// Adds what needs these hunks, and what needs that. When a declaration has to go, its definition goes too.
+priv fn with_users(start: Vec<u64>, e: Edits, g: Groups) -> Vec<u64> {
+    let out = start.clone()
+    let more = true
+    while more {
+        more = false
+        for i in 0..e.hunks.len() {
+            if out.contains(i) || e.hunks[i].count == 0 && e.hunks[i].replaces.is_empty() { continue }
+            let mine = g.of[i]
+            let with_group = !g.made[mine].is_empty() && out.any({ k => g.of[k] == mine })
+            if !with_group && !out.any({ k => needs_name(e.hunks[i], g.made[g.of[k]]) }) { continue }
+            out.push(i)
+            more = true
+        }
+    }
+    out
+}
+
+/// Sorts the hunks of a patch into the things that go out alone.
+pub fn find_causes(e: Edits) -> Vec<Cause> {
+    let n = e.hunks.len()
+    let owners = e.hunks.map({ h => owner_of(h) })
+    let groups = group_hunks(e, owners)
+    let out: Vec<Cause> = []
+    let goes_along: Vec<bool> = Vec.filled(n, false)
+    let taken: Vec<bool> = Vec.filled(e.everywhere.len(), false)
+    for g in 0..n {
+        if groups.of[g] != g || e.hunks[g].count == 0 { continue }
+        let c = Cause { title: "", names: [], file: e.hunks[g].file.clone(), own: [], hunks: [] }
+        for i in 0..n {
+            if groups.of[i] != g || e.hunks[i].count == 0 { continue }
+            // A function says more than the name of a class.
+            if calls(e.hunks[i], owners[i].0) { add_new(mut c.names, [owners[i].0.clone()]) }
+            c.own.push(i)
+            if is_included(e.hunks[i].file) && !c.sure {
+                c.sure = true
+                c.file = e.hunks[i].file.clone()
+            }
+        }
+        if !c.own.any({ i => !is_only_a_name(e.hunks[i]) }) { continue }
+        let names = groups.made[g].clone()
+        c.hunks = if names.is_empty() { c.own.clone() } else { with_users(c.own, e, groups) }
+        // A shared function that uses a new one goes with it, and has its own vote too.
+        for i in c.hunks { if !c.own.contains(i) && groups.made[groups.of[i]].is_empty() { goes_along[i] = true } }
+        for x in 0..e.everywhere.len() {
+            if !names.any({ m => e.everywhere[x].new.contains(m.name) || e.everywhere[x].old.contains(m.name) }) { continue }
+            taken[x] = true
+            c.sure = true
+            c.places += 1
+        }
+        for i in c.own { add_new(mut c.names, [owners[i].0.clone()]) }
+        // Two functions with one name need more than that.
+        let twin = Vec.from_fn(n, { i => i }).any({ i => groups.of[i] != g && e.hunks[i].file == c.file && owners[i].0 == owners[g].0 })
+        c.title = "${if twin { as_written(e.hunks[g], owners[g].1) } else { some_names(c.names, 45) }} of ${c.file}"
+        add_new(mut c.names, names.map({ m => m.name.clone() }))
+        out.push(c)
+    }
+    for x in 0..e.everywhere.len() {
+        if taken[x] { continue }
+        let name = std.text.join(e.everywhere[x].new, " ")
+        let own: Vec<u64> = []
+        for i in 0..n { if e.hunks[i].replaces.contains(x) { own.push(i) } }
+        for i in own { goes_along[i] = true }
+        out.push(Cause { title: "`$name` at every place", names: [name], file: "", hunks: own.clone(), own, places: 1, sure: true })
+    }
+    // What goes along with a shared cause in the body of a normal function is no cause itself.
+    for c in 0..out.len() {
+        if out[c].sure || out[c].hunks.len() != out[c].own.len() { continue }
+        out[c].own = out[c].own.filter({ i => !goes_along[i] })
+        out[c].hunks = out[c].own.clone()
+    }
+    out.filter({ c => !c.own.is_empty() }).map({ c => c.clone() })
+}
+
+priv fn changes_of(c: Cause, e: Edits) -> u64 {
+    let n = c.places
+    for i in c.hunks { n += e.hunks[i].count }
+    n
+}
+
+priv fn join_causes(a: Cause, b: Cause) -> Cause {
+    let out = a.clone()
+    out.title = "${a.title} with ${b.title}"
+    for i in b.own { if !out.own.contains(i) { out.own.push(i) } }
+    for i in b.hunks { if !out.hunks.contains(i) { out.hunks.push(i) } }
+    out.places += b.places
+    out
+}
+
+/// The lines around the hunks that `f` takes.
+priv fn heads_of(e: Edits, f: u64 -> bool) -> Edits {
+    let out = Edits { count: 0, heads: [] }
+    for i in 0..e.hunks.len() { if f(i) { out.heads.append_cloned(e.hunks[i].heads) } }
+    out
+}
+
+/// The functions whose edit a worker chose for them, when cause `c` is judged: its own places, and what belongs to no cause.
+priv fn chosen_for(c: u64, causes: Vec<Cause>, e: Edits) -> Edits { heads_of(e, { i => causes[c].hunks.contains(i) || !causes.any({ x => x.hunks.contains(i) }) }) }
+
+priv fn makes_right(x: Option<Effect>) -> bool { if x is .Some(f) { f.how == .Stack && f.moved.is_alone() && f.moved.by_place() } else { false } }
+
+/// With the cause a right place is wrong. It counts also when the function was right as a whole.
+priv fn breaks(x: Option<Effect>) -> bool { if x is .Some(f) { f.how == .Stack && f.moved.is_alone() && !f.moved.after.exact && loses_place(f.moved.before, f.moved.after) } else { false } }
+
+/// What cause `c` does alone, for the functions that share it and for those with a chosen edit. A function that also needs another change
+/// of frames counts for none, as long as that one is `open`. And none counts that is only right because of a `proved` one.
+pub fn votes_of(c: u64, effects: Vec<Vec<Option<Effect>>>, open: Vec<bool>, proved: Vec<bool>, chosen: Edits) -> (Counts, Counts) {
+    let shared = Counts {}
+    let own = Counts {}
+    for i in 0..effects[c].len() {
+        let .Some(f) = effects[c][i] else { continue }
+        if f.how != .Stack || !f.moved.is_alone() { continue }
+        let s = Counts { touched: if !f.moved.before.exact && f.moved.before.wrong_place() { 1 } else { 0 } }
+        let right = makes_right(effects[c][i])
+        let against = breaks(effects[c][i])
+        for k in 0..effects.len() {
+            if k == c { continue }
+            if proved[k] { right = right && !needs_too(effects[k][i]) }
+            if !open[k] { continue }
+            right = right && !needs_too(effects[k][i])
+            against = against && !breaks(effects[k][i])
+        }
+        if right { s.right.push(f.moved.clone()) }
+        if against { s.against.push(f.moved.function.clone()) }
+        if is_edited(chosen, f.moved.function) { add_counts(mut own, s) } else { add_counts(mut shared, s) }
+    }
+    (shared, own)
+}
+
+/// The function is right, and without this cause it is not.
+priv fn needs_too(x: Option<Effect>) -> bool { if x is .Some(f) { f.moved.after.exact && !f.moved.before.exact } else { false } }
+
+priv fn add_counts(mut to: Counts, s: Counts) {
+    to.touched += s.touched
+    to.right.append_cloned(s.right)
+    to.against.append_cloned(s.against)
+}
+
+/// One cause against the same limits as a whole patch.
+priv fn vote_for(c: Cause, e: Edits, shared: Counts, own: Counts, tries: u64, supported: bool) -> Vote {
+    let changes = changes_of(c, e)
+    let limits = limits_of(shared, own, changes, tries, supported)
+    let all = shared.right.clone()
+    all.append_cloned(own.right)
+    // One edit can put many places of a single function right.
+    let single = all.any({ m => single_proof(m, Edits { count: changes, heads: [] }, tries) is .Some(_) })
+    let passed = limits.lacks.is_empty() || single
+    let against = shared.against.len() + own.against.len()
+    let counts = "${one_or(without_copies(all), "different function", "different functions")} right by place, $against against, by chance ${one_in(limits.chance)}"
+    let against_names = shared.against.clone()
+    against_names.append_cloned(own.against)
+    Vote {
+        cause: c.clone(), support: .Frame, passed, by_frame: limits.by_frame || single, right: all.map({ m => m.function.clone() }), against: against_names,
+        text: if passed { "${c.title} passes alone: $counts" } else { "${c.title} fails alone: $counts. Missing: ${std.text.join(limits.lacks, ", ")}" },
+    }
+}
+
+/// What the trials of all causes need.
+priv struct Workshop { sizes: Vec<SizeRow>, units: Vec<ProjectUnit>, deps: str, ninja: str, at_once: u64, tools: str, scratch: str }
+
+/// The patch without one cause: its effect on each function that moved, or why the rest does not compile.
+/// `gone` are functions that only the cause brings.
+priv struct Removal { why: str = "", effects: Vec<Option<Effect>> = [], gone: Vec<str> = [] }
+
+/// Is all of the first list in the second one?
+priv fn is_within(a: Vec<u64>, b: Vec<u64>) -> bool { !a.any({ i => !b.contains(i) }) }
+
+/// The causes that can explain what happens without `c`: a hunk goes out with both. One that takes `c` with it explains nothing.
+priv fn beside(c: u64, causes: Vec<Cause>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..causes.len() { if k != c && causes[k].hunks.any({ i => causes[c].hunks.contains(i) }) && !is_within(causes[c].hunks, causes[k].hunks) { out.push(k) } }
+    out
+}
+
+/// Does the code of some function need cause `c` itself? What gets worse without the causes that go out with it does not count.
+/// `pulled` are the effects of each normal function that is pulled in.
+pub fn needs_code(c: u64, causes: Vec<Cause>, effects: Vec<Vec<Option<Effect>>>, gone: Vec<Vec<str>>, pulled: Vec<Vec<Option<Effect>>>) -> bool {
+    let others = beside(c, causes)
+    if gone[c].any({ f => !others.any({ k => gone[k].contains(f) }) }) { return true }
+    for i in 0..effects[c].len() {
+        let .Some(f) = effects[c][i] else { continue }
+        let explained: i64 = 0
+        for k in others { if effects[k][i] is .Some(x) && x.code > 0 { explained += x.code } }
+        for p in pulled { if p[i] is .Some(x) && x.code > 0 { explained += x.code } }
+        if f.code > explained { return true }
+    }
+    false
+}
+
+/// Builds the files that can feel these hunks, without them. With `stop` it ends when the code of one function needs them.
+priv fn try_without(name: str, hunks: Vec<Hunk>, moved: Vec<Moved>, stop: bool, b: Workshop) -> Removal needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Failed, Wrong, std.sys.IoError } {
+    let out = Removal { effects: Vec.filled(moved.len(), .None) }
+    let names: Vec<str> = []
+    for h in hunks { add_new(mut names, [h.file.clone()]) }
+    let files: Vec<NewFile> = []
+    for f in names {
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f") ?? [])
+        files.push(NewFile { path: f.clone(), data: std.bytes.of_str(take_out(text, hunks.filter({ h => h.file == f }).map({ h => h.clone() }))) })
+    }
+    let users = read_users(b.deps, names, "")
+    // Where the code got better comes first: there it shows if the code needs the cause.
+    let units: Vec<Unit> = []
+    for code in [true, false] {
+        for u in b.units {
+            if moved.any({ m => m.unit == u.name }) && moved.any({ m => m.unit == u.name && m.code && m.to > m.from }) == code && users.any({ x => x.0 == u.base_path }) { units.push(read_unit(u, b.ninja)?) }
+        }
+    }
+    if units.is_empty() { return out }
+    let tree = "${b.scratch}/$name"
+    let real = make_tree(tree, names, units[0].source)?
+    for u in units { open_folder(tree, std.path.parent(u.source) ?? "", mut real)? }
+    write_files(tree, files)?
+    for u in units {
+        let .Some(p) = read_pch(u, b.ninja)? else { continue }
+        if p.stale || names.any({ f => p.files.contains(f) }) {
+            open_folder(tree, std.path.parent(p.object) ?? "", mut real)?
+            std.sys.Fs.remove("$tree/${p.object}")?
+            try { compile_pch(p, tree, b.tools)? } catch {
+                Failed { why, kind } => {
+                    if kind != "compile" { fail Failed { why, kind } }
+                    out.why = why
+                    return out
+                }
+            }
+        }
+        break
+    }
+    let proved = std.Vec.zeroed_atomic_u64(1)
+    let found = std.tasks.for_n_bounded(units.len(), b.at_once, { i =>
+        let l = if proved[0].load(.Relaxed) == 0 { look_without(units[i], tree, "$tree-$i", moved, b.sizes, b.tools) } else { Look {} }
+        if l.why != "" || (stop && (!l.gone.is_empty() || l.effects.any({ x => x.1.code > 0 }))) { let _ = proved[0].fetch_add(1, .Relaxed) }
+        l
+    })
+    for f in found {
+        if f.why != "" && f.kind != "compile" { fail Failed { why: f.why.clone() } }
+        if f.why != "" { out.why = f.why.clone() }
+        out.gone.append_cloned(f.gone)
+        for (i, x) in f.effects { out.effects[i] = .Some(x.clone()) }
+    }
+    out
+}
+
+priv struct Look { why: str = "", kind: str = "", gone: Vec<str> = [], effects: Vec<(u64, Effect)> = [] }
+
+/// How many instructions differ from the original in more than their place in the stack, and how many only there.
+pub fn count_wrong(ours: Code, target: Code) -> (u64, u64) {
+    let pairs = align(ours.keys, target.keys)
+    let code = target.keys.len()
+    let frame: u64 = 0
+    for i in 0..pairs.len() {
+        if pairs[i] < 0 {
+            code += 1
+            continue
+        }
+        code -= 1
+        let j = pairs[i].to_u64()
+        let (x, y) = (ours.body.words[i], target.body.words[j])
+        let mask = ours.body.masks[i] | target.body.masks[j]
+        // How far a branch goes depends on what stands between.
+        if x & ~mask == y & ~mask || x >> 26 == 16 || x >> 26 == 18 { continue }
+        if mask == 0 && is_stack_pair(x, y) { frame += 1 } else { code += 1 }
+    }
+    (code, frame)
+}
+
+/// `moved` ends with a row for each of `sizes`. There an effect says that the function has not the size of the map without the cause.
+priv fn look_without(u: Unit, tree: str, object: str, moved: Vec<Moved>, sizes: Vec<SizeRow>, tools: str) -> Look needs { std.sys.Process, std.sys.Fs } {
+    let out = Look {}
+    try {
+        let _ = compile(u, tree, "$object.o", true, tools, [])?
+        let whole = Object.parse(std.sys.Fs.read("$WORK/${u.object}")?)?
+        let base = Object.parse(std.sys.Fs.read("$BASE/${u.object}")?)?
+        let without = Object.parse(std.sys.Fs.read("$object.o")?)?
+        let target = Object.parse(std.sys.Fs.read("$WORK/${u.target}")?)?
+        // An inline function gets an own copy only when somebody calls it. The original has this copy too.
+        for g in target.functions { if whole.function(g.name) is .Some(_) && without.function(g.name) is .None { out.gone.push("${u.name} ${g.name}") } }
+        for k in 0..sizes.len() {
+            if sizes[k].unit != u.name || without.function(sizes[k].function).map({ move f => f.size }) == .Some(sizes[k].map) { continue }
+            let i = moved.len() - sizes.len() + k
+            out.effects.push((i, Effect { how: .Code, code: 1, worse_frame: false, moved: moved[i].clone() }))
+        }
+        for i in 0..moved.len() {
+            if moved[i].unit != u.name { continue }
+            let name = moved[i].function
+            let .Some(g) = target.function(name) else { continue }
+            let .Some(y) = whole.function(name) else { continue }
+            let .Some(x) = without.function(name) else { continue }
+            let how = compare_functions(without, x, whole, y)
+            if how == .Same { continue }
+            let theirs = code_of(read_body(target, g), [])
+            let before = count_wrong(code_of(read_body(without, x), []), theirs)
+            let after = count_wrong(code_of(read_body(whole, y), []), theirs)
+            let m = read_move(without, x, whole, y, target, g, how == .Code)
+            // So many instructions the whole patch repairs.
+            let gain: i64 = if base.function(name) is .Some(z) { count_wrong(code_of(read_body(base, z), []), theirs).0.to_i64() - after.0.to_i64() } else { 0 }
+            out.effects.push((i, Effect { how, code: if how == .Code { std.num.min(before.0.to_i64() - after.0.to_i64(), gain) } else { 0 }, worse_frame: how == .Stack && after.1 > before.1, moved: Moved { unit: u.name.clone(), ..m } }))
+        }
+    } catch {
+        std.sys.IoError { path, kind } => { out.why = "$path: ${kind.message()}" }
+        BadObject { why } => { out.why = why }
+        Failed { why, kind } => {
+            out.why = why
+            out.kind = kind
+        }
+    }
+    out
+}
+
+/// Can this function of a source file be pasted into another one that moved? Its name must be called in the file.
+priv fn can_be_pasted(c: Cause, moved: Vec<Moved>, e: Edits, b: Workshop) -> bool needs { std.sys.Fs } {
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/${c.file}") ?? [])
+    if !c.names.any({ n => !n.starts_with("DEFINE_NERVE") && count_code(text, [n.clone(), "("]) > 1 }) { return false }
+    let objects = read_users(b.deps, [c.file.clone()], "")
+    let mine = heads_of(e, { i => c.hunks.contains(i) })
+    b.units.any({ u => objects.any({ o => o.0 == u.base_path }) && moved.any({ m => m.unit == u.name && !is_edited(mine, m.function) }) })
+}
+
+/// Where the compiler found its first mistake, and the name in it: file, line, name.
+pub fn first_error(why: str) -> (str, u64, str) {
+    let file = ""
+    let at: u64 = 0
+    let seen = false
+    for line in why.lines() {
+        if !line.starts_with("#") { continue }
+        let t: str = line[1..].trim().clone()
+        // A mistake in a header has both lines. The first one is the header.
+        if file == "" && (t.starts_with("File: ") || t.starts_with("In: ")) { file = t.split(": ")[1].replace("\\", "/").trim().clone() }
+        if at == 0 { at = std.num.parse_u64(t.split(":")[0]) ?? 0 }
+        if t.starts_with("Error:") { seen = true } else if seen && t != "" && !t.starts_with("^") {
+            let parts = t.split("'")
+            return (file, at, if parts.len() > 2 { parts[1].clone() } else { "" })
+        }
+    }
+    (file, at, "")
+}
+
+/// The hunk that has to go out too, because of a mistake of the compiler: the one at this line, or one that made or took away the name.
+/// With a mistake in the syntax it is the rest of a function that is half gone, or the next hunk between that and the mistake: a bracket is
+/// missing before the place where the compiler sees it.
+pub fn who_needs(why: str, out_already: Vec<u64>, e: Edits, g: Groups) -> Option<u64> {
+    let (file, line, name) = first_error(why)
+    let n = e.hunks.len()
+    if why.contains("syntax error") || why.contains("expected") {
+        for i in 0..n { if !out_already.contains(i) && e.hunks[i].count > 0 && out_already.any({ k => g.of[k] == g.of[i] }) { return .Some(i) } }
+        let from: u64 = 0
+        for k in out_already { if file.ends_with(e.hunks[k].file) && e.hunks[k].file != "" && e.hunks[k].to <= line { from = std.num.max(from, e.hunks[k].to) } }
+        for i in 0..n { if !out_already.contains(i) && e.hunks[i].file != "" && file.ends_with(e.hunks[i].file) && e.hunks[i].to >= from && e.hunks[i].to <= line { return .Some(i) } }
+    }
+    let left = Vec.from_fn(n, { i => i }).filter({ i => !out_already.contains(i) && e.hunks[i].file != "" })
+    let here = left.filter({ i => file.ends_with(e.hunks[i].file) })
+    for i in here { if e.hunks[i].to <= line && line < e.hunks[i].to + e.hunks[i].new.lines().len() { return .Some(i) } }
+    let words = token_texts(name).filter({ w => starts_word(w) })
+    if !words.is_empty() {
+        let last = words[words.len() - 1]
+        for i in left { if g.made[g.of[i]].any({ m => m.name == last }) { return .Some(i) } }
+        for i in here { if token_texts("${e.hunks[i].old}${e.hunks[i].new}").contains(last) { return .Some(i) } }
+    }
+    // A statement can take a few lines.
+    let near: Option<u64> = .None
+    let least: u64 = 4
+    for i in here {
+        let end = e.hunks[i].to + e.hunks[i].new.lines().len()
+        let far = if line < e.hunks[i].to { e.hunks[i].to - line } else { line - std.num.min(line, end) }
+        if far < least {
+            least = far
+            near = .Some(i)
+        }
+    }
+    near
+}
+
+priv fn hunks_of(c: Cause, e: Edits) -> Vec<Hunk> { c.hunks.map({ i => e.hunks[i].clone() }) }
+
+priv fn add_group(mut to: Vec<u64>, g: u64) { if !to.contains(g) { to.push(g) } }
+
+/// Takes one cause out. When the rest does not compile, the compiler says what needs it, and that goes out too.
+priv fn remove_cause(name: str, cause: Cause, e: Edits, g: Groups, moved: Vec<Moved>, stop: bool, b: Workshop) -> (Cause, Removal) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Failed, Wrong, std.sys.IoError } {
+    let c = cause.clone()
+    let r = try_without(name, hunks_of(c, e), moved, stop, b)?
+    for k in 0..MOST_STEPS {
+        if r.why == "" { break }
+        let .Some(next) = who_needs(r.why, c.hunks, e, g) else { break }
+        // A function goes out as a whole.
+        let mine = g.of[next]
+        if g.made[mine].is_empty() && !c.own.contains(next) { add_group(mut c.pulled, mine) }
+        for i in 0..e.hunks.len() { if g.of[i] == mine && !c.hunks.contains(i) { c.hunks.push(i) } }
+        c.hunks = with_users(c.hunks, e, g)
+        r = try_without("$name-$k", hunks_of(c, e), moved, false, b)?
+    }
+    (c, r)
+}
+
+/// Judges each shared cause of the patch alone. With `least` causes or more it builds, and the notes say which ones count as one. `sizes` are
+/// the functions that have the size of the linker map only since this patch.
+pub fn count_votes(all: Vec<Moved>, sizes: Vec<SizeRow>, e: Edits, tries: u64, supported: bool, least: u64, units: Vec<ProjectUnit>, at_once: u64, tools: str, scratch: str) -> (Vec<Vote>, Vec<str>) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Failed, Wrong, std.sys.IoError } {
+    let notes: Vec<str> = []
+    let out: Vec<Vote> = []
+    let found = find_causes(e)
+    if found.len() < least { return (out, notes) }
+    let moved = all.clone()
+    for r in sizes { moved.push(Moved { unit: r.unit.clone(), function: r.function.clone(), code: true, from: 0.0, to: 100.0, before: NO_FRAME, after: NO_FRAME, keys: [] }) }
+    let b = Workshop { sizes: sizes.clone(), units: units.clone(), deps: std.sys.Process.run_status(command("ninja", ["-t", "deps"], WORK))?.stdout, ninja: read_text("$WORK/build.ninja")?, at_once, tools: tools.clone(), scratch: scratch.clone() }
+    let groups = group_hunks(e, e.hunks.map({ h => owner_of(h) }))
+    let sure = found.filter({ c => c.sure }).map({ c => c.clone() })
+    let causes: Vec<Cause> = []
+    let removals: Vec<Removal> = []
+    // One file for each of these. A header is in many, so it waits until there are enough causes.
+    for i in 0..found.len() {
+        if found[i].sure || !can_be_pasted(found[i], moved, e, b) { continue }
+        let (c, r) = remove_cause("file$i", found[i], e, groups, moved, false, b)?
+        let mine = heads_of(e, { k => c.hunks.contains(k) })
+        // When it cannot go out alone, nobody knows, and it stays a cause.
+        let shared = r.why != ""
+        for k in 0..moved.len() { shared = shared || r.effects[k] is .Some(_) && !is_edited(mine, moved[k].function) }
+        if !shared { continue }
+        causes.push(c)
+        removals.push(r)
+    }
+    if causes.len() + sure.len() < least { return (out, notes) }
+    for i in 0..sure.len() {
+        // One proof is enough when nothing else goes out with it.
+        let alone = !found.any({ x => x.own != sure[i].own && x.hunks.any({ k => sure[i].hunks.contains(k) }) })
+        let (c, r) = remove_cause("cause$i", sure[i], e, groups, moved, alone, b)?
+        causes.push(c)
+        removals.push(r)
+    }
+    // Two causes that need each other are one.
+    let i: u64 = 0
+    while i < causes.len() {
+        let .Some(k) = Vec.from_fn(causes.len(), { q => q }).find_index({ q => q > i && is_within(causes[i].own, causes[q].hunks) && is_within(causes[q].own, causes[i].hunks) }) else {
+            i += 1
+            continue
+        }
+        notes.push("${causes[i].title} and ${causes[k].title} count as one, because neither compiles without the other")
+        let both = join_causes(causes[i], causes[k])
+        if both.hunks.len() != causes[i].hunks.len() {
+            let (c, r) = remove_cause("both$i-$k", both, e, groups, moved, false, b)?
+            both = c
+            removals[i] = r
+        }
+        causes[i] = both
+        let _ = try causes.remove(k)
+        let _ = try removals.remove(k)
+    }
+    let effects = removals.map({ r => r.effects.clone() })
+    let gone = removals.map({ r => r.gone.clone() })
+    // What a normal function does alone that had to go out with a cause.
+    let pulled: Vec<Vec<Vec<Option<Effect>>>> = Vec.filled(causes.len(), [])
+    let clear: Vec<bool> = Vec.filled(causes.len(), true)
+    for c in 0..causes.len() {
+        for g in causes[c].pulled {
+            let own = Vec.from_fn(e.hunks.len(), { i => i }).filter({ i => groups.of[i] == g })
+            let (x, r) = remove_cause("pulled$c-$g", Cause { title: "", names: [], file: "", own: own.clone(), hunks: own }, e, groups, moved, false, b)?
+            // When it needs the cause too, the two cannot be told apart.
+            clear[c] = clear[c] && r.why == "" && !causes[c].own.any({ i => x.hunks.contains(i) })
+            pulled[c].push(r.effects)
+        }
+    }
+    // Why the code does not prove a cause, although something in it changes without the cause.
+    let doubts: Vec<str> = []
+    for c in 0..causes.len() {
+        let named = beside(c, causes).map({ k => causes[k].title.clone() })
+        for g in causes[c].pulled { named.push(owner_of(e.hunks[g]).0.clone()) }
+        doubts.push(if removals[c].why != "" { "it cannot go out alone, so nobody can tell what proves it (${first_mistake(removals[c].why)})" }
+            else if effects[c].any({ x => if x is .Some(f) { f.code > 0 } else { false } }) || !gone[c].is_empty() { "code needs it, or what goes out with it: ${some_names(named, 80)}" }
+            else { "" })
+    }
+    for c in 0..causes.len() {
+        let sure = removals[c].why == "" && clear[c]
+        let support = if sure && needs_code(c, causes, effects.map({ x => x[0..all.len()].to_vec() }), gone, pulled[c].map({ x => x[0..all.len()].to_vec() })) { Support.Code }
+            else if sure && needs_code(c, causes, effects, gone, pulled[c]) { Support.Size }
+            else if removals[c].why != "" || !gone[c].is_empty() || effects[c].any({ x => if x is .Some(f) { f.how == .Stack || f.code > 0 } else { false } }) { Support.Frame }
+            else { Support.Nothing }
+        let text = match support { .Code => "${causes[c].title} is proved by code", .Size => "${causes[c].title} is proved by the size in the map", .Nothing => "${causes[c].title} brings no code nearer and moves no frame", .Frame => "" }
+        out.push(Vote { cause: causes[c].clone(), passed: support != .Frame, support, text, effects: effects[c].clone() })
+    }
+    // A function that needs two changes of frames says nothing, until one of them is proved without it.
+    let more = true
+    while more {
+        more = false
+        let open = out.map({ v => !v.passed })
+        for c in 0..out.len() {
+            if !open[c] { continue }
+            // What goes out with this cause does not stand beside it.
+            let others = Vec.from_fn(out.len(), { k => open[k] && causes[k].hunks.any({ i => !causes[c].hunks.contains(i) }) })
+            // What a proved cause does that goes out with this one is not done by this one.
+            let proved = Vec.from_fn(out.len(), { k => (out[k].support == .Code || out[k].support == .Size) && k != c && is_within(causes[k].hunks, causes[c].hunks) })
+            let (shared, own) = votes_of(c, effects, others, proved, chosen_for(c, causes, e))
+            out[c] = Vote { effects: effects[c].clone(), ..vote_for(causes[c], e, shared, own, tries, supported) }
+            if out[c].passed { more = true } else if doubts[c] != "" { out[c].text = "${out[c].text}. ${doubts[c]}" }
+        }
+    }
+    // With support the judge decides about a change that the frames say nothing about.
+    for c in 0..out.len() {
+        if out[c].passed || !supported || !out[c].right.is_empty() || !out[c].against.is_empty() { continue }
+        out[c].passed = true
+        out[c].text = if doubts[c] != "" { "${causes[c].title}: ${doubts[c]}" } else { "${causes[c].title} moves frames, but puts none right and breaks none, so they say nothing about it" }
+    }
+    (out, notes)
+}
+
+/// The text of a file without some of its hunks. All other lines keep their numbers, because an assert holds its own.
+pub fn take_out(text: str, hunks: Vec<Hunk>) -> str {
+    let lines: Vec<str> = []
+    for l in text.split("\n") { lines.push(l.clone()) }
+    let order = hunks.clone()
+    order.sort_by({ (a: Hunk, b: Hunk) -> Ordering => b.to.cmp(a.to) })
+    for h in order {
+        let old: Vec<str> = h.old.lines().map({ l => l.clone() })
+        let room = h.new.lines().len()
+        let first = std.num.min(h.to - std.num.min(h.to, 1), lines.len())
+        let put: Vec<str> = []
+        if old.len() <= room {
+            put.append_cloned(old)
+            for _ in old.len()..room { put.push("") }
+        } else {
+            put.append_cloned(old)
+            put.push("#line ${h.to + room}")
+        }
+        let after = lines[std.num.min(first + room, lines.len())..].to_vec()
+        lines.truncate(first)
+        lines.append_move(put)
+        lines.append_cloned(after)
+    }
+    std.text.join(lines, "\n")
+}
+
+/// The unfinished functions that a proved change of frames makes a little worse. `changes` are all that got worse.
+pub fn take_falls_of(votes: Vec<Vote>, moved: Vec<Moved>, e: Edits, mut changes: Vec<Change>) -> Vec<Fall> {
+    let falls: Vec<Fall> = []
+    let causes = votes.map({ v => v.cause.clone() })
+    for c in 0..votes.len() {
+        if (votes[c].support != .Frame && votes[c].support != .Size) || !votes[c].passed { continue }
+        let chosen = chosen_for(c, causes, e)
+        for i in 0..moved.len() {
+            let m = moved[i]
+            let .Some(f) = votes[c].effects[i] else { continue }
+            if !f.worse_frame || m.code || m.from >= 100.0 || is_edited(chosen, m.function) || !changes.any({ x => is_row(x, m) }) { continue }
+            falls.push(fall_of(m))
+            changes = changes.filter({ x => !is_row(x, m) }).map({ x => x.clone() })
+        }
+    }
+    falls
+}

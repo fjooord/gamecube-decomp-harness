@@ -8,11 +8,21 @@ const change = Schema.Struct({
 export const report = Schema.Struct({
   exact: Schema.Number, total: Schema.Number, matchedBytes: Schema.Number, codeBytes: Schema.Number,
   targets: Schema.optionalKey(Schema.Number),
+  repair: Schema.optionalKey(Schema.Boolean),
+  codeRight: Schema.optionalKey(Schema.Struct({
+    unit: Schema.String, symbol: Schema.String, bytes: Schema.Int, parent: Schema.String
+  })),
+  rechecked: Schema.optionalKey(Schema.Struct({
+    parent: Schema.String, better: Schema.Array(Schema.Unknown), falls: Schema.Array(Schema.Unknown),
+    facts: Schema.optionalKey(Schema.Array(Schema.Unknown))
+  })),
   report: Schema.String, changes: Schema.Array(change), revision: Schema.optionalKey(Schema.String)
 })
 export const refusal = Schema.Struct({
   reason: Schema.Literals(["conflict", "invalid patch", "unused file", "build failed", "invalid report", "incomparable report",
-    "base mismatch", "target missed", "duplicate", "made others worse", "verification failed", "review changed patch"]),
+    "base mismatch", "target missed", "duplicate", "made others worse", "verification failed", "review changed patch",
+    "insufficient code gains", "repair gate failed", "code-right gate failed", "wrong value or name on the current game",
+    "symbol map error on the current game", "code fall on the current game", "compiler check failed on the current game"]),
   declines: Schema.optionalKey(Schema.Array(change))
 })
 export const outcome = Schema.Union([report, refusal])

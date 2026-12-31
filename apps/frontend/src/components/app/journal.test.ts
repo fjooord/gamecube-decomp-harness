@@ -3,8 +3,9 @@ import { Effect, Fiber, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
-import { awayFromTools, buildQueue, correctionLabel, judgeLabel, lastHour, originLabel, summary, uniqueTargets, verificationLabel } from "@/pages/workspace/harness/journalSummary";
-import { measurementSummary } from "@/pages/workspace/trace/EngineTrace";
+import { awayFromTools, buildQueue, codeRightResults, confirmedChanges, correctionLabel, displayClass, finishedLabel, gateLabel, judgeLabel, lastHour,
+  originLabel, publishedRepairs, repairLabel, reviewGroups, summary, uniqueTargets, verificationLabel, withdrawalReason } from "@/pages/workspace/harness/journalSummary";
+import { compilerDeclines, editEvidence, measurementSummary } from "@/pages/workspace/trace/EngineTrace";
 import { journalKey, journalStatus, journalStream, mergeJournal, type JournalState } from "./journal";
 
 // The reader's database is server-only. Use recorded response shapes in browser tests.
@@ -21,6 +22,144 @@ const blank = (): Snapshot => ({
 });
 
 describe("the dashboard journal", () => {
+  it("counts each code-right target once until it finishes, including incidental matches and corrections", () => {
+    const s = blank();
+    const base = { exact: 5, total: 10, matchedBytes: 50, codeBytes: 100, report: "base", changes: [] };
+    const target = { unit: "demo", symbol: "tick" };
+    const codeRight = { ...target, bytes: 24, parent: "base" };
+    const change = { ...target, before: 92, after: 98 };
+    s.builds.push({ seq: 1, at: 1, job: "", hash: "", result: base },
+      { seq: 2, at: 2, job: "first", hash: "", result: { ...base, changes: [change], codeRight } },
+      { seq: 3, at: 3, job: "second", hash: "", result: { ...base, changes: [{ ...change, before: 98, after: 99 }], codeRight } });
+    expect(codeRightResults({ ...s, since: 4 })).toEqual({ jobs: new Set(["first", "second"]), count: 1, bytes: 24 });
+    expect(confirmedChanges(s, () => true).matches).toEqual([]);
+    expect(summary(s).measured).toMatchObject({ exact: 0, code: 0 });
+    s.builds.push({ seq: 4, at: 4, job: "other", hash: "", result: { ...base, exact: 6,
+      changes: [{ ...change, before: 99, after: 100 }] } });
+    expect(codeRightResults(s)).toMatchObject({ count: 0, bytes: 0 });
+    expect(codeRightResults({ ...s, builds: s.builds.slice(0, 1) }).jobs.size).toBe(0);
+  });
+
+  it("groups an integrated repair in Gains while keeping the exact count and ordinary improvements independent", () => {
+    const s = blank();
+    const job = { ...item("repair", 2), final: 98, savedNatural: false, exact: false };
+    s.rows.push(job);
+    const changes = ["a", "b", job.symbol].map(symbol => ({ unit: job.unit, symbol, before: 90, after: 98 }));
+    const base = { exact: 5, total: 10, matchedBytes: 50, codeBytes: 100, report: "base", changes: [] };
+    const result = { ...base, report: "next", changes, repair: true, matchedBytes: 56 };
+    s.builds.push({ seq: 1, at: 1, job: "", hash: "", result: base },
+      { seq: 2, at: 2, job: job.id, hash: "", result },
+      { seq: 3, at: 3, job: "retry", hash: "", result: { reason: "duplicate" } });
+    const group = confirmedChanges(s, () => true);
+    expect(group.gains).toEqual([{ ...changes[2], changes, seq: 2, job, repair: true }]);
+    expect(repairLabel(group.gainCount)).toBe("Shared repair · 3 functions nearer");
+    expect(confirmedChanges(s, symbol => symbol === "b").gains).toEqual(group.gains);
+    expect(group.matches).toEqual([]);
+    expect([...publishedRepairs(s)]).toEqual([job.id]);
+    expect(summary(s).measured).toMatchObject({ exact: 0, code: 6 });
+    s.builds[1] = { ...s.builds[1]!, result: { ...base, changes } };
+    expect(publishedRepairs(s).size).toBe(0);
+    expect(confirmedChanges(s, () => true).gains).toHaveLength(3);
+  });
+
+  it("keeps a repair with its worker and clears the compiler count on a replacement result", () => {
+    const s = blank();
+    const worker = item("worker", null);
+    s.rows.push(worker, { ...item("child", null), repairOf: worker.id });
+    expect(summary(s).active).toEqual([worker]);
+    const detail = { ...s, repairGains: 3, result: { check: { repair: true } } };
+    expect(mergeJournal(detail, blank()).repairGains).toBe(3);
+    expect(mergeJournal(detail, { ...blank(), result: {} }).repairGains).toBeUndefined();
+  });
+
+  it("shows measured edit effects and never treats worker examples as independent support", () => {
+    const evidence = editEvidence({ edits: { complete: false, rows: [
+      { text: "local", without: "stack only" }, { text: "swap", without: "registers" },
+      { group: "dependent", without: "other functions", target: "instructions" },
+    ] }, forms: [{ form: "call()", onlyThisRun: true, game: 99 }, { form: "read()", people: 4 }] });
+    expect(evidence).toContain("local\nWithout this edit · stack only");
+    expect(evidence).toContain("Without this edit · registers");
+    expect(evidence).toContain("Without these edits · instructions on target · other functions got worse");
+    expect(evidence).toContain("Some edits were not measured");
+    expect(evidence).toContain("call() · made in this run, no support");
+    expect(evidence).toContain("read() · 4 in earlier human code");
+    expect(editEvidence({ forms: [{ form: "legacy", game: 99 }] })).toBe("");
+  });
+
+  it("separates gains from applying a repair from changes measured when removing each edit", () => {
+    const report = { nearer: [{}, {}, {}, {}, {}], farther: [], edits: { complete: true, rows: [
+      { without: "other functions", target: "instructions", nearer: [{}], farther: [{}, {}, {}] },
+      { without: "does not compile", nearer: null, farther: null },
+    ] } };
+    expect(measurementSummary(report)).toBe("5 nearer · 0 farther");
+    expect(editEvidence(report)).toContain("Without this edit · instructions on target · 1 nearer · 3 farther");
+    expect(editEvidence(report)).toMatch(/Without this edit · does not compile$/);
+  });
+
+  it("keeps code and stack changes separate and leaves older compiler declines unclassified", () => {
+    const fall = { unit: "game", function: "frame", from: 98.3, to: 98.2, bytes: 4 };
+    expect(compilerDeclines([{ ...fall, change: "code" }, { ...fall, change: "frame" }, fall])).toEqual([
+      "Code · game · frame 98.3% → 98.2% · 4 bytes",
+      "Stack offset · game · frame 98.3% → 98.2% · 4 bytes",
+      "Type not recorded · game · frame 98.3% → 98.2% · 4 bytes",
+    ]);
+    expect(compilerDeclines(undefined)).toEqual([]);
+  });
+
+  it("groups shared matches by published build, preserving sibling scores, declines and the function count", () => {
+    const s = blank();
+    const job = item("fix", 2);
+    s.rows.push(job);
+    const changes = [
+      { unit: "two", symbol: "sibling", before: 89, after: 100 },
+      { unit: "one", symbol: job.symbol, before: 99.999, after: 100 },
+      { unit: "two", symbol: "frame", before: 98.3, after: 98.2 },
+      { unit: "two", symbol: "partial", before: 70, after: 90 },
+    ];
+    const result = { exact: 7, total: 10, matchedBytes: 70, codeBytes: 100, report: "build", changes };
+    s.builds.push({ seq: 1, at: 1, job: "", hash: "", result: { ...result, changes: [] } },
+      { seq: 2, at: 2, job: job.id, hash: "", result },
+      { seq: 3, at: 3, job: "retry", hash: "", result: { reason: "duplicate" } },
+      { seq: 4, at: 4, job: "failed", hash: "", result: { reason: "made others worse", declines: [changes[2]!] } });
+    const group = confirmedChanges(s, () => true);
+    expect(group.matches).toEqual([{ ...changes[1], changes, seq: 2, job }]);
+    expect(finishedLabel(group.count)).toBe("2 functions finished");
+    expect(group.breakages.map(c => c.symbol)).toEqual(["frame"]);
+    expect(group.gains.map(c => c.symbol)).toEqual(["partial"]);
+    expect(confirmedChanges(s, symbol => symbol === "sibling").matches).toEqual(group.matches);
+    expect(confirmedChanges({ ...s, since: 3 }, () => true).count).toBe(0);
+    const replaced = mergeJournal(s, { ...blank(), instance: crypto.randomUUID(), generation: 10 });
+    expect(confirmedChanges(replaced, () => true).count).toBe(0);
+  });
+
+  it("counts outstanding holds separately from published matches", () => {
+    const held = { ...item("held", 1), status: "held", verdict: "held", savedNatural: false, final: null };
+    const s = { ...blank(), rows: [held] };
+    expect(summary(s)).toMatchObject({ held: 1, saved: [] });
+    expect(summary({ ...s, rows: [{ ...held, status: "settled" }] }).held).toBe(0);
+  });
+
+  it("separates rule and reviewer fakes by current job, leaving unclassified nudges unattributed", () => {
+    const clue = { ...item("old", 1), verdict: "nudge", status: "clue", final: null, savedNatural: false };
+    const reviewer: Item = { ...clue, id: "review", judgeClass: "trick" };
+    const rule: Item = { ...reviewer, id: "rule", reviewBy: "rule" };
+    const rows = [rule, reviewer, clue, { ...clue, id: "unknown", status: "withdrawn" }];
+    expect(rows.map(gateLabel)).toEqual(["Fake · former rule", "Fake · reviewer", "", "fake"]);
+    expect(reviewGroups(rows)).toEqual({ all: rows, rule: [rule], reviewer: [reviewer] });
+    const updated = mergeJournal({ ...blank(), rows }, { ...blank(), rows: [item("rule", 2)] });
+    expect(reviewGroups(updated.rows)).toMatchObject({ rule: [], reviewer: [reviewer] });
+    expect(updated.rows).toHaveLength(4);
+  });
+
+  it("labels only withdrawn legacy nudges as fake and retains the original review note", () => {
+    const old = { ...item("old", 1), verdict: "nudge", status: "withdrawn", reason: "Earlier review note" };
+    expect(judgeLabel(displayClass(old))).toBe("fake");
+    expect(withdrawalReason(old)).toContain("reason not recorded");
+    expect(withdrawalReason(old)).toContain(old.reason);
+    expect(displayClass({ ...old, status: "clue" })).toBeUndefined();
+    expect(withdrawalReason({ ...old, judgeClass: "trick" })).toBe(old.reason);
+  });
+
   it("labels only recorded judge classes and summarizes measured alternatives separately from placements", () => {
     expect(["supported", "plausible", "trick", "natural", undefined].map(judgeLabel))
       .toEqual(["proven", "looks real", "fake", "", ""]);

@@ -44,7 +44,7 @@ class CombinedBuild(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def attempt(self, output=None, exit_code=0):
+    def attempt(self, output=None, exit_code=0, **options):
         def ninja(*args):
             self.assertFalse(self.report.exists())
             if output is not None:
@@ -54,7 +54,7 @@ class CombinedBuild(unittest.TestCase):
               patch.object(build, "prepare", return_value="revision"),
               patch.object(build, "apply", return_value=(None, {"src/a.cpp"})),
               patch.object(build, "used_by_build", return_value=True)):
-            result = build.measure({"mode": "add", "patch": "example", "unit": "a", "symbol": "same"})
+            result = build.measure({"mode": "add", "patch": "example", "unit": "a", "symbol": "same", **options})
             if "reason" in result:
                 commit.assert_not_called()
             else:
@@ -75,12 +75,202 @@ class CombinedBuild(unittest.TestCase):
             {"unit": "b", "symbol": "same", "before": 100, "after": 85}]})
         self.assertEqual(self.previous.read_text(), report(90, 100))
 
+    def test_facts_override_a_prior_frame_decision(self):
+        vote = "only the stack frame supports this edit: one vote short"
+        request = dict(patch="+text")
+        check = dict(request, status="rejected", score_after=100, reasons=[vote], worse=[], map_errors=[], falls=[])
+        scores = {("u", "exact"): 100, ("u", "open"): 90}
+        wrong = dict(unit="u", function="exact", state="wrong")
+        self.assertIsNone(build.match_refusal(request, dict(check, values=[dict(wrong, function="open")]), scores))
+        for extra in [dict(reasons=[vote, "other error"]), dict(values=[wrong]),
+                      dict(values=[dict(wrong, state="lost", function="open")]), dict(map_errors=["changed"]),
+                      dict(score_after=None), dict(worse=[wrong]), dict(falls=[dict(change="code")])]:
+            self.assertIsNotNone(build.match_refusal(request, dict(check, **extra), scores))
+
+    def test_owner_frame_limit_at_publish_correction_and_clean_replay(self):
+        permit = dict(unit="b", function="same", to=99.8, change="frame")
+        gains = [{"unit": "a", "function": name, "from": 90, "to": 95, "change": "code"} for name in "xyz"]
+        request = dict(allow=dict(by="Owner", words="Allow this frame", rows=[permit]), repair=gains, patch="edit")
+        for modify, ok in [({}, True), (dict(to=99.749), False), (dict(change="code"), False),
+                           (dict(approved=False), False), (dict(unit="c"), False),
+                           ({"from": 99.9}, True), ({"from": 99.9, "approved": False}, False)]:
+            row = {**permit, "from": 100, "to": 99.75, "approved": True, **modify}
+            for losses in [[row], [row, dict(row, function="second")]]:
+                valid = ok and len(losses) == 1
+                changes = [dict(unit=r["unit"], symbol=r["function"], before=r["from"], after=r["to"])
+                           for r in gains + losses]
+                check = dict(status="passed", patch="edit", better=gains, falls=losses, score_after=95, worse=[])
+                self.assertEqual(build.still_approved(request, check, changes, ["src/example.cpp"]), valid)
+                self.assertFalse(build.still_approved(dict(request, repair=None), check, changes, ["a.h"]))
+                self.assertEqual(build.still_approved(dict(request, mode="replay"), check, changes, ["a.h"]), valid)
+                self.assertEqual(not build.unexpected_declines(changes, losses, request["allow"]), valid)
+                expected = {(c["unit"], c["symbol"]): c["before"] for c in changes}
+                item = dict(request, rechecked=dict(parent="base", better=gains, falls=losses))
+                with patch.object(build, "git", return_value="base"):
+                    if valid:
+                        build.replay_scores(expected.copy(), changes, item)
+                        self.assertRaises(ValueError, build.replay_scores, expected, changes, dict(item, allow=None))
+                        self.assertRaises(ValueError, build.replay_scores, expected, changes, dict(item, rechecked=None))
+                    else:
+                        self.assertRaises(ValueError, build.replay_scores, expected, changes, item)
+
     def test_even_a_partial_decline_is_refused(self):
         self.previous.write_text(report(90, 85))
         self.assertEqual(self.attempt(report(100, 84))["reason"], "made others worse")
         self.assertEqual(self.previous.read_text(), report(90, 85))
         self.assertEqual(self.attempt(report(100, 85))["exact"], 1)
         self.assertEqual(self.previous.read_text(), report(100, 85))
+
+    def test_listed_falls_allow_five_hundredths_of_drift_on_either_bound(self):
+        fall = {"unit": "b", "function": "same", "from": 98.3, "to": 98.2, "bytes": 4}
+        for start, end, falls in [
+            (98.3, 98.2, [dict(fall, unit="a")]),
+            (98.3, 98.2, [dict(fall, function="another")]),
+            (98.3, 98.2, [fall, fall]),
+            (98.3, 98.2, [dict(fall, **{"from": 100})]),
+            (98.3, 98.14999999, [fall]),
+            (98.25, 98.09999999, [fall]),
+            (100, 99.99, [fall]),
+        ]:
+            with self.subTest(start=start, end=end, falls=falls):
+                self.previous.write_text(report(90, start))
+                self.assertEqual(self.attempt(report(100, end), falls=falls)["reason"], "made others worse")
+                self.assertEqual(self.previous.read_text(), report(90, start))
+        for start, end in [(98.3, 98.2), (98.4, 98.29999999), (98.28, 98.19999999),
+                           (98.4, 98.15), (98.25, 98.1), (98.2, 98.15)]:
+            self.previous.write_text(report(90, start))
+            self.assertEqual(self.attempt(report(100, end), falls=[fall])["exact"], 1)
+
+    def test_code_right_requires_target_gain_below_100_and_no_loss_even_in_the_frame(self):
+        item = dict(unit="a", symbol="same", patch="seen", codeRight=True)
+        check = dict(status="passed", patch="seen", worse=[], falls=[], score_before=90, score_after=99)
+        gain = dict(unit="a", symbol="same", before=90, after=99)
+        other = dict(unit="b", symbol="same", before=90, after=92)
+        scores = {("a", "same"): 90, ("b", "same"): 90}
+        self.assertTrue(build.still_approved(item, check, [gain, other], set()))
+        build.replay_scores(scores.copy(), [gain, other], item)
+        for changes in ([other], [dict(gain, after=90)], [dict(gain, after=100)], [gain, dict(other, after=89.999)]):
+            self.assertFalse(build.still_approved(item, check, changes, set()))
+            with self.assertRaisesRegex(ValueError, "code-right"):
+                build.replay_scores(scores.copy(), changes, item)
+        for changed in (dict(patch="other"), dict(score_after=98), dict(falls=[{"change": "frame"}])):
+            self.assertFalse(build.still_approved(item, dict(check, **changed), [gain], set()))
+
+    def test_shared_repair_recounts_distinct_code_gains_and_refuses_every_loss(self):
+        proof = [dict(unit="a", function=str(i), change="code", family=None, **{"from": 90, "to": 95})
+                 for i in range(4)]
+        changes = [dict(unit="a", symbol=str(i), before=90, after=95) for i in range(4)]
+        proof[0]["family"] = proof[1]["family"] = "same"
+        self.assertTrue(build.enough_gains(changes, proof))
+        self.assertFalse(build.enough_gains(changes[:3], proof))
+        self.assertFalse(build.enough_gains(changes, [*proof[:3], dict(proof[-1], change="frame")]))
+        scores = {("a", str(i)): 90 for i in range(4)}
+        build.replay_scores(scores.copy(), changes, {"repair": proof})
+        with self.assertRaisesRegex(ValueError, "Unverified shared repair"):
+            build.replay_scores(scores, changes[:3], {"repair": proof})
+        with self.assertRaisesRegex(ValueError, "Unapproved decline"):
+            build.replay_scores(scores, [*changes, dict(unit="b", symbol="other", before=97, after=96.999)], {"repair": proof})
+
+    def test_moved_repair_needs_the_reviewed_text_gains_and_bounded_falls(self):
+        def row(name, end, start=90):
+            return {"unit": "u", "function": name, "from": start, "to": end, "change": "code"}
+        gains = [row("target", 99), row("a", 100), row("b", 100), row("c", 100)]
+        fall = row("loss", 89.5)
+        request = dict(patch="reviewed", repair=gains, falls=[fall])
+
+        def fits(better=gains, falls=(fall,), files=("include/a.h",), **overrides):
+            check = dict(status="passed", patch="reviewed", score_after=99, worse=[], better=better, falls=list(falls))
+            changes = [dict(unit=r["unit"], symbol=r["function"], before=r["from"], after=r["to"])
+                       for r in better + list(falls)]
+            return build.still_approved(request, {**check, **overrides}, changes, files)
+
+        self.assertTrue(fits())
+        self.assertTrue(fits(falls=[row("loss", 90, 90.4)]))
+        self.assertFalse(fits(patch="changed"))
+        self.assertFalse(fits(status="rejected"))
+        self.assertFalse(fits(falls=[row("loss", 99.9, 100)]))
+        self.assertFalse(fits(falls=[row("loss", 89.49999)]))
+        self.assertFalse(fits(better=[*gains[:-1], row("c", 99)]))
+        self.assertFalse(fits(better=[*gains[:2], *[dict(r, family="copy") for r in gains[2:]]]))
+        self.assertTrue(fits(files=["src/a.cpp"], falls=[]))
+        self.assertFalse(fits(files=["src/a.cpp"], falls=[], better=[*gains, dict(row("d", 95), change="frame")]))
+        request["falls"] = [row("loss", 89.9)]
+        self.assertFalse(fits(falls=[row("loss", 89.89)]))  # No 0.05 drift on the reviewed loss.
+        request["falls"] = [row("loss", 89.4)]
+        self.assertFalse(fits(falls=[row("loss", 89.49)]))
+
+    def test_a_repaired_size_needs_no_gain_but_no_fall_either(self):
+        def size(name="helper", state="repaired"):
+            return dict(unit="u", function=name, map=80, before=88, now=80, state=state, callers=["read"])
+        frame = {"unit": "u", "function": "target", "from": 90, "to": 91, "change": "frame"}
+        fall = {"unit": "u", "function": "loss", "from": 90, "to": 89.99, "change": "frame"}
+        def value(original="1.0", state="repaired"):
+            return dict(unit="u", function="helper", original=original, before="2.0", now="1.0", state=state)
+        request = dict(patch="reviewed", repair=[], facts=[size(), size("other", "unproved")], falls=[])
+
+        def fits(better=(), falls=(), sizes=(size(),), values=(), files=("src/a.cpp",), **overrides):
+            check = dict(status="passed", patch="reviewed", score_after=91, worse=[], better=list(better), falls=list(falls),
+                         sizes=list(sizes), values=list(values))
+            changes = [dict(unit=r["unit"], symbol=r["function"], before=r["from"], after=r["to"]) for r in [*better, *falls]]
+            return build.still_approved({**request, **overrides}, check, changes, files)
+
+        self.assertTrue(fits())
+        self.assertTrue(fits(better=[frame]))
+        self.assertFalse(fits(sizes=[size(state="wrong")]))
+        self.assertFalse(fits(sizes=[size("other")]))  # Another size than the reviewed one.
+        self.assertTrue(fits(sizes=[size("other")], mode="replay"))
+        self.assertFalse(fits(sizes=[]))
+        self.assertTrue(fits(sizes=[], values=[value()], facts=[value()]))
+        self.assertFalse(fits(sizes=[], values=[value()]))  # The reviewed size is gone.
+        self.assertFalse(fits(values=[value("5.0")], facts=[size(), value()]))
+        self.assertFalse(fits(falls=[fall], **{"mode": "replay"}))
+        item = dict(repair=[], facts=[size()])
+        build.replay_scores({}, [], item)
+        for change in (dict(facts=[]), dict(facts=[size(state="unproved")]), dict(falls=[fall])):
+            with self.assertRaisesRegex(ValueError, "Unverified shared repair"):
+                build.replay_scores({}, [], {**item, **change})
+
+    def test_corrected_score_history_checks_the_new_parent_without_rejudging_older_builds(self):
+        def row(name, end):
+            return {"unit": "u", "function": name, "from": 90, "to": end, "change": "code"}
+        gains = [row("target", 99), row("a", 100), row("b", 100), row("c", 100)]
+        item = dict(repair=gains, falls=[row("loss", 89.5)])
+
+        def replay(better, end, parent=None):
+            falls = [row("loss", end)]
+            changes = [dict(unit="u", symbol=r["function"], before=90, after=r["to"]) for r in better + falls]
+            scores = {("u", c["symbol"]): 90 for c in changes}
+            checked = dict(parent=parent, better=better, falls=falls) if parent else None
+            with patch.object(build, "git", return_value="corrected"):
+                build.replay_scores(scores, changes, dict(item, rechecked=checked))
+
+        replay(gains[:-1], 89.49)  # An unchanged historical build keeps its original tolerance.
+        replay([gains[1], gains[2], row("new", 100)], 89.5, "corrected")
+        for better, end, parent in [(gains[:-1], 89.5, "corrected"), (gains, 89.49, "corrected"), (gains, 89.5, "wrong")]:
+            with self.assertRaisesRegex(ValueError, "Unverified corrected repair"):
+                replay(better, end, parent)
+
+    def test_prepared_results_cannot_hide_a_fall_or_reuse_an_approval(self):
+        self.previous.write_text(report(90, 85))
+        item = {"unit": "a", "symbol": "same"}
+        change = dict(unit="b", symbol="same", before=85, after=84)
+        saved = dict(report="digest", revision="rev", changes=[change])
+        with self.assertRaisesRegex(ValueError, "Unapproved decline"):
+            build.replay([item], [saved])
+        item["falls"] = [{"unit": "b", "function": "same", "from": 85, "to": 84, "bytes": 4}]
+        saved["changes"].append(dict(change, before=84, after=83))
+        with self.assertRaisesRegex(ValueError, "Inconsistent score history"):
+            build.replay([item], [saved])
+        saved["changes"] = [dict(unit="a", symbol="same", before=90, after=100)]
+
+        def fake_build(request):
+            if request["mode"] == "restore":
+                return {}
+            self.previous.write_text(report(100, 84))
+            return saved
+        with patch.object(build, "measure", fake_build), patch.object(build, "git", return_value="rev"):
+            with self.assertRaisesRegex(ValueError, "did not reproduce"):
+                build.replay([item], [saved])
 
 
 class PatchBoundary(unittest.TestCase):
@@ -126,6 +316,22 @@ class PatchBoundary(unittest.TestCase):
         self.assertIn("rename from tools/validate.py", diff)
         self.assertEqual(build.apply(diff)[0], "invalid patch")
         self.assertIn("tools/validate.py", build.changed_files("--cached"))
+
+    def test_shared_versions_keep_only_the_original_examples(self):
+        base = Path("build/gc-base")
+        for path in ("src", "libs", "include", "build/GMSJ01/src"):
+            (base / path).mkdir(parents=True)
+        Path("objdiff.json").write_text("{}")
+        build.report.write_text(report(100, 100))
+        for name in ("like.pickle", "inlines.tsv"):
+            (base / name).write_text("original")
+            os.utime(base / name, (1, 1))
+        with patch.object(build.shutil, "rmtree"), patch.object(build, "git", return_value="next"), \
+                patch.object(build.subprocess, "run") as command:
+            build.prepare()
+            self.assertEqual([call.args[0][0] for call in command.call_args_list], ["cp"] * 4)
+        for name in ("like.pickle", "inlines.tsv"):
+            self.assertEqual((base / name).read_text(), "original")
 
     @unittest.skipUnless(shutil.which("ninja"), "needs Ninja")
     def test_every_file_must_be_used_even_if_the_target_matches(self):

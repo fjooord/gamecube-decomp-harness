@@ -8,17 +8,20 @@ import sys
 
 args = sys.argv
 op = args[1]
-source = "value.txt"
+header = pathlib.Path("include/repair.h")
+source = "src/value.c" if header.exists() else "value.txt"
 value = pathlib.Path(source)
 if op != "keep":
     unit = args[args.index("--unit") + 1]
     assert unit == "demo"
     symbol = args[args.index("--function") + 1]
-scores = {"base": 90, "wrong": 80, "right": 100, "forced": 100, "near": 97, "lower": 95, "stack": 99}
+scores = {"base": 90, "wrong": 80, "right": 100, "forced": 100, "near": 97, "lower": 95, "stack": 99, "lost": 100}
 if op == "diff":
     rows = [dict(i=0, kind="delete", target="stwu r1, -0x30(r1)", ours=None)] if value.read_text().strip() == "base" else []
     result = dict(function=symbol, unit=unit, source=source,
                   score=scores[value.read_text().strip()], stack_only=value.read_text().strip() == "stack", rows=rows, more=0)
+    if header.exists() and value.read_text().strip() == "near" and pathlib.Path(args[0]).parent == pathlib.Path("/opt/gc"):
+        result["stack_only"] = True  # the optional compiler disagrees with stock
 elif op == "why":
     result = dict(function=symbol, source=source, state="registers", differ=2, choice="register", value="the variable `x`",
                   original_needs="a higher number than the variable `y`", proved=True, edit="Declare the first one before the second one.")
@@ -52,7 +55,58 @@ elif op == "check":
     status = "nothing" if after == 90 else "passed" if after > 90 else "rejected"
     result = dict(status=status, score_before=90, score_after=after, better=[], worse=[], map_errors=[],
                   reasons=["The score fell."] if after < 90 else [], files=[source],
-                  patch=subprocess.check_output(["git", "diff"], text=True))
+                  patch=subprocess.check_output(["git", "diff", "HEAD"], text=True))
+    if value.read_text().strip() == "lost":
+        row = {"unit": "demo", "function": "exact", "to": 99.99, "change": "frame"}
+        assert json.loads(pathlib.Path(args[args.index("--allow") + 1]).read_text()) == [row]
+        result.update(falls=[dict(row, **{"from": 100}, bytes=4, approved=True),
+                             dict(row, **{"from": 98.3}, function="frame", to=98.2, bytes=4)])
+    if header.exists() and header.read_text().strip() == "unmoved":
+        sys.exit("unexpected second check")
+    if header.exists() and after == 100 and header.read_text().strip() in ("wrong-value", "fewer-votes"):
+        assert args[-4:] == ["--tries", "20", "--support", "Verify the caller."]
+        reason = ("demo in demo is at 100%, but uses a different name" if header.read_text().strip() == "wrong-value"
+                  else "only the stack frame supports this edit: one vote short")
+        result.update(status="rejected", reasons=[reason], values=[], falls=[])
+    if header.exists() and after == 99:
+        result.update(falls=[], warnings=["Wrong value in an unfinished function."], better=[{"unit":"demo", "function":"demo", "from":90, "to":99, "change":"code"}])
+    if header.exists() and header.read_text().strip() == "shared" and "+++ b/include/repair.h" in result["patch"]:
+        result.update(status="passed", score_after=95, falls=[], better=[
+            {"unit": "demo", "function": name, "from": 90, "to": 95, "change": "code", "family": None}
+            for name in ("demo", "other", "third")])
+        other = pathlib.Path("src/other.c").read_text().strip()
+        if other == "supported":
+            assert args[-2:] == ["--support", "Compare the four callers."]
+            for i in range(4):
+                result["better"].append({"unit": "demo", "function": "match" + str(i), "from": 90, "to": 100, "change": "code"})
+            result["falls"] = [{"unit": "demo", "function": "fall" + str(i), "from": 90,
+                                "to": 89.91, "change": "code", "bytes": 0} for i in range(3)]
+            concurrent = pathlib.Path("src/concurrent.cpp").read_text().strip()
+            assert pathlib.Path("build/gc-base/revision").read_text().strip() == subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], text=True).strip()
+            if concurrent == "void":
+                result["better"].pop()
+            if concurrent == "two":
+                del result["better"][-2:]
+            if concurrent == "deep":
+                result["falls"][0]["to"] = 89.49
+            if concurrent == "fall":
+                result["falls"].append(dict(result["falls"][0], function="fourth"))
+            if concurrent == "frame":
+                result["better"][1]["change"] = "frame"
+        elif other != "caller":
+            result.update(status="rejected", worse=[{"function": "fourth"}])
+    # The size of a helper in the linker map gets right, and a reader gets the number of the game. No score moves.
+    if header.exists() and pathlib.Path("src/other.c").read_text().strip() in ("sized", "size-only") and "+++ b/src/other.c" in result["patch"]:
+        lost = pathlib.Path("src/concurrent.cpp").read_text().strip() == "lost" and after == 90
+        result.update(status="nothing" if lost and after == 90 else "passed", falls=[], sizes=[
+            dict(unit="demo", function="helper", map=80, before=88, now=84 if lost else 80,
+                 state="wrong" if lost else "repaired", callers=[] if lost else ["other"])], values=[
+            dict(unit="demo", function="reader", original="1.0", before="2.0", now="3.0" if lost else "1.0",
+                 state="wrong" if lost else "repaired")])
+        if pathlib.Path("src/other.c").read_text().strip() == "size-only":
+            result.update(values=[], evidence=["helper now matches its 80-byte map size."],
+                          warnings=["An unfinished function uses another variable."])
 else:
     print(json.dumps({"error": "unknown command"}))
     sys.exit(2)

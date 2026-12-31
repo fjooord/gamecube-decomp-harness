@@ -2,6 +2,19 @@ import { Database } from "bun:sqlite"
 import { Effect } from "effect"
 import { realpathSync } from "node:fs"
 import { started } from "../agent-home"
+import type { Measurement } from "../measure/history"
+
+// Run in the publication transaction. A batch journal may have no queue.
+export function completeTargets(db: Database, result: Measurement) {
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get()) return
+  const done = db.query("UPDATE lead_target SET state='done' WHERE state='waiting' AND unit=? AND symbol=?")
+  const reopen = db.query(`UPDATE OR IGNORE lead_target SET state='waiting'
+    WHERE unit=? AND symbol=? AND state='done' AND job IS NULL`)
+  for (const change of result.changes) {
+    if (change.before < 100 && change.after === 100) done.run(change.unit, change.symbol)
+    else if (change.before === 100 && change.after < 100) reopen.run(change.unit, change.symbol)
+  }
+}
 
 export function sameOwner(owner: number | null, start: string | null) {
   if (!owner || !start) return false
@@ -25,6 +38,12 @@ function project(db: Database, name: string, when: string, sql: string) {
   db.run(insert(`event WHERE ${when}`))
   db.run(`CREATE TRIGGER lead_${name} AFTER INSERT ON event WHEN ${when.replaceAll(/\b(kind|data|tokens)\b/g, "NEW.$1")}
     BEGIN ${insert("event WHERE rowid=NEW.rowid")}; END`)
+}
+
+function searchFaults(db: Database) {
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name='lead_search_faults'").get())
+    project(db, "search_faults", "kind='search' AND (data->>'$.status'='error' OR data->>'$.reasons[0]' LIKE 'unshare:%')",
+      "INSERT INTO lead_fault SELECT rowid,at,job,'search-error' FROM EVENTS")
 }
 
 export function upgradeQueue(db: Database) {
@@ -56,6 +75,7 @@ export function prepare(db: Database, game: string) {
     if (settings) {
       if (game !== settings.game) throw new Error("Use the original ENGINE_GAME for this journal.")
       upgradeQueue(db)
+      searchFaults(db)
       return
     }
     db.run("INSERT INTO lead_settings(id,workers,game) VALUES(1,0,?)", [game])
@@ -89,6 +109,7 @@ export function prepare(db: Database, game: string) {
       (kind='closed' AND data->>'$.status'='failed') OR (kind='review' AND data->>'$.verdict'='nudge')`,
       `INSERT INTO lead_fault SELECT rowid,at,job,CASE kind WHEN 'closed' THEN 'failed'
         WHEN 'review' THEN 'nudge' ELSE kind END FROM EVENTS`)
+    searchFaults(db)
     db.run(`
       UPDATE lead_attempt AS a SET
         initial=(SELECT data->>'$.score' FROM event WHERE job=a.job AND kind='initial' LIMIT 1),

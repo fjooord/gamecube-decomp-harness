@@ -1,0 +1,50 @@
+namespace gc
+
+priv fn by_frame(m: Moved, finished: bool) -> FormEffect { FormEffect { moved: m.clone(), how: .Stack, code: (0, 0), frame: (2, if m.after.exact { 0 } else { 3 }), exact: (finished, m.after.exact) } }
+
+priv fn by_code(name: str, was: u64, is_now: u64) -> FormEffect { FormEffect { moved: new_code(name, 0.0, 0.0), how: .Code, code: (was, is_now), frame: (0, 0), exact: (was == 0, is_now == 0) } }
+
+test "the one word for a text" {
+    let one = Edits { count: 1, heads: [] }
+    let fits: Vec<FormEffect> = []
+    for i in 0..5u64 { fits.push(by_frame(put_right(NAMES[i]), false)) }
+    assert form_word([], one, 10).word == "nothing"
+    let r = form_word(fits, one, 10)
+    assert r.word == "right" && r.right == 5 && r.exact == 5 && r.nearer == 0
+    // The same text after many others says nothing.
+    assert form_word(fits, one, 100_000_000).word == "chance"
+    // Three against five are too many for a vote, but no accident.
+    let mixed = fits.clone()
+    for name in ["p", "q"] { mixed.push(by_frame(a_loser(name), false)) }
+    mixed.push(by_frame(moved_away("done"), true))
+    let m = form_word(mixed, one, 1)
+    assert m.word == "mixed" && m.against == 3 && m.finished == 1
+    mixed.push(by_code("r", 1, 4))
+    mixed.push(by_code("s", 0, 4))
+    assert form_word(mixed, one, 1).word == "against"
+    // An instruction decides, unless others speak against it.
+    let code: Vec<FormEffect> = [by_code("aa", 3, 0), by_frame(moved_away("bb"), false)]
+    assert form_word(code, one, 100_000_000).word == "code"
+    code.push(by_code("cc", 2, 5))
+    assert form_word(code, one, 1).word == "against"
+}
+
+test "texts for one place become edits" {
+    let made = form_variants(FormBatch { path: "a.hpp", old: "x", forms: ["y", "z"] })?
+    assert made.len() == 2 && made[1].id == "2" && made[1].edits[0].old == "x" && made[1].edits[0].new == "z"
+    assert (try form_variants(FormBatch {})).ok() is .None
+}
+
+/// A function of 0x18 bytes in the linker map.
+priv fn sized(was: u64, is_now: u64) -> FormEffect {
+    FormEffect { exact: (false, false), unused: .Some((was, is_now, 0x18)), ..by_code("g", if was == 0x18 { 0 } else { 1 }, if is_now == 0x18 { 0 } else { 1 }) }
+}
+
+test "a text without any count is nothing, and a size of the map counts as code" {
+    let one = Edits { count: 1, heads: [] }
+    let same = FormEffect { frame: (2, 2), ..by_frame(a_move("f__3TFoFv", (56, 56), [20, 24], [20, 24], [20, 28], "f"), false) }
+    assert form_word([same], one, 10).word == "nothing"
+    let good = form_word([sized(0x20, 0x18)], one, 10)
+    assert good.word == "code" && (good.names ?? "").ends_with("unused: g__3TFoFv 0x20 -> 0x18, map 0x18")
+    assert form_word([sized(0x18, 0x20)], one, 10).word == "against"
+}

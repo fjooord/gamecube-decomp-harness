@@ -7,11 +7,33 @@ import { Journal } from "../store"
 import { recorder } from "../measure"
 import { historyPath, readBuilds } from "../measure/history"
 import { Reader, outcome } from "../view/reader"
-import { judgePending, viewerJournal } from "../view/server"
+import { agentPrompts, judgePending, viewerJournal } from "../view/server"
+import { system, workerPrompt } from "../prompt"
+import { question, inspection, precedentGuide } from "../review"
 
 const job = { unit: "unit", symbol: "add", source: "src/add.c", place: 1, places: 2, waiting: 3 }
 const usage = { input: 20, cacheWrite: 2, cacheRead: 100, output: 10 }
 const check = { status: "passed", score_before: 95, score_after: 100, reasons: [], patch: "+return a+b;" }
+
+test("a shared repair job shares its worker's place while a standalone import occupies its own", () => {
+  const journal = new Journal(":memory:")
+  try {
+    const reader = new Reader(journal.db)
+    const worker = journal.start({ ...job, places: 2, waiting: 8 })
+    const child = journal.start({ unit: job.unit, source: job.source, symbol: job.symbol, origin: "shared repair", from: worker })
+    const running = reader.read()
+    expect(running).toMatchObject({ activeCount: 1, places: 2, waiting: 8, inferred: false })
+    expect(running.rows[1]).toMatchObject({ repairOf: worker, place: 1 })
+    expect(reader.read(0, worker).tries[0].id).toBe(child)
+    journal.end(child, "passed", { check: { ...check, repair: true, score_after: 98, integrated: "abc" } })
+    expect(reader.read(running.cursor)).toMatchObject({ activeCount: 1, rows: [{ final: 98, savedNatural: false }] })
+    const imported = journal.start({ ...job, place: 2, places: 2, origin: "import", from: "library.json" })
+    expect(reader.read().activeCount).toBe(2)
+    journal.end(imported, "nothing", {})
+    journal.end(worker, "nothing", {})
+    expect(reader.read().activeCount).toBe(0)
+  } finally { journal.db.close() }
+})
 
 test("overwriting a journal in place resets cached rows and both browser cursors", () => {
   const dir = mkdtempSync(join(tmpdir(), "journal-copy-"))
@@ -169,6 +191,42 @@ test("a switch replaces both cursors, corrects old natural verdicts and separate
   expect(accepted.rows[0].integration).toEqual({ seq: 4 })
   expect(accepted.correction?.through).toBe(2)
   journal.db.close()
+})
+
+test("a rule nudge survives a clue, but a later decision replaces its attribution and explanation", () => {
+  const j = new Journal(":memory:")
+  try {
+    const reader = new Reader(j.db)
+    const rule = { verdict: "nudge", class: "trick", by: "rule", why: "Only the stack differs.",
+      lines: ["private-line"], patch: "private-patch", hint: "Take this edit out." }
+    const id = j.start(job)
+    j.event(id, "check", check)
+    j.event(id, "review", rule)
+    const first = reader.read()
+    expect(first.rows[0]).toMatchObject({ reviewBy: "rule", judgeClass: "trick", fakeReason: rule.why, hint: rule.hint })
+    j.event(id, "review", rule)
+    j.end(id, "clue", { stoppedBy: "clue" })
+    const closed = reader.read(first.cursor)
+    expect(closed.rows).toHaveLength(1)
+    expect(closed.rows[0]).toMatchObject({ reviewBy: "rule", reason: "clue", exact: true, savedNatural: false, final: null })
+    expect(JSON.stringify(closed)).not.toContain("private")
+    expect(reader.read(0, id).events.some(e => e.data.includes("private-line"))).toBe(true)
+
+    const retry = j.start(job)
+    j.event(retry, "review", rule)
+    j.event(retry, "review", { verdict: "nudge", class: "trick", why: "Unused alias" })
+    const next = reader.read(closed.cursor)
+    expect(next.rows[0].reviewBy).toBeUndefined()
+    expect(next.rows[0].hint).toBeUndefined()
+    expect(next.rows[0].fakeReason).toBe("Unused alias")
+    j.event(retry, "review", rule)
+    j.end(retry, "passed", { check: { ...check, review: { verdict: "natural", class: "supported" } } })
+    const [saved] = reader.read(next.cursor).rows
+    expect(saved).toMatchObject({ judgeClass: "supported", savedNatural: true })
+    expect(saved.reviewBy).toBeUndefined()
+    expect(saved.fakeReason).toBeUndefined()
+    expect(saved.hint).toBeUndefined()
+  } finally { j.db.close() }
 })
 
 test("a withdrawal replaces a saved result but preserves the compiler check and judge explanation", () => {
@@ -442,4 +500,19 @@ test("a test hit, a check, a review and a saved natural patch are distinct facts
   expect(result.tries.map(r => r.id)).toEqual([id])
   expect(JSON.stringify(reader.read())).not.toContain(check.patch)
   journal.db.close()
+})
+
+test("Agents previews the current gate until a recording supplies the worker's actual prompt", () => {
+  const [preview, , judge] = agentPrompts()
+  expect(preview).toBe(workerPrompt({ accessor: true, tries: true }))
+  expect(preview).toContain("at least three wrong places")
+  expect(preview).toContain("same place in many functions")
+  expect(preview).toContain("Every such edit is judged like your own.")
+  expect(judge).toBe(question + "\n" + inspection + "\n\nWhen the input includes facts.edits.rows[].precedents\n" + precedentGuide)
+  expect(judge).toContain("Judge every changed line")
+  expect(judge).toContain("Compare the same isolated edit across the target and others.")
+  expect(judge).toContain("name the outside fact of each stack-only edit that you pass")
+  expect(judge).not.toContain("Ignore unrelated hunks")
+  expect(preview).not.toContain("{{")
+  expect(agentPrompts(system)[0]).toBe(system)
 })

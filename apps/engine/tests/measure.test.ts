@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { candidates, recorder } from "../measure"
 import { entries, historyPath, readBuilds, type Entry, type Measurement } from "../measure/history"
 import { progress } from "../measure/progress"
+import { annotate, summarize } from "../measure/origin"
 import { Journal } from "../store"
 import { Reader } from "../view/reader"
 
@@ -30,7 +31,7 @@ test("only closed, saved, exact natural checks enter the build, including failed
   const at = j.db.query<{ n: number }, []>("SELECT max(rowid) n FROM event").get()!.n
   expect(candidates(j.db).map(c => c.job)).toEqual([one])
   j.end(two, "interrupted", {})
-  expect(candidates(j.db, at)).toEqual([{ job: two, unit: target.unit, symbol: target.symbol, patch: saved.patch }])
+  expect(candidates(j.db, at)).toEqual([{ job: two, unit: target.unit, symbol: target.symbol, patch: saved.patch, codeRight: null }])
   j.db.close()
 })
 
@@ -49,6 +50,72 @@ test("same patch or target is a duplicate only after a successful build", () => 
   expect(entries(db, "first", 2)).toHaveLength(1)
   expect(() => entries(db, "elsewhere")).toThrow("different journal")
   db.close()
+})
+
+test("undoing a match reopens the function and the identical patch after restart too", () => {
+  const db = new Database(":memory:")
+  try {
+    const log = recorder(db, "first")
+    const repair = { ...candidate, job: "repair", symbol: "other", patch: "reverse the edit" }
+    const match = { unit: candidate.unit, symbol: candidate.symbol, before: 99, after: 100 }
+    log.record(candidate, { ...base, changes: [match] })
+    expect(log.duplicate(candidate)).toBe(true)
+    log.record(repair, { ...base, repair: true, changes: [{ ...match, before: 100, after: 99 }] })
+    const restored = recorder(db, "first")
+    for (const { job, result } of restored.saved)
+      if ("report" in result) restored.remember(job === candidate.job ? candidate : repair, result)
+    for (const current of [log, restored]) {
+      expect(current.duplicate({ ...candidate, job: "retry" })).toBe(false)
+      expect(current.duplicate({ ...candidate, patch: "another fix" })).toBe(false)
+      expect(current.duplicate(repair)).toBe(true)
+    }
+  } finally { db.close() }
+})
+
+test("examples from the shared tree carry only changes at the worker's pinned commit", () => {
+  const db = new Database(":memory:")
+  try {
+    const log = recorder(db, "first")
+    log.record(null, base)
+    const patch = "+++ b/include/value.hpp\n+++ b/src/demo.cpp\n"
+    const change = { unit: "demo", symbol: "getValue", before: 90, after: 100 }
+    log.record({ ...candidate, patch }, { ...base, revision: "one", changes: [change] })
+    log.record({ ...candidate, patch }, { reason: "conflict" })
+    log.record({ ...candidate, patch }, { ...base, revision: "two", changes: [{ ...change, symbol: "newer" }] })
+    const source = "/work/build/gc-base/src/demo.cpp"
+    expect(log.changes.describe("base", source, "")).toBeUndefined()
+    expect(log.changes.describe("one", "src/old.cpp", "")).toBeUndefined()
+    const original = "/work/build/gc-base/people/src/demo.cpp"
+    expect(log.changes.describe("one", original, "src/demo.cpp:5")).toBeUndefined()
+    expect(log.changes.describe("one", ".", original + ":5:getValue()")).toBeUndefined()
+    expect(log.changes.describe("one", ".", "build/gc-base/people/include/value.hpp:3")).toBeUndefined()
+    expect(log.changes.describe("one", source, "")?.files[0].functions).toEqual(["demo / getValue"])
+    expect(log.changes.describe("two", "./src/demo.cpp", "")?.files[0].functions).toEqual(["demo / getValue", "demo / newer"])
+    for (const text of ["Check include/value.hpp:3", "./src/demo.cpp:5:getValue()"]) {
+      const output = annotate("read", text, log.changes.describe("one", "", text))
+      expect(output).toContain("made in this run cannot serve as independent evidence")
+      expect(output).toContain("getValue")
+      expect(output).not.toContain("newer")
+    }
+  } finally { db.close() }
+})
+
+test("popular headers get one short worker label and a separate prioritized judge list", () => {
+  const file = "include/common.hpp", seen = new Set<string>()
+  const functions = Array.from({ length: 200 }, (_, i) => "demo / getValue" + i + "__8TemplateCFv")
+  const origin = { notice: "", files: [{ file, functions }] }
+  const text = "line 1\nline 2"
+  for (const name of ["glob", "draft", "why"]) expect(annotate(name, text, origin, seen)).toBe(text)
+  const result = annotate("read", text, origin, seen)
+  expect(result.startsWith(text)).toBe(true)
+  expect(result.length - text.length).toBeLessThanOrEqual(600)
+  expect(JSON.parse(result.slice(text.length)).files[0]).toMatchObject({ file, omitted: 192 })
+  for (const name of ["read", "grep", "diff", "draft", "why"])
+    expect(annotate(name, text, origin, seen)).toBe(text)
+  const judge = summarize(origin, "Check getValue199()")!
+  expect(judge.files[0].functions[0]).toBe("getValue199__8TemplateCFv")
+  expect(judge.files[0].omitted).toBe(200 - judge.files[0].functions.length)
+  expect(JSON.stringify({ madeInThisRun: judge }).length).toBeLessThanOrEqual(2500)
 })
 
 test("a live viewer discovers measurements without worker events or leaking patches", () => {

@@ -1,0 +1,28 @@
+namespace gc
+
+test "the functions that only the linker map has" {
+    let map = "  0028f404 00009c 80294a04  4 __dt__7TTelesaFv \tEnemy.a telesa.cpp \r\n  UNUSED   000018 ........ resetBaseGround__7TTelesaFv Enemy.a telesa.cpp \r\n  UNUSED   000004 ........ @1211 Enemy.a telesa.cpp \r\n  UNUSED   0001ac ........ hide__11TBossTelesaFv Enemy.a bosstelesa.cpp \r\n"
+    let all = read_unused(map)
+    assert all.lookup(stem_of("src/Enemy/telesa.cpp")) == .Some([("resetBaseGround__7TTelesaFv", 0x18)])
+    assert all.lookup(stem_of("build/GMSJ01/src/Enemy/bosstelesa.o")) == .Some([("hide__11TBossTelesaFv", 0x1ac)])
+}
+
+priv fn letters(text: str) -> Vec<str> { Vec.from_fn(text.len(), { i => text[i..i + 1].clone() }) }
+
+test "the place of a pasted body in its caller" {
+    let cases: Vec<(str, str, (u64, u64, u64))> = [
+        ("abcd", "xxabcdxx", (2, 6, 4)),
+        // The compiler left one out, or put one in between.
+        ("abcdef", "xabdefx", (1, 6, 5)), ("abcdef", "xabcydefx", (1, 8, 6)),
+        // One letter that stands somewhere else does not count.
+        ("abcdef", "axxxxxxabcdef", (7, 13, 6)), ("abc", "xyz", (0, 0, 0)),
+    ]
+    for (part, whole, wanted) in cases { assert find_place(letters(part), letters(whole)) == wanted }
+}
+
+test "what a size says" {
+    let row = SizeRow { unit: "u", function: "f__1TFv", map: 80, before: .Some(88), now: .Some(80), state: "repaired", callers: ["g"] }
+    let (good, bad) = size_texts([row, SizeRow { state: "lost", before: .Some(80), now: .Some(88), ..row.clone() }, SizeRow { state: "wrong", now: .Some(84), ..row.clone() }])
+    assert good == ["f__1TFv has 80 bytes now, as in the map. Before it had 88. The original shows its code in g"]
+    assert bad == ["f__1TFv in u has 88 bytes now, and the map says 80. Before the edit it was right"]
+}

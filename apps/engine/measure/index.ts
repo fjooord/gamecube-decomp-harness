@@ -1,26 +1,35 @@
 import { Database } from "bun:sqlite"
+import { resolve } from "node:path"
 import { Effect, Exit, Schema, Scope, Semaphore } from "effect"
 import { sandbox, type Sandbox } from "../sandbox"
+import { importApproval } from "../jobs"
+import { completeTargets } from "../lead/schema"
 import type { Journal } from "../store"
 import type { Check } from "../tools"
+import { allRepaired, repairProof, type Gain, type RepairedFact } from "../repair"
 import { versionBundle } from "./bundle"
-import { anchor, entries, historyPath, outcome, needsProjection, type Entry, type Outcome } from "./history"
+import { anchor, entries, historyPath, outcome, needsProjection, type Entry, type Measurement, type Outcome } from "./history"
 import { verifications } from "./verify"
 import { switched, switchGame } from "./switch"
+import { RunChanges } from "./origin"
 
-type Candidate = { job: string; unit: string; symbol: string; patch: string }
+type Candidate = { job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[]; facts?: readonly RepairedFact[]
+  codeRight?: 1 | null; allow?: Check["allow"]; recheck?: string[] }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
-const target = ({ unit, symbol }: Candidate) => JSON.stringify([unit, symbol])
+const target = ({ unit, symbol }: Pick<Candidate, "unit" | "symbol">) => JSON.stringify([unit, symbol])
 
 // Use the saved check, not a test score, an earlier review, or the job's closing status.
 // A failed write-up can still have a saved patch.
 export function candidates(db: Database, after = 0) {
   return db.query<Candidate, [number, number]>(`
-    SELECT j.id job, json_extract(e.data,'$.unit') unit, j.symbol, json_extract(j.result,'$.check.patch') patch
+    SELECT j.id job, json_extract(e.data,'$.unit') unit, j.symbol, json_extract(j.result,'$.check.patch') patch,
+      j.result->>'$.check.code_right' codeRight
     FROM job j JOIN event e ON e.job=j.id AND e.kind='start'
     WHERE (? = 0 OR j.id IN (SELECT job FROM event WHERE rowid > ? AND kind='closed'))
       AND j.ended IS NOT NULL AND json_extract(j.result,'$.check.status')='passed'
-      AND json_extract(j.result,'$.check.score_after')=100
+      AND (json_extract(j.result,'$.check.score_after')=100 OR
+        (j.result->>'$.check.fresh'=1 AND (j.result->>'$.check.repair'=1 OR codeRight=1)
+         AND j.result->>'$.check.integrated' IS NOT NULL))
       AND json_extract(j.result,'$.check.review.verdict')='natural'
       AND length(json_extract(j.result,'$.check.patch'))>0
     ORDER BY j.ended,j.rowid`).all(after, after)
@@ -44,11 +53,24 @@ export function recorder(history: Database, first: string) {
   const saved = entries(history, first)
   let seq = saved.length
   const jobs = new Set(saved.map(row => row.job))
-  const functions = new Set<string>(), hashes = new Set<string>()
+  const functions = new Map<string, string>(), hashes = new Set<string>()
+  const changes = new RunChanges()
 
-  function remember(c: Candidate) {
-    functions.add(target(c))
-    hashes.add(hash(c.patch))
+  function remember(c: Candidate, result: Measurement) {
+    changes.remember(c.patch, result)
+    const digest = hash(c.patch)
+    if (!result.repair && !result.codeRight) functions.set(target(c), digest)
+    for (const change of result.changes) {
+      const key = target(change)
+      if (change.after === 100) functions.set(key, digest)
+      else if (change.before === 100) {
+        // A repair can undo the edit that matched this function.
+        const previous = functions.get(key)
+        if (previous) hashes.delete(previous)
+        functions.delete(key)
+      }
+    }
+    hashes.add(digest)
   }
   function append(row: Entry) {
     if (row.seq !== seq + 1) throw new Error("Gap in combined build history")
@@ -62,10 +84,10 @@ export function recorder(history: Database, first: string) {
     const row: Entry = { seq: seq + 1, at: Date.now(), job, hash: c ? hash(c.patch) : "", result }
     save?.(row)
     append(row)
-    if (c && "report" in result) remember(c)
+    if (c && "report" in result) remember(c, result)
     return row
   }
-  return { saved, record, append, remember, empty: () => seq === 0, seen: (c: Candidate) => jobs.has(c.job),
+  return { saved, record, append, remember, changes, empty: () => seq === 0, seen: (c: Candidate) => jobs.has(c.job),
     duplicate: (c: Candidate) => functions.has(target(c)) || hashes.has(hash(c.patch)) }
 }
 
@@ -135,13 +157,13 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
   let checks = log && verifications(history)
   const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/build.py").text())
   const targets = from ? yield* Effect.tryPromise(() => Bun.file(from).json()) : undefined
-  const run = (box: Sandbox, mode: string, c?: Candidate) => {
+  const run = (box: Sandbox, mode: string, c?: Candidate, falls?: Check["falls"]) => {
     const started = c && db.query<{ started: number }, [string]>("SELECT started FROM job WHERE id=?").get(c.job)!.started
-    return box.exec(["python3", "-c", script], JSON.stringify({ mode, ...c, started, targets: mode === "start" ? targets : undefined }))
+    return box.exec(["python3", "-c", script], JSON.stringify({ mode, ...c, started, falls, targets: mode === "start" ? targets : undefined }))
       .pipe(Effect.flatMap(s => Effect.try(() => JSON.parse(s))))
   }
-  const build = (box: Sandbox, mode: string, c?: Candidate) =>
-    run(box, mode, c).pipe(Effect.flatMap(Schema.decodeUnknownEffect(outcome)))
+  const build = (box: Sandbox, mode: string, c?: Candidate, falls?: Check["falls"]) =>
+    run(box, mode, c, falls).pipe(Effect.flatMap(Schema.decodeUnknownEffect(outcome)))
   const initial = yield* Scope.fork(owner)
   const { base, version } = yield* Effect.scoped(Effect.gen(function* () {
     const box = yield* sandbox({ game, image, commandSeconds: 300 }, initial)
@@ -157,9 +179,9 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     for (const row of log?.saved.slice(1) ?? []) {
       if (!("report" in row.result)) continue
       const c = byJob.get(row.job)
-      if (!c || hash(c.patch) !== row.hash || (!migrated && (yield* run(box, "restore", c)).reason))
+      if (!c || !!c.codeRight !== !!row.result.codeRight || hash(c.patch) !== row.hash || (!migrated && (yield* run(box, "restore", c)).reason))
         return yield* Effect.fail(new Error("Cannot restore the measured patch set"))
-      log!.remember(c)
+      log!.remember(c, row.result)
       last = row.result
     }
     if (last !== base && !migrated) {
@@ -168,6 +190,10 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
         return yield* Effect.fail(new Error("Cannot reproduce the last combined report"))
       last = restored
     }
+    // A repeat audit without withdrawals keeps the existing build history.
+    // Adopt the new folder only after its baseline and restored report agree.
+    if (verdicts && original && !migrated)
+      yield* Effect.try(() => db.run("UPDATE lead_settings SET game=? WHERE game<>?", [resolve(game), resolve(game)]))
     const bundle = yield* Effect.cached(versionBundle(game, box.dir))
     return { base, version: { game: box.dir, commit: last.revision!, scope: initial, users: 1, bundle } }
   }))
@@ -197,11 +223,20 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
   })
   const writer = yield* Semaphore.make(1)
   let broken = false
-  const integrate = (c: Candidate, check: Check) => writer.withPermit(Effect.gen(function* () {
+  const integrate = (c: Candidate, check: Check, tries: string[] = []) => writer.withPermit(Effect.gen(function* () {
     const review = check.review
-    if (check.status !== "passed" || check.score_after !== 100 || check.patch !== c.patch || !review ||
+    const allow = check.allow && importApproval(db, c.job, JSON.stringify(check.allow))
+    if (check.allow && (!check.fresh || check.code_right || !allow))
+      return yield* Effect.fail(new Error("Only the original import can authorize frame losses"))
+    const repair = check.repair === true && check.fresh === true ? repairProof(check) : undefined
+    const codeRight = check.code_right === true && check.fresh === true && check.stack_only === true &&
+      !check.repair && check.score_before !== null && check.score_after !== null &&
+      check.score_before < check.score_after && check.score_after < 100 && !check.falls?.length
+    if (check.status !== "passed" || (check.code_right ? !codeRight : check.repair ? !repair : check.score_after !== 100) ||
+        check.patch !== c.patch ||
+        (check.falls?.length && check.fresh !== true) || !review ||
         typeof review !== "object" || !("verdict" in review) || review.verdict !== "natural")
-      return yield* Effect.fail(new Error("Integration requires the exact, naturally reviewed patch"))
+      return yield* Effect.fail(new Error("Integration requires a naturally reviewed match, code-right result or shared repair"))
     if (broken || !log || !checks) return yield* Effect.fail(new Error("Restart the engine to recover the combined history"))
     const gate = checks, recorder = log
     const next = yield* Scope.fork(owner)
@@ -211,7 +246,13 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
         log.duplicate(c) ? { result: { reason: "duplicate" as const }, dir: "" } :
         yield* Effect.scoped(Effect.gen(function* () {
           const box = yield* sandbox({ game: current.game, image, commandSeconds: 300 }, next)
-          return { result: yield* build(box, "add", c), dir: box.dir }
+          const { job, unit, symbol, patch } = c
+          const candidate: Candidate = { job, unit, symbol, patch, ...(repair && { repair, facts: allRepaired(check) }) }
+          if (codeRight) candidate.codeRight = 1
+          if (allow) candidate.allow = allow
+          if (allow || check.commit !== current.commit)
+            candidate.recheck = typeof check.support === "string" ? [...tries, "--support", check.support] : tries
+          return { result: yield* build(box, "add", candidate, check.falls), dir: box.dir }
         }))
       const bundle = yield* Effect.cached(versionBundle(game, built.dir))
       const parent = current
@@ -223,7 +264,10 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
           const decision = gate.blocked() ? { reason: "verification failed" as const } : built.result
           recorder.record(c, decision, entry => db.transaction(() => {
             journal.event(c.job, "integration", { ...entry, parent: parent.commit })
-            if ("report" in decision) journal.accept(c.job, { ...check, integrated: decision.revision })
+            if ("report" in decision) {
+              journal.accept(c.job, { ...check, integrated: decision.revision })
+              completeTargets(db, decision)
+            }
           })())
           return decision
         }).immediate()
@@ -242,6 +286,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     }
   }))
   return { checkout, dispatch, integrate, latest: () => current.commit,
+    origin: (commit: string | undefined, path: string, text: string) => log?.changes.describe(commit, path, text),
     verificationDue: () => checks?.due(Date.now()) ?? false, blocked: () => checks?.blocked() ?? false }
 })
 

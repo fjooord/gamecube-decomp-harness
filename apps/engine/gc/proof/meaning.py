@@ -8,12 +8,25 @@ import re, subprocess, sys
 sc = None  # stack_compare, set by the caller
 
 
-def thing(obj, section, at, depth=0):
+def width(w):
+    op = w >> 26
+    return {34: 1, 35: 1, 40: 2, 41: 2, 42: 2, 43: 2, 32: 4, 33: 4, 48: 4, 49: 4, 50: 8, 51: 8}.get(op, sys.maxsize)
+
+
+def plain(name):
+    """The name without the number of a class inside of a function, and without its length: both depend on the other functions of the file."""
+    for m in re.finditer(r"(?=(\d+)(\w+\$)\d+(\w*?_cpp))", name):
+        if int(m[1]) == m.end(3) - m.end(1):
+            return name[: m.start(1)] + m[2] + m[3] + plain(name[m.end(3) :])
+    return name
+
+
+def thing(obj, section, at, depth=0, limit=sys.maxsize):
     """(name, what) of the thing at a place. `what` is the bytes of a constant without a name, with what its pointers point to."""
     sec = obj.sections[section]
     if sec.is_exec:
         f = obj.function_at(section, at)
-        return (f.name, at - f.start) if f else ("?", sec.name, at)
+        return (plain(f.name), at - f.start) if f else ("?", sec.name, at)
     for s in obj.symbols:
         if s.shndx == section and s.size and s.value <= at < s.value + s.size and s.type != sc.STT_SECTION:
             inside = at - s.value
@@ -22,20 +35,20 @@ def thing(obj, section, at, depth=0):
             if sec.type == sc.SHT_NOBITS:
                 return ("static", numbered[1] or "@", s.name, inside) if numbered else (s.name, inside)
             if named and not numbered:
-                return (s.name, inside)
-            size = s.size - inside
+                return (plain(s.name), inside)
+            size = min(s.size - inside, limit)
             data = sec.data[at : at + size].rstrip(b"\0")
             points = sorted((r.offset - at, target(obj, r, depth + 1)) for r in sec.relocs if at <= r.offset < at + size) if depth < 8 else ["deep"]
             return ("value", (numbered[1] if numbered else "") or "", data, tuple(points), sec.name if sec.name in (".data", ".sdata") else "")
     return ("?", sec.name, at)
 
 
-def target(obj, r, depth=0):
+def target(obj, r, depth=0, limit=sys.maxsize):
     s = r.sym
     if not 0 < s.shndx < len(obj.sections):
         m = re.fullmatch(r"(.+)\$localstatic\d+\$.*", s.name)
-        return ("static", m[1], s.name, r.addend) if m else (s.name, r.addend)
-    return thing(obj, s.shndx, s.value + r.addend, depth)
+        return ("static", m[1], s.name, r.addend) if m else (plain(s.name), r.addend)
+    return thing(obj, s.shndx, s.value + r.addend, depth, limit)
 
 
 def references(obj, fn):
@@ -44,7 +57,7 @@ def references(obj, fn):
     bases = {}
     for i, w in enumerate(words):
         for r in relocs.get(fn.start + 4 * i, []):
-            what = target(obj, r)
+            what = target(obj, r, limit=width(w))
             start = r.type in (4, 6) and 0 < r.sym.shndx < len(obj.sections) and not obj.sections[r.sym.shndx].is_exec and r.sym.value + r.addend == 0
             out[i] = (("start", obj.sections[r.sym.shndx].name, what, r.sym.name.startswith("...")) if start else what, sc.RELOC_FIELD_MASK[r.type], r.type)
             if r.type == 4 and w >> 26 == 14 and (w >> 21) & 31 >= 14:
@@ -64,7 +77,7 @@ def references(obj, fn):
                     continue
                 if op == 14 or 32 <= op <= 55:
                     off = r.addend + sc._sext(w & 0xFFFF, 16)
-                    out[i] = (thing(obj, r.sym.shndx, r.sym.value + off) if inside else (r.sym.name, off), 0xFFFF, 0)
+                    out[i] = (thing(obj, r.sym.shndx, r.sym.value + off, limit=width(w)) if inside else (r.sym.name, off), 0xFFFF, 0)
     return words, out
 
 

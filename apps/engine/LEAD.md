@@ -5,19 +5,51 @@ A live worker spends model tokens. Start one engine in the repository root on th
 Use the same journal for the entire run.
 
 ```sh
-bun apps/engine/launch.ts run --db run.sqlite --workers 64
+ENGINE_GAME="$PWD/game" bun apps/engine/launch.ts run --db run.sqlite --workers 100
 ```
 
 The engine waits when empty. Run it in a persistent terminal.
 Restart with the same game and journal. Omit `--workers` on restart to keep the last setting, including zero.
 Each worker starts from the latest accepted game. The engine publishes the whole-game report after each integration. Until the first report, `game.at` is null and the prepared baseline applies.
+To change the prepared folder, follow [the switch procedure](README.md#switch-a-persistent-journal-to-the-shared-game).
+Use an empty verdict list to keep all decisions. The baseline revision and report must match.
 
-For the lead thread, use this stdio MCP configuration. Replace `/path/to/repo` with the remote checkout.
+## Choose the worker backend
+
+The launcher uses private Daytona workers by default. It loads the SDK from the host's cloud sandbox skill and reads the credential from envsync.
+Keep the key out of the shell environment, command line and guest. The model CLIs run on the host and need Token Gateway access.
+
+Use a prepared checkout that matches the pinned private image. The builder sends later changes as an update bundle.
+`ENGINE_IMAGE` selects the local Podman image for builds, imports and verification. Set `ENGINE_SANDBOX=podman` to run workers locally too.
+Each local worker gets one CPU, 512 MiB of memory and a limit of 64 tasks.
+
+The engine shares 100 Daytona slots across runs. A `sandbox-wait` event records a delay before the coding budget starts.
+Daytona can stop a box after 60 idle seconds. The next command wakes it.
+The engine deletes the box before write-up and sweeps this journal's boxes at startup and shutdown.
+Daytona also schedules deletion 40 minutes after the last start by default. Allow up to two more minutes for collection.
+
+## Recover boxes after a crash
+
+Stop the engine first. Put the cloud sandbox skill's `scripts` directory on `PATH`.
+From the journal directory, preview only this run's boxes. Substitute the journal filename if it differs.
+
+```sh
+run=$(sqlite3 -readonly run.sqlite 'SELECT run FROM sandbox_run WHERE id=1') &&
+  test -n "$run" &&
+  sandboxes sweep --label owner=gc-engine-worker --label run="$run"
+```
+
+Check the owner and run labels. To delete the listed boxes, repeat the command with `--yes` on the sweep line.
+Confirm cleanup with `sandboxes list --label owner=gc-engine-worker --label run="$run"`.
+
+## Connect the lead
+
+For the lead thread, use this stdio MCP configuration. Replace `engine-host` and `/path/to/repo` with the SSH host and remote checkout.
 
 ```json
 {
   "command": "ssh",
-  "args": ["-T", "dev-daddy-01", "cd /path/to/repo && exec node_modules/.bin/engine lead --db run.sqlite"]
+  "args": ["-T", "engine-host", "cd /path/to/repo && exec node_modules/.bin/engine lead --db run.sqlite"]
 }
 ```
 
@@ -29,6 +61,14 @@ For the lead thread, use this stdio MCP configuration. Replace `/path/to/repo` w
 4. Call `wait` with the latest `cursor`, `low` set to half the worker count, and `minutes` within the client timeout. Recheck status on return. If eligible work runs out, drain with `set_workers` at zero.
 5. Inspect faults and stalled jobs with `job`. A retry can pause all new starts. Use `stop_job` only for a specific blocked job. Use `remove_targets` for waiting work.
 
+### Code right, stack open
+
+A result that fixes the code can enter the shared game below 100%. Its target stays in `open_targets`.
+`status.lastHour.scores.codeRight` counts these publications. The dashboard counts distinct targets still open and their bytes.
+To try again, use `add_targets` with a new note about the remaining stack difference.
+The next worker starts from the published text. Only new exact functions count in `gained`. The `lost` count tracks reopened matches after owner-approved imports.
+Use [code-right imports](README.md#code-right-stack-open) to check a saved patch. Remove unsupported edits and submit the new diff.
+
 ### When there are fewer files than workers
 
 Read `status.per_file`. It starts at 1. Use `set_workers` with `{"workers":64,"per_file":2}` to allow two workers per file.
@@ -36,6 +76,13 @@ Choose 1, 2 or 3. Each function can have only one active job, including imports.
 Changing only `workers` keeps the file limit. Both settings survive restart.
 Lowering the limit lets active jobs finish. A later patch still has to pass the shared build.
 Inspect `lastHour.latestRefused` for conflicts before increasing the limit again.
+
+## Settle held patches
+
+`status.held` counts pending decisions. Use `held` to read the patches and both answers when available.
+Call `settle_held` with `{"id":"JOB","decision":"accept","reason":"Explain the evidence here."}` for a fresh import on the current game.
+Use `refuse` to reopen the target with the reason as a clue. A held patch earns no match.
+Read the first page again after settling a batch because those jobs leave the list.
 
 ## Retry only with new evidence
 

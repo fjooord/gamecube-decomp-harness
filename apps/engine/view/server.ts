@@ -1,11 +1,17 @@
 import { existsSync, statSync } from "node:fs"
 import { Journal } from "../store"
-import { reviewPrompt } from "../review"
-import { system, writeUp } from "../prompt"
+import { precedentGuide, reviewPrompt } from "../review"
+import { workerPrompt, writeUp } from "../prompt"
 import { localFontResponse } from "../../server/src/infrastructure/http/local-fonts"
 import { Effect } from "effect"
 import { anchor, readBuilds } from "../measure/history"
+import { codeGains, countGains } from "../repair"
 import { Reader } from "./reader"
+
+// An existing recording always shows the prompt actually sent to its workers.
+export const agentPrompts = (recorded?: string) =>
+  [recorded ?? workerPrompt({ accessor: true, tries: true }), writeUp("<outcome>"),
+    reviewPrompt + "\n\nWhen the input includes facts.edits.rows[].precedents\n" + precedentGuide]
 
 // The judge can finish without writing a worker event. Check its flag on each poll.
 export const judgePending = (file = process.env.ENGINE_JUDGE_PENDING_FILE) => !!file && existsSync(file)
@@ -77,10 +83,13 @@ export const serveViewer = (path: string, port: number, hostname = "127.0.0.1", 
               const cursor = q.get("instance") === data.instance ? Number(q.get("build")) : 0
               const history = readBuilds(journal.db, Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0,
                 data.replay ? data.now : undefined, data.correction?.through, data.correction?.generation)
-              const extra = q.get("section") === "agents" ? { prompts: [system, writeUp("<outcome>"), reviewPrompt] }
+              const extra = q.get("section") === "agents" ? { prompts: agentPrompts(reader.workerPrompt) }
                 : q.get("section") === "knowledge" && !data.replay ? { library: journal.library(q.get("search") ?? "") }
                 : {}
-              return Response.json({ ...data, ...history, ...extra, judgePending: judgePending() },
+              const check = data.result?.check
+              const repairGains = check?.repair === true && check.fresh === true && Array.isArray(check.better)
+                ? countGains(codeGains(check.better)) : undefined
+              return Response.json({ ...data, ...history, ...extra, repairGains, judgePending: judgePending() },
                 { headers: { "cache-control": "no-store" } })
             }
             // Preserve the browser origin when a private review proxy terminates TLS.

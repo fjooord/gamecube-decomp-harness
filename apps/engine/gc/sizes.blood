@@ -1,0 +1,197 @@
+/// The linker took many small functions out of the game, because each caller has them pasted in. The linker map still lists them with their
+/// size. So a body of ours with another size is wrong, whatever the stack frames say.
+///
+/// A right size alone is no proof: another text can have it by chance. It counts when a function of the original that pastes the body has
+/// the same instructions at that place.
+namespace gc
+
+/// One such function whose size the edit changed. `state` is
+/// `repaired`: it has the size of the map now, and a function of the original shows its code,
+/// `unproved`: it has the size of the map now, but no function shows its code,
+/// `lost`: it had the size of the map before,
+/// `wrong`: it had another size, and still has. `new` is an inline function of the base that got an own copy.
+@derive(std.Json)
+pub struct SizeRow { unit: str, function: str, map: u64, before: Option<u64>, now: Option<u64>, state: str, callers: Vec<str> = [] }
+
+/// `src/Enemy/Amenbo.cpp` -> `Amenbo`
+pub fn stem_of(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].split(".")[0].clone()
+}
+
+pub fn hex_number(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        n = n * 16 + (if c <= '9' { c - '0' } else { c - 'a' + 10 }).to_u64()
+    }
+    n
+}
+
+/// The functions that the linker took out, for each source file, by its name without the ending.
+pub fn read_unused(map: str) -> Map<str, Vec<(str, u64)>> {
+    let out: Map<str, Vec<(str, u64)>> = Map.new()
+    for line in map.lines() {
+        if !line.contains(" UNUSED ") { continue }
+        let words = line.trim().split(" ").filter({ w => w != "" })
+        if words.len() < 5 || !words[3].contains("__") { continue }
+        let key = stem_of(words[words.len() - 1])
+        let all = out.lookup(key) ?? []
+        all.push((words[3].clone(), hex_number(words[1])))
+        out.insert(key, all)
+    }
+    out
+}
+
+/// The rows of one file: `a` is the object of the base and `b` the new one.
+pub fn compare_sizes(unit: str, unused: Vec<(str, u64)>, a: Object, b: Object, target: Object) -> Vec<SizeRow> {
+    let out: Vec<SizeRow> = []
+    for (name, size) in unused {
+        let before = a.function(name).map({ move f => f.size })
+        let now = b.function(name).map({ move f => f.size })
+        if before == now || target.function(name) is .Some(_) || out.any({ r => r.function == name }) { continue }
+        let state = if now == .Some(size) { "unproved" } else if before == .Some(size) { "lost" } else { "wrong" }
+        out.push(SizeRow { unit: unit.clone(), function: name.clone(), map: size, before, now, state })
+    }
+    out
+}
+
+/// The functions that a function calls.
+priv fn calls_in(o: Object, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(f) = o.function(name) else { return out }
+    let relocs = o.sections[f.section].relocs
+    let k = o.sections[f.section].reloc_from(f.start)
+    while k < relocs.len() && relocs[k].at < f.start + f.size {
+        if relocs[k].kind == REL24 { add_new(mut out, [o.symbols[relocs[k].sym].name.clone()]) }
+        k += 1
+    }
+    out
+}
+
+/// The relocation of a `bl`.
+const REL24: u32 = 10
+
+/// Is `body` pasted into `name`? `apart` is the object of the same source without any pasting. A call that is only there was pasted.
+pub fn is_pasted(name: str, body: str, ours: Object, apart: Object) -> bool {
+    let called = calls_in(ours, name)
+    let seen: Vec<str> = [name.clone()]
+    let k: u64 = 0
+    while k < seen.len() {
+        for c in calls_in(apart, seen[k]) {
+            if called.contains(c) || seen.contains(c) { continue }
+            if c == body { return true }
+            seen.push(c.clone())
+        }
+        k += 1
+    }
+    false
+}
+
+/// How an instruction of ours stands in the original: not at all, with other registers, or the same apart from its place in the stack.
+@derive(Eq)
+pub enum Agree { No, Registers, Yes }
+
+pub fn agree(ours: Code, target: Code) -> Vec<Agree> {
+    let pairs = align(ours.keys, target.keys)
+    Vec.from_fn(pairs.len(), { i =>
+        if pairs[i] < 0 { Agree.No } else {
+            let j = pairs[i].to_u64()
+            let (x, y) = (ours.body.words[i], target.body.words[j])
+            let mask = ours.body.masks[i] | target.body.masks[j]
+            // How far a branch goes depends on what stands between.
+            if x & ~mask == y & ~mask || x >> 26 == 16 || x >> 26 == 18 || (mask == 0 && is_stack_pair(x, y)) { Agree.Yes } else { Agree.Registers }
+        }
+    })
+}
+
+/// Does the function keep its return address and its registers with this instruction, or give them back? A pasted body has none of them.
+priv fn is_frame_work(w: u32) -> bool {
+    saves_register(w) || w == 0x7C0802A6 || w == 0x7C0803A6 || w == 0x4E800020 || w >> 16 == 0x9421 || w >> 16 == 0x3821 || w >> 16 == 0x9001 || w >> 16 == 0x8001
+}
+
+/// The place in `whole` that is most like `part`: from, to, and how many instructions of `part` stand there in order.
+pub fn find_place(part: Vec<str>, whole: Vec<str>) -> (u64, u64, u64) {
+    // The best path that ends at each instruction of `whole`: its points, where it starts and how many are equal.
+    let last: Vec<(i64, u64, u64)> = Vec.filled(whole.len() + 1, (0, 0, 0))
+    let best: (i64, u64, u64, u64) = (0, 0, 0, 0)
+    for i in 0..part.len() {
+        let now: Vec<(i64, u64, u64)> = Vec.filled(whole.len() + 1, (0, 0, 0))
+        for j in 0..whole.len() {
+            let same = part[i] == whole[j]
+            let (p, from, n) = last[j]
+            let next: (i64, u64, u64) = if same { (p + 2, if p == 0 { j } else { from }, if p == 0 { 1 } else { n + 1 }) } else if p > 1 { (p - 1, from, n) } else { (0, 0, 0) }
+            for (q, start, m) in [last[j + 1], now[j]] { if q - 1 > next.0 { next = (q - 1, start, m) } }
+            if next.0 > best.0 { best = (next.0, next.1, j + 1, next.2) }
+            now[j + 1] = next
+        }
+        last = now
+    }
+    (best.1, best.2, best.3)
+}
+
+/// Does the original have the code of `body` where `ours` has it pasted in? When the whole caller is right, that place is too, also when the
+/// compiler left out most of the body because it is known there. Else at least half of the body must stand there with all its instructions.
+/// What stands around it can give a few of them other registers.
+pub fn shows_code(body: Code, ours: Code, target: Code) -> bool {
+    let all = agree(ours, target)
+    if ours.keys.len() == target.keys.len() && !all.any({ x => x != .Yes }) { return true }
+    let part: Vec<str> = []
+    for i in 0..body.keys.len() { if !is_frame_work(body.body.words[i]) { part.push(body.keys[i].clone()) } }
+    let (from, to, n) = find_place(part, ours.keys)
+    if n * 2 < part.len() || n < 2 { return false }
+    let place = all[from..to].to_vec()
+    !place.contains(.No) && place.filter({ x => x == .Registers }).len() * 10 <= place.len()
+}
+
+/// The judge reads only 2,400 bytes.
+const MOST_CALLERS: u64 = 5
+
+/// Looks for functions of the original that show the code of each row with a right size, and changes its state. A caller with more wrong
+/// instructions than before proves nothing. `a`, `b` and `target` are the objects of the base, of the edit and of the original.
+pub fn prove_sizes(u: Unit, mut rows: Vec<SizeRow>, a: Object, b: Object, target: Object, tools: str, scratch: str) needs { std.sys.Process, std.sys.Fs } fails { Failed, BadObject, std.sys.IoError } {
+    if !rows.any({ r => r.state == "unproved" }) { return }
+    let flags = u.flags.clone()
+    flags.append_move(["-inline", "off"])
+    let object = "$scratch/apart.o"
+    let _ = compile(Unit { flags, ..u.clone() }, WORK, object, true, tools, [])?
+    let apart = Object.parse(std.sys.Fs.read(object)?)?
+    for k in 0..rows.len() {
+        if rows[k].state != "unproved" { continue }
+        let .Some(f) = b.function(rows[k].function) else { continue }
+        let body = code_of(read_body(b, f), [])
+        let callers: Vec<str> = []
+        let worse = false
+        for g in target.functions {
+            let .Some(y) = b.function(g.name) else { continue }
+            if !is_pasted(g.name, rows[k].function, b, apart) { continue }
+            let ours = code_of(read_body(b, y), [])
+            let theirs = code_of(read_body(target, g), [])
+            if a.function(g.name) is .Some(x) && count_wrong(ours, theirs).0 > count_wrong(code_of(read_body(a, x), []), theirs).0 { worse = true }
+            if callers.len() < MOST_CALLERS && shows_code(body, ours, theirs) { callers.push(g.name.clone()) }
+        }
+        if !callers.is_empty() && !worse { rows[k] = SizeRow { state: "repaired", callers, ..rows[k].clone() } }
+    }
+}
+
+priv fn size_before(r: SizeRow) -> str { if r.before is .Some(n) { "Before it had $n" } else { "Before it was not there" } }
+
+/// The sentences about the sizes: what speaks for the edit, and the reasons to refuse it.
+pub fn size_texts(rows: Vec<SizeRow>) -> (Vec<str>, Vec<str>) {
+    let good: Vec<str> = []
+    let bad: Vec<str> = []
+    let repaired = rows.filter({ r => r.state == "repaired" })
+    for i in 0..repaired.len() {
+        let r = repaired[i]
+        if i == 8 {
+            good.push("${repaired.len() - 8} more have their size of the map now: ${some_names(repaired[8..].to_vec().map({ x => x.function.clone() }), 300)}")
+            break
+        }
+        good.push("${r.function} has ${r.map} bytes now, as in the map. ${size_before(r)}. The original shows its code in ${if r.callers.len() < MOST_CALLERS { some_names(r.callers, 60) } else { "${r.callers[0]} and others" }}")
+    }
+    for r in rows {
+        if r.state == "unproved" && good.len() < 10 { good.push("${r.function} has ${r.map} bytes now, as in the map. ${size_before(r)}. But no function of the original shows its code, so the size proves nothing") }
+        if r.state == "lost" { bad.push("${r.function} in ${r.unit} has ${if r.now is .Some(n) { "$n bytes" } else { "no body" }} now, and the map says ${r.map}. Before the edit it was right") }
+    }
+    (good, bad)
+}

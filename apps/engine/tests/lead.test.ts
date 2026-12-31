@@ -65,7 +65,7 @@ test("the next report changes the open page and retires already queued matches",
   const fiber = Effect.runFork(runContinuously(db, dir, 1, () => Effect.die("obsolete target started")))
   try {
     await Bun.sleep(100)
-    expect(db.query("SELECT state FROM lead_target").get()).toEqual({ state: "obsolete" })
+    expect(db.query("SELECT state FROM lead_target").get()).toEqual({ state: "done" })
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
 })
 
@@ -93,6 +93,22 @@ test("legacy jobs, notes, review nudges, usage and open requests are summarized 
   expect((await wait).reason).toBe("fault")
   expect((await call("wait", { minutes: 0.001 })).reason).toBe("timeout")
   expect((await call("remove_targets", { names: ["alpha"] })).removed).toBe(1)
+})
+
+test("only a target note allows 3000 characters and the viewer keeps it intact", async () => {
+  const { db, journal, dir } = setup()
+  prepare(db, dir)
+  const call = client(db)
+  const note = "x".repeat(2996) + "tail"
+  await expect(call("add_targets", { names: ["alpha"], note: note + "!" })).rejects.toThrow("Check add_targets")
+  await expect(call("add_targets", { names: ["x".repeat(1001)] })).rejects.toThrow("Check add_targets")
+  await call("add_targets", { names: ["alpha"], note })
+  const reader = new Reader(db)
+  expect(reader.read().lead?.queued[0].note).toBe(note)
+  const id = journal.start({ ...first, note })
+  expect(reader.read().rows[0].note).toBe(note)
+  expect((await call("job", { id })).note).toBe(note)
+  expect(journal.history({ ...first, note })[0]).toEqual({ leadNote: note })
 })
 
 test("an idle engine takes added work, honors zero, stops one job and preserves the viewer's slot data", async () => {
@@ -453,4 +469,22 @@ test("audited tricks and dependent failures wait for an explicit retry, keep the
     .toContain("Forced Check the field")
   await call("remove_targets", { names: ["alpha", "beta"] })
   await start(true, 0)
+})
+
+test("held targets stay closed until an audit refusal leaves its reason in worker history", async () => {
+  const { db, journal, dir } = setup()
+  prepare(db, dir)
+  const call = client(db)
+  const id = journal.start(first)
+  journal.event(id, "review", { verdict: "held", first: { why: "yes" }, second: { why: "no" }, patch: "patch" })
+  journal.end(id, "held", {})
+  expect((await call("status")).held).toBe(1)
+  expect((await call("held")).items).toMatchObject([{ job: id, patch: "patch" }])
+  expect((await call("open_targets")).targets.some((x: {symbol: string}) => x.symbol === first.symbol)).toBe(false)
+  expect((await call("add_targets", { names: ["alpha"], note: "new" })).added).toBe(0)
+  await call("settle_held", { id, decision: "refuse", reason: "Unneeded cast" })
+  expect((await call("status")).held).toBe(0)
+  expect(journal.history(first)).toMatchObject([{ clue: { why: "Unneeded cast" } }])
+  expect((await call("add_targets", { names: ["alpha"], note: "new" })).added).toBe(1)
+  await expect(call("settle_held", { id, decision: "accept", reason: "stale" })).rejects.toThrow("not held")
 })

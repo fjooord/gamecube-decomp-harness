@@ -1,0 +1,34 @@
+namespace gc
+
+/// A list with one row. The fields that nobody asks for are ignored.
+priv fn row(function: str, to: str) -> str { "[{\"unit\": \"u\", \"function\": \"$function\", \"to\": $to, \"change\": \"frame\", \"note\": \"more\"}]" }
+
+/// What happens to the fall of `m` with this list: "allowed", what the reason ends with, or the error of a wrong list.
+priv fn with_list(list: str, m: Moved) -> str {
+    let base = Report { units: [ReportUnit { name: "u", functions: [ReportFunction { name: m.function.clone(), fuzzy_match_percent: m.from }, ReportFunction { name: "other__3TFoFv", fuzzy_match_percent: 90.0 }] }] }
+    let rows = try { read_allowed("allow.json", list, base)? } catch { Wrong { why } => return why }
+    let better: Vec<Change> = []
+    let worse: Vec<Change> = [row_of(m)]
+    let falls: Vec<Fall> = []
+    name_changes([m.clone()], mut better, mut worse)
+    allow_falls(rows, [m.clone()], mut worse, mut falls)
+    if worse.is_empty() && falls.len() == 1 && falls[0].approved == .Some(true) && falls[0].to == m.to { return "allowed" }
+    assert falls.is_empty() && worse.len() == 1
+    "refused${why_refused(rows, worse[0])}"
+}
+
+test "which falls the list of --allow lets through" {
+    let finished = Moved { from: 100.0, to: 99.77, ..a_loser("fo") }
+    let unfinished = Moved { from: 99.83, to: 99.69, ..a_loser("fo") }
+    let cases: Vec<(str, Moved, str)> = [
+        (row("fo__3TFoFv", "99.8"), finished.clone(), "allowed"),
+        (row("fo__3TFoFv", "99.69"), unfinished.clone(), "allowed"),
+        (row("fo__3TFoFv", "99.83"), finished.clone(), "refused. The list of `--allow` names it, but it falls more than 0.05 below the 99.83% there"),
+        (row("fo__3TFoFv", "99.0"), new_code("fo", 100.0, 99.77), "refused. The list of `--allow` names it, but it falls by code"),
+        (row("other__3TFoFv", "80"), finished.clone(), "refused"),
+        ("[]", finished.clone(), "refused"),
+        (row("nobody__3TFoFv", "99.8"), finished.clone(), "allow.json names nobody__3TFoFv in u, and the report has no such function"),
+        (row("fo__3TFoFv", "99.0").replace("frame", "code"), new_code("fo", 100.0, 99.77), "allow.json allows fo__3TFoFv a fall by `code`, and only `frame` can be allowed"),
+    ]
+    for (list, m, right) in cases { assert with_list(list, m) == right }
+}

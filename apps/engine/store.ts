@@ -24,6 +24,14 @@ type Event = { at: number; kind: string; data: string; tokens: number }
 const tables: Entry[] = ["lesson", "fact", "link", "follow_up"]
 // A nudge may have no saved check. The latest review also includes audits.
 export const reviewClass = "(SELECT data->>'$.class' FROM event e WHERE e.job=id AND e.kind='review' ORDER BY e.rowid DESC LIMIT 1)"
+// Count the current publication once, even if audits replayed it or later withdrew it.
+const exactChanges = (condition: string) => `coalesce((SELECT (SELECT count(*) FROM json_each(e.data,'$.result.changes')
+    WHERE ${condition})
+  FROM event e WHERE e.job=id AND e.kind='integration' AND e.data->>'$.result.revision'=result->>'$.check.integrated'
+  ORDER BY e.rowid DESC LIMIT 1),0)`
+
+export const gained = exactChanges("value->>'$.before'<100 AND value->>'$.after'=100")
+export const lost = exactChanges("value->>'$.before'=100 AND value->>'$.after'<100")
 
 // A single Bun connection serializes the short writes from all CLI sessions.
 export class Store extends Context.Service<Store, Journal>()("engine/Store") {
@@ -54,6 +62,7 @@ export class Journal {
         job TEXT REFERENCES job, at INTEGER, kind TEXT, data TEXT, tokens INTEGER
       );
       CREATE INDEX IF NOT EXISTS events ON event(job);
+      CREATE INDEX IF NOT EXISTS held_jobs ON job(symbol) WHERE status='held';
       CREATE INDEX IF NOT EXISTS searches ON event(job) WHERE kind='search';
       CREATE INDEX IF NOT EXISTS tests ON test(job);`)
     for (const table of tables) db.run(`CREATE TABLE IF NOT EXISTS ${table} (
@@ -79,7 +88,9 @@ export class Journal {
 
   accept(id: string, check: object) {
     const search = "origin" in check && check.origin === "search" && "integrated" in check && !!check.integrated
-    this.db.run("UPDATE job SET result=? WHERE id=?", [JSON.stringify({ check, ...(search && { origin: "search" }) }), id])
+    const repair = "repair" in check && check.repair === true && "integrated" in check && !!check.integrated
+    this.db.run("UPDATE job SET result=? WHERE id=?", [JSON.stringify({ check,
+      ...(search && { origin: "search" }), ...(repair && { origin: "shared repair" }) }), id])
   }
 
   end(id: string, status: string, result: object) {
@@ -87,6 +98,21 @@ export class Journal {
     const row = this.db.query<{ result: string | null }, [string]>("SELECT result FROM job WHERE id=?").get(id)
     const ended = Date.now()
     this.db.transaction(() => {
+      // A crash during Astra must never turn the first reader's answer into a
+      // match or let the queue assign this target to another worker.
+      const last = this.db.query<{ kind: string; data: string }, [string]>(
+        `SELECT kind,CASE WHEN kind='review-pending' THEN data ELSE data->>'$.verdict' END data
+         FROM event WHERE job=? AND kind IN ('review-pending','review') ORDER BY rowid DESC LIMIT 1`).get(id)
+      if (last?.kind === "review-pending") {
+        const pending = JSON.parse(last.data)
+        this.event(id, "review", { ...pending, verdict: "held", why: "no second reading", lines: [],
+          ms: pending.first.ms, usage: pending.first.usage })
+        status = "held"
+      } else if (last?.data === "held") status = "held"
+      if (status === "held") {
+        result = { stoppedBy: "held" }
+        if (row) row.result = null
+      }
       this.db.run("UPDATE job SET status=?, result=?, ended=? WHERE id=?",
         [status, JSON.stringify({ ...result, ...JSON.parse(row?.result ?? "{}") }), ended, id])
       this.event(id, "closed", { status }, 0, ended)
@@ -105,6 +131,14 @@ export class Journal {
     return id
   }
 
+  tries({ unit, symbol }: Job) {
+    return this.db.query<{ n: number }, [string, string]>(`
+      SELECT count(*) n FROM test WHERE job IN (
+        SELECT id FROM job j WHERE symbol=? AND
+          (SELECT data->>'$.unit' FROM event WHERE job=j.id AND kind='start' LIMIT 1)=?
+      )`).get(symbol, unit)!.n
+  }
+
   exactTests(job: string, commit?: string) {
     return this.db.query<{ patch: string }, [string, string | null]>(`
       SELECT patch FROM test WHERE job=? AND score=100 AND length(patch)>0
@@ -118,7 +152,7 @@ export class Journal {
 
   edits(job: string, id: string) {
     return this.db.query<{ edits: string }, [string, string]>(`SELECT json_object('edits',json_extract(result,'$.edits')) as edits
-      FROM test WHERE job=? AND id=? AND score IS NOT NULL`).get(job, id)?.edits
+      FROM test WHERE job=? AND id=? AND score IS NOT NULL AND json_type(result,'$.edits')='array'`).get(job, id)?.edits
   }
 
   history({ symbol, source, note, retryOf }: Job) {
@@ -139,6 +173,7 @@ export class Journal {
       FROM job j JOIN event e ON e.job=j.id AND e.kind='start'
       WHERE j.symbol=? AND json_extract(e.data,'$.unit')=? AND j.ended IS NOT NULL
         AND json_extract(result,'$.check.status')='passed' AND score < 100 AND length(patch)>0
+        AND result->>'$.check.integrated' IS NULL
       ORDER BY score DESC,j.ended DESC LIMIT 1`).get(symbol, unit)
   }
 
@@ -148,6 +183,7 @@ export class Journal {
       SELECT job,data->>'$.text' text,data->>'$.reason' reason,data->>'$.patch' patch,data->>'$.score' score
       FROM event e JOIN job j ON j.id=e.job
       WHERE e.kind='search' AND j.symbol=? AND j.source=? AND data->>'$.unit'=? AND data->>'$.file'=?
+        AND data->>'$.status'!='error' AND coalesce(data->>'$.reasons[0]','') NOT LIKE 'unshare:%'
         AND data->>'$.text' IS NOT NULL ORDER BY e.rowid DESC LIMIT 1`).get(symbol, source, unit, file)
   }
 
@@ -177,7 +213,7 @@ export class Journal {
         `SELECT e.rowid AS id, symbol, data FROM ${table} e JOIN job j ON e.job=j.id
         WHERE instr(lower(symbol || ' ' || source || ' ' || data),lower(?))>0 ${latest}
         ORDER BY e.rowid DESC LIMIT 10`).all(query)
-      return rows.map(row => ({ id: `${table}-${row.id}`, symbol: row.symbol, ...JSON.parse(row.data) }))
+      return rows.map(row => ({ id: `${table}-${row.id}`, symbol: row.symbol, ...JSON.parse(row.data), origin: "made in this run" }))
     })
   }
 
@@ -219,7 +255,7 @@ export class Journal {
         started: row.started, ended: row.ended, ms: (row.ended ?? Date.now()) - row.started,
         model: events("model")[0], reviewer: events("reviewer")[0] },
       tokens: this.usage(id), result, ideas: [...ideas.values()], tests, checks: events("check"),
-      facts: events("facts"), reviews: events("review"), clues: events("review").filter(r => r.verdict === "nudge"),
+      facts: events("facts"), reviews: events("review"), settlements: events("settled"), clues: events("review").filter(r => r.verdict === "nudge"),
       unreadableReviews: events("review-unreadable"),
       integrations: events("integration"), versions: events("version"), imports: events("import"), searches: events("search"),
       lessons: events("saved").filter(s => s.id.startsWith("lesson-")).map(s => ({ at: s.at, id: s.id, ...s.data })),
@@ -228,7 +264,7 @@ export class Journal {
   }
 
   status() {
-    return this.db.query<{ id: string }, []>(`SELECT id,symbol,source,status,result->>'$.origin' origin,${reviewClass} class,datetime(started/1000,'unixepoch') as started_utc,
+    return this.db.query<{ id: string }, []>(`SELECT id,symbol,source,status,result->>'$.origin' origin,${reviewClass} class,${gained} gained,${lost} lost,datetime(started/1000,'unixepoch') as started_utc,
       round((coalesce(ended,unixepoch('subsec')*1000)-started)/1000.0,2) as seconds FROM job
       WHERE ended IS NULL OR rowid IN (SELECT rowid FROM job ORDER BY rowid DESC LIMIT 50)
       ORDER BY ended IS NULL DESC,rowid DESC`).all().map(row => ({ ...row, ...this.usage(row.id) }))
@@ -251,7 +287,7 @@ export class Journal {
             expected = data.expect
             log(`Idea  ${idea}  Expected  ${expected}`)
           }
-          log(`  ${data.variant}  ${data.score == null ? (errorKind(data) ?? "gc") + " failed" : data.score + "%"}  ${data.decided_by ?? ""}  ${data.ms}ms  ${data.id}`)
+          log(`  ${data.variant}  ${data.verdict ?? (data.score == null ? (errorKind(data) ?? "gc") + " failed" : data.score + "%")}  ${data.decided_by ?? ""}  ${data.ms}ms  ${data.id}`)
           break
         case "saved":
           log(`Library  ${data.id}  ${data.data.observation ?? JSON.stringify(data.data)}`)

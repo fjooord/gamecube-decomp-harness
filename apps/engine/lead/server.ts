@@ -1,3 +1,4 @@
+import { held, settle } from "../held"
 import { Database } from "bun:sqlite"
 import { realpathSync } from "node:fs"
 import { createInterface } from "node:readline"
@@ -7,7 +8,7 @@ import { Value } from "typebox/value"
 import { mcp, type Tool } from "../mcp"
 import { Catalog } from "./report"
 import { followUps, job, signal, status } from "./summary"
-import { add, filter, names, open, remove, text } from "./targets"
+import { add, filter, names, note, open, remove, text } from "./targets"
 
 const strict = { additionalProperties: false }
 const integer = (minimum: number, maximum = Number.MAX_SAFE_INTEGER) => T.Integer({ minimum, maximum })
@@ -32,14 +33,19 @@ export function leadTools(db: Database) {
   if (!settings) throw new Error("Start engine run --workers N on this journal first.")
   const catalog = new Catalog(db, settings.game)
   return [
-    tool("status", "See game gains today, capacity, results, faults, stalled jobs and tokens for about the last hour. Use offset to page through active jobs.",
+    tool("status", "See game gains today, capacity, results, faults, stalled jobs and tokens for about the last hour. gained counts newly exact functions per job. Use offset to page through active jobs.",
       T.Object({ offset: page.offset }, strict), a => db.transaction(() => status(db, catalog, a.offset))()),
+    tool("held", "List held patches with both readings. Use the job id to settle a patch.",
+      T.Object(page, strict), a => held(db, a.offset, a.limit)),
+    tool("settle_held", "Accept a held patch for a fresh import or refuse it with a clue for the next worker.",
+      T.Object({ id: text, decision: T.Union([T.Literal("accept"), T.Literal("refuse")]), reason: note }, strict),
+      a => settle(db, a.id, a.decision, a.reason)),
     tool("open_targets", "List available functions, nearest to 100% first. Filter by tried, file substring or score range and pass next as offset.",
       T.Object({ filter: T.Optional(filter), ...page }, strict),
       a => db.transaction(() => open(db, catalog, a.filter ?? {}, a.offset ?? 0, a.limit ?? 10))()),
     tool("add_targets", "Queue names or a filter with count and optional budget_minutes. For a second try give a new note explaining the new evidence.",
       T.Object({ names: T.Optional(names), filter: T.Optional(filter), count: T.Optional(integer(1, 256)),
-        note: T.Optional(text), budget_minutes: T.Optional(T.Number({ exclusiveMinimum: 0, maximum: 1440 })) }, strict),
+        note: T.Optional(note), budget_minutes: T.Optional(T.Number({ exclusiveMinimum: 0, maximum: 1440 })) }, strict),
       a => add(db, catalog, a)),
     tool("remove_targets", "Remove waiting functions by name. Use stop_job for running work.",
       T.Object({ names }, strict), a => remove(db, a.names)),
@@ -56,7 +62,7 @@ export function leadTools(db: Database) {
           throw new Error("Check status and use the id of an active queue job.")
         return { stopping: a.id }
       }),
-    tool("job", "Inspect one job by id for recent ideas, scores, checks, review decisions and the end reason.",
+    tool("job", "Inspect one job by id for recent ideas, scores, newly exact functions (gained), checks, review decisions and the end reason.",
       T.Object({ id: text }, strict), a => job(db, a.id)),
     tool("follow_ups", "Read worker requests, open first. Pass a numeric id as done to close one.",
       T.Object({ done: T.Optional(integer(1)), ...page }, strict), a => followUps(db, a.done, a.offset ?? 0, a.limit ?? 8)),

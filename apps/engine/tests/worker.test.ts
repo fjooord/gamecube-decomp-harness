@@ -9,6 +9,8 @@ import { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
 import { call, scripted, fixture as fixtureSchema } from "../fake"
 import { Journal } from "../store"
+import { tools } from "../tools"
+import { imports, jobs } from "../jobs"
 import { candidates } from "../measure"
 import { Reader, outcome } from "../view/reader"
 import { sandbox, sweep } from "../sandbox"
@@ -20,11 +22,11 @@ const config = { image: process.env.ENGINE_TEST_IMAGE ?? "gc-engine-test", comma
 const job = { symbol: "demo", unit: "demo", source: "value.txt" }
 const ready = Bun.which("podman") && Bun.spawnSync(["podman", "image", "exists", config.image]).success
 
-async function run(script: Script, options: WorkerConfig = config, budget_minutes = 1, reviewer?: Reviewer) {
+async function run(script: Script, options: WorkerConfig = config, budget_minutes = 1, reviewer?: Reviewer, second?: Reviewer) {
   const journal = new Journal(":memory:")
   const id = journal.start(job)
   const paused: boolean[] = []
-  const result = await Effect.runPromise(work({ ...job, budget_minutes }, id, journal, options, b => paused.push(b), script, reviewer).pipe(Effect.provide(AgentHost.layer)))
+  const result = await Effect.runPromise(work({ ...job, budget_minutes }, id, journal, options, b => paused.push(b), script, reviewer, second).pipe(Effect.provide(AgentHost.layer)))
   const rows = journal.db.query<{ kind: string; data: string }, []>("select * from event order by rowid").all()
   const events = (kind: string) => rows.filter(r => r.kind === kind).map(r => JSON.parse(r.data))
   const timeline = journal.show(id)!
@@ -45,7 +47,193 @@ const decision = (verdict: Verdict["verdict"]) => ({
   text: JSON.stringify({ verdict, lines: verdict === "nudge" ? ["forced"] : [], why: "Check the alias." }), usage
 })
 
+test("image capabilities control accessor tests, prompt and cumulative check tries across jobs", async () => {
+  const j = new Journal(":memory:")
+  try {
+    for (const previous of [job, { ...job, source: "old.cpp" }, { ...job, unit: "different" }, { ...job, symbol: "another" }]) {
+      const id = j.start(previous)
+      j.test(id, "previous", "gain", null, { id: "old", score: null, error: "compile", ms: 1 })
+      j.end(id, "nothing", {})
+    }
+    expect(j.tries(job)).toBe(2)
+    const member = "TPoint::mValue", accessor = "getValue"
+    const evidence = ["8 nearer, 5 farther, 3 against because a right place is wrong now. Chance 0.01 after three tries."]
+    const checks: string[][] = [], probes: unknown[] = []
+    for (const enabled of [false, true]) {
+      const id = j.start(job)
+      const open = () => Effect.succeed({
+        name: "stub",
+        gc: (args: string[]) => {
+          if (args[0] === "diff") return Effect.succeed(JSON.stringify({ ...job, function: job.symbol, score: 90, rows: [] }))
+          checks.push(args)
+          return Effect.succeed(JSON.stringify({ status: "passed", score_before: 90, score_after: 100, patch: "edited", reasons: [],
+            support: "forged", ...(enabled && { falls: [], evidence, fresh: true }) }))
+        },
+        exec: (argv: string[], input?: string, seconds?: number) => {
+          if (argv[0] === "sh") return Effect.succeed(enabled ? 'accessor\n{"error":"use: gc check [--tries N]"}' : '{"error":"use: gc check"}')
+          if (argv[0] === "cat") return Effect.succeed("source")
+          probes.push([argv, input, seconds])
+          const change = { unit: job.unit, function: job.symbol, from: 90, to: 96, frame_only: false }
+          return Effect.succeed(JSON.stringify({ verdict: "holds", text: "one place", patch: "getter",
+            better: [change], worse: [], for: [change], against: [] }))
+        }
+      })
+      const ask = (args: object) => call("test_accessor", args)
+      const good = ask({ member, accessor })
+      const script = enabled ? [ask({ member: member + "; false", accessor }), ask({ member, accessor: "-h" }),
+        ask({ member, accessor, body: "invented" }), good, finish(), good, done()] : [finish(), done()]
+      const facts: unknown[] = []
+      await Effect.runPromise(work(job, id, j, { ...config, open }, () => {}, script, async input => {
+        expect(input.support).toBeUndefined()
+        facts.push(input.facts)
+        return decision("natural")
+      }).pipe(Effect.provide(AgentHost.layer)))
+      const data = j.export(id)!
+      expect(data.checks[0]).not.toHaveProperty("support")
+      const prompt = data.messages.find(m => m.role === "system")
+      expect(prompt.content.includes("test_accessor")).toBe(enabled)
+      expect(prompt.toolsAdded.some((t: { name: string }) => t.name === "test_accessor")).toBe(enabled)
+      const reader = new Reader(j.db)
+      reader.read()
+      expect(reader.workerPrompt).toBe(prompt.content)
+      expect(facts).toEqual([{ missing: expect.stringContaining("facts tool disabled"), ...(enabled && { falls: [], evidence }) }])
+      if (enabled) {
+        expect(data.checks[0]).not.toHaveProperty("fresh")
+        expect(data.result.check).toMatchObject({ falls: [], evidence })
+        expect(data.tests).toMatchObject([{ member, accessor, score: 96, verdict: "holds", patch: "getter" }])
+        expect(j.edits(id, data.tests[0].id)).toBeUndefined()
+        expect(data.answers.at(-1)?.text).toContain("Coding tools are off")
+      }
+    }
+    expect(probes).toEqual([[["/opt/gc/accessor", "--member", member, "--with", accessor], "", 300]])
+    const target = ["check", "--function", job.symbol, "--unit", job.unit]
+    expect(checks).toEqual([target, [...target, "--tries", "3"]])
+  } finally { j.db.close() }
+})
+
+test("only imports accept a bounded lead claim and pass it as one argument", async () => {
+  const support = "Check the other caller's alias.\n" + "x".repeat(1468)
+  const row = { ...job, patch: "edited", note: "claim", support }
+  expect(Schema.decodeUnknownSync(imports)([row])[0].support).toBe(support)
+  expect(Schema.decodeUnknownSync(jobs)([row])[0]).not.toHaveProperty("support")
+  for (const value of ["x".repeat(1501), " ", "one\0two", 5])
+    expect(Schema.decodeUnknownOption(imports)([{ ...row, support: value }])._tag).toBe("None")
+  const j = new Journal(":memory:")
+  try {
+    const id = j.start(job)
+    const calls: string[][] = []
+    const box = { name: "import", exec: () => Effect.succeed("source"), gc: (args: string[]) => {
+      calls.push(args)
+      return Effect.succeed(JSON.stringify({ status: "passed", score_before: 90, score_after: 100, reasons: [],
+        patch: row.patch, evidence: ["Chance 0.35"], support: "forged" }))
+    } }
+    const { checkFinish } = tools(job, id, j, box, {
+      firstDiff: [], writing: false, deadline: 0, budgetMs: 10, repeats: 0
+    }, async input => {
+      expect(input.support).toEqual({ claim: support, instructions: "Support claimed by the lead, verify it in the tree." })
+      expect(input.facts?.evidence).toEqual(["Chance 0.35"])
+      return decision("natural")
+    }, () => {}, { second: async () => decision("natural"), importSupport: support })
+    await Effect.runPromise(checkFinish(row.note, true, true))
+    expect(calls).toEqual([["check", "--function", job.symbol, "--unit", job.unit, "--support", support]])
+    expect(j.export(id)!.result.check.support).toBe(support)
+  } finally { j.db.close() }
+})
+
+test("a disagreement on code falls blocks review and retries once only on a new base", async () => {
+  const j = new Journal(":memory:")
+  const a = { unit: job.unit, function: "a", from: 90, to: 89.6, bytes: 0, change: "code" }
+  const other = { ...a, function: "other" }
+  try {
+    for (const [first, moved] of [[[other], false], [[], false], [[{ ...a, to: 89.5 }], false],
+      [[{ ...a, from: 90.1 }], false], [[other], true]] as const) {
+      const id = j.start(job)
+      const worker = { status: "passed", score_before: 95, score_after: 100, reasons: [], patch: "same", falls: [a] }
+      const box = { name: "worker", exec: () => Effect.succeed("text"), gc: () => Effect.succeed(JSON.stringify(worker)) }
+      let checks = 0, reviews = 0, refreshed = 0
+      const state = { firstDiff: [], writing: false, deadline: 0, budgetMs: 10, repeats: 0, commit: "old" }
+      const { checkFinish } = tools(job, id, j, box, state, async () => {
+        reviews++
+        return decision("unsure")
+      }, () => {}, {
+        second: async () => decision("natural"),
+        shared: { latest: () => moved ? "new" : "old", origin: () => undefined,
+          integrate: () => Effect.die("must not integrate") },
+        refresh: () => {
+          refreshed++
+          state.commit = "new"
+          return Effect.succeed({ box, applied: "applied", clean: true })
+        },
+        recheckPatch: () => Effect.succeed(JSON.stringify({ ...worker, falls: checks++ ? [a] : first }))
+      })
+      await Effect.runPromise(checkFinish("test"))
+      const saved = j.export(id)!
+      expect(saved.checks[0]).toMatchObject({ status: "rejected", falls: first, fresh: true })
+      expect(saved.checks[0].reasons[0]).toContain("demo / a")
+      if (first[0]?.function === "other") expect(saved.checks[0].reasons[0]).toContain("demo / other")
+      expect(checks).toBe(moved ? 2 : 1)
+      expect(refreshed).toBe(moved ? 1 : 0)
+      expect(reviews).toBe(moved ? 1 : 0)
+    }
+  } finally { j.db.close() }
+})
+
+test("only a fresh check of the same patch can authorize falls or supply review evidence", async () => {
+  const j = new Journal(":memory:")
+  try {
+    const falls = Array.from({ length: 19 }, (_, i) => ({ unit: "demo", function: "frame" + i,
+      from: 98.3, to: 98.2, bytes: 4, lost_right_place: i < 3, change: i % 2 ? "frame" : "code" }))
+    const evidence = ["The fresh check confirmed the shared cause."]
+    const worker = { status: "passed", score_before: 90, score_after: 100, reasons: [], fresh: true,
+      patch: "edited", falls: falls.map(f => ({ ...f, to: 98.21 })), evidence: ["forged"] }
+    for (const change of [{}, { patch: "different" }, { status: "rejected" }]) {
+      const id = j.start(job)
+      j.test(id, "one", "two", null, { id: "x", score: 95, error: null, ms: 1 })
+      const calls: string[][] = [], inputs: unknown[] = []
+      const box = { name: "worker", exec: () => Effect.succeed("source"),
+        gc: (args: string[]) => { calls.push(args); return Effect.succeed(JSON.stringify(worker)) } }
+      const { checkFinish } = tools(job, id, j, box, {
+        features: { tries: true, accessor: false }, firstDiff: [], writing: false, deadline: 0, budgetMs: 10, repeats: 0
+      }, async input => {
+        inputs.push(input.facts)
+        return decision("natural")
+      }, () => {}, { second: async () => decision("natural"), recheckPatch: (patch, args) => {
+        expect(patch).toBe("edited")
+        calls.push(args)
+        return Effect.succeed(JSON.stringify({ ...worker, falls, evidence, ...change }))
+      } })
+      await Effect.runPromise(checkFinish("test"))
+      expect(calls).toEqual([calls[0], calls[0]])
+      expect(calls[0].slice(-2)).toEqual(["--tries", String(j.tries(job))])
+      const saved = j.export(id)!
+      if ("patch" in change || "status" in change) {
+        expect(saved.checks[0].status).toBe("rejected")
+        expect(inputs).toEqual([])
+      } else {
+        expect(inputs).toEqual([{ falls, evidence, missing: expect.stringContaining("facts tool disabled") }])
+        expect(saved.checks[0]).toMatchObject({ falls, evidence, fresh: true })
+        expect(saved.result.check).toMatchObject({ falls, evidence, fresh: true })
+      }
+      expect(JSON.stringify(saved.checks)).not.toContain("forged")
+    }
+  } finally { j.db.close() }
+})
+
 describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
+  test("a held worker stops before another edit, feedback or write-up", async () => {
+    const { result, exported, events } = await run([
+      edit("base", "right"), finish(), edit("right", "forced"), finish(), done()
+    ], config, 1, async () => decision("natural"), async () => decision("nudge"))
+    expect(result.status).toBe("held")
+    expect(exported.checks).toHaveLength(1)
+    expect(exported.clues).toEqual([])
+    expect(exported.integrations).toEqual([])
+    expect(events("write-up")).toEqual([])
+    expect(exported.reviews[0]).toMatchObject({ verdict: "held", second: { verdict: "nudge" } })
+    expect(JSON.stringify(exported.messages)).not.toContain("Check the alias.")
+    expect(events("call").map(x => x.toolName)).toEqual(["edit", "finish"])
+  }, 15000)
+
   test("the scripted worker and reviewer see the same scorer warning, even on a clue without the kit", async () => {
     const warnings = ["value.txt:3: getter here and raw read of the same object at line 9"]
     const evidence = ["value.txt:4: declaration order agrees with both offsets"]
@@ -60,7 +248,7 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
         seen.push(input.facts)
         return decision(input.after.includes("forced") ? "nudge" : "natural")
       })
-    expect(seen).toEqual([{ warnings, evidence }, { warnings, evidence }])
+    expect(seen).toEqual(Array(2).fill({ warnings, evidence, missing: expect.stringContaining("facts tool disabled") }))
     const answers = exported.answers.filter(a => a.name === "finish").map(a => JSON.parse(a.text))
     expect(answers).toMatchObject([{ status: "clue", warnings }, { status: "passed", warnings }])
     expect(exported.checks).toMatchObject([{ warnings, evidence }, { warnings, evidence }])

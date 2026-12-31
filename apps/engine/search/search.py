@@ -171,6 +171,7 @@ class Search:
         self.done, self.running, self.ready = queue.Queue(), 0, READY * cores
         self.alone = []  # what each single edit gave that brought the code nearer
         self.tries, self.hits, self.seen = 0, [], set()
+        self.made = []  # every try that compiled, also one that nobody has read from `done` yet
         # What each edit did to the first text: {label: distance}, None when it does not compile, inf when the code stays the same.
         self.effect = {}
         self.path = self.benches[0].source
@@ -245,7 +246,10 @@ class Search:
         """Measures one try on the next free process. The answer comes through `self.done`."""
         def one():
             m = self.ask("try", self.join(data)) if self.left() > 0 else None
-            self.done.put((edit, parent, m and (Node(data, parent.chain + (edit,), m) if m["state"] else None), m is None))
+            node = m and (Node(data, parent.chain + (edit,), m) if m["state"] else None)
+            if node:
+                self.made.append(node)
+            self.done.put((edit, parent, node, m is None))
         self.running += 1
         self.pool.submit(one)
 
@@ -402,14 +406,28 @@ def make_patch(path, old, new):
 
 def check(unit, function, path, new, cores):
     """`gc check` on a second /work that shares all files with the first one and keeps its own changes in memory."""
-    with tempfile.NamedTemporaryFile(suffix=".cpp") as f:
-        f.write(new)
-        f.flush()
-        made = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "sh", HERE / "twin.sh", "sh", HERE / "check.sh", f.name, path, TOOLS / "gc", unit, function, str(cores)], capture_output=True, text=True)
+    if os.environ.get("GC_SEARCH_PRIVATE") == "1":
+        # Daytona mounted a disposable tree for this search. Each candidate
+        # starts from the original source, even after a rejected check.
+        source = WORK / path
+        original = source.read_bytes()
+        try:
+            source.write_bytes(new)
+            made = subprocess.run([TOOLS / "gc", "check", "--unit", unit, "--function", function, "--jobs", str(cores)], capture_output=True, text=True)
+        finally:
+            source.write_bytes(original)
+    else:
+        with tempfile.NamedTemporaryFile(suffix=".cpp") as f:
+            f.write(new)
+            f.flush()
+            made = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "sh", HERE / "twin.sh", "sh", HERE / "check.sh", f.name, path, TOOLS / "gc", unit, function, str(cores)], capture_output=True, text=True)
     try:
-        return json.loads(made.stdout)
+        result = json.loads(made.stdout)
     except ValueError:
-        return {"status": "error", "reasons": [(made.stderr or made.stdout)[-500:]]}
+        raise Wrong("Cannot run gc check: " + (made.stderr or made.stdout)[-500:])
+    if made.returncode or result["status"] == "error":
+        raise Wrong("gc check failed: " + str(result.get("reasons", []))[:500])
+    return result
 
 
 def score(unit, function, changes):
@@ -536,9 +554,11 @@ def best_so_far(s, out):
     """The best try as the answer, when there is no answer yet."""
     if out["status"] != "nothing":
         return
-    node = min(s.hits, key=lambda n: n.cost, default=s.best)
+    # When the call is stopped, a try can be ready that the search has not read yet.
+    hits = s.hits or [n for n in s.made if n.distance == 0]
+    node = min(hits, key=lambda n: n.cost, default=min([s.best, *s.made], key=lambda n: n.distance))
     if node is not s.root:
-        take(s, out, "refused" if s.hits else "nearer", node, tidy(s.whole, s.spans, s.root.parts, node.parts), [UNCHECKED] if s.hits else [])
+        take(s, out, "refused" if hits else "nearer", node, tidy(s.whole, s.spans, s.root.parts, node.parts), [UNCHECKED] if hits else [])
 
 
 def finish(s, out):

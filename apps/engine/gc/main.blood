@@ -1,7 +1,7 @@
 /// gc: tests, keeps and checks code edits for a decompilation worker. Each command prints one JSON object.
 namespace gc
 
-const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE or --edits FILE | gc why --function F [--unit U] | gc check --function F [--unit U] [--jobs 4] [--tries N] [--support TEXT]"
+const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE or --edits FILE | gc form --batch FILE --unit U [--unit U ...] or --units FILE [--jobs 4] [--tries N] | gc why --function F [--unit U] | gc check --function F [--unit U] [--jobs 4] [--tries N] [--support TEXT] [--allow FILE]"
 
 /// The value of `--name`, or "".
 priv fn option(args: Vec<str>, name: str) -> str fails { Wrong } {
@@ -75,6 +75,20 @@ priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.
             let j = open_job(needed(args, "--function")?, option(args, "--unit")?, tools, scratch)?
             std.json.encode(run_batch(j, batch, jobs(args)?))
         }
+        "form" => {
+            check_options(args, ["--batch", "--unit", "--units", "--jobs", "--tries"])?
+            let file = needed(args, "--batch")?
+            let batch = try { std.json.decode<FormBatch>(read_text(file)?)? } catch {
+                std.json.Bad { .. } => fail Wrong { why: "$file must hold {\"path\", \"old\", \"forms\": [\"text\", ...]} or {\"variants\": [...]} as in gc test" },
+                Wrong { why } => fail Wrong { why },
+            }
+            let units: Vec<str> = []
+            for i in 1..args.len() { if args[i - 1] == "--unit" && !units.contains(args[i]) { units.push(args[i].clone()) } }
+            let list = option(args, "--units")?
+            if list != "" { for l in read_text(list)?.lines() { if l.trim() != "" && !units.contains(l.trim()) { units.push(l.trim().clone()) } } }
+            if units.is_empty() { fail Wrong { why: "form needs --unit or --units. $USAGE" } }
+            std.json.encode(try_forms(form_variants(batch)?, units, if option(args, "--tries")? == "" { .None } else { .Some(number(args, "--tries", 0)?) }, jobs(args)?, tools, scratch)?)
+        }
         "why" => {
             check_options(args, ["--function", "--unit"])?
             std.json.encode(why(open_job(needed(args, "--function")?, option(args, "--unit")?, tools, scratch)?))
@@ -87,12 +101,12 @@ priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.
             std.json.encode(keep("", read_edits(file)?, scratch))
         }
         "check" => {
-            check_options(args, ["--function", "--unit", "--jobs", "--tries", "--support"])?
+            check_options(args, ["--function", "--unit", "--jobs", "--tries", "--support", "--allow"])?
             let at_once = jobs(args)?
             let tries: Option<u64> = if option(args, "--tries")? == "" { .None } else { .Some(std.num.max(number(args, "--tries", 0)?, 1)) }
             let support = option(args, "--support")?.trim().clone()
             if support == "" && args.contains("--support") { fail Wrong { why: "--support needs a text that names what speaks for the edit" } }
-            try { std.json.encode(check(needed(args, "--function")?, option(args, "--unit")?, at_once, Claim { tries, support }, tools, scratch)?) } catch {
+            try { std.json.encode(check(needed(args, "--function")?, option(args, "--unit")?, at_once, Claim { tries, support, allow: option(args, "--allow")? }, tools, scratch)?) } catch {
                 NoCheck { why } | BadObject { why } => fail Wrong { why },
                 _ => ?,
             }

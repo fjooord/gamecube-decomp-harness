@@ -78,6 +78,8 @@ test "an equal constant at another place is not code, one with another value is"
     assert compare(ours, reads_constant(16, "@345", ONE, 3)) == .Same
     assert compare(ours, reads_constant(24, "@345", TWO, 0)) == .Code
     assert compare(ours, reads_constant(16, "@12", TWO, 0)) == .Code
+    // The game can have two constants in one place of its list. The instruction reads the first one.
+    assert compare(ours, reads_constant(16, "@345", [0x3F, 0x80, 0, 0, 0x40, 0, 0, 0], 0)) == .Same
 }
 
 /// lwz r3,name; blr
@@ -177,6 +179,21 @@ test "a static table and a jump table count by what they hold" {
     assert compare(ours, uses_table("entry$99", 1, [16, 12])) == .Code
 }
 
+/// Uses the table of a class inside of a function, which points to the destructor, and calls the destructor.
+priv fn uses_local_class(class: str) -> Object {
+    let (table, destructor) = ("__vt__Q214TShadowManager${class}_cpp", "__dt__Q214TShadowManager${class}_cppFv")
+    made_up([0x3C600000, 0x38630000, 0x48000001, 0x4E800020], [
+        Ref { at: 2, kind: 6, to: table.clone() }, Ref { at: 6, kind: 4, to: table.clone() }, Ref { at: 8, kind: 10, to: destructor.clone() },
+        Ref { at: 8, kind: 1, to: destructor, section: ".data" },
+    ], [Thing { name: table, section: ".data", at: 0, bytes: Vec.filled(12, 0) }])
+}
+
+test "the number of a class inside of a function depends on the other functions of the file" {
+    let ours = uses_local_class("25TSetup1$930ShadowUtil")
+    assert compare(ours, uses_local_class("26TSetup1$2172ShadowUtil")) == .Same
+    assert compare(ours, uses_local_class("26TSetup2$2172ShadowUtil")) == .Code
+}
+
 priv fn adds(word: u32) -> Object {
     made_up([word, 0x4E800020], [Ref { at: 2, kind: 4, to: "gThis" }], [Thing { name: "gThis", section: ".bss", at: 0, bytes: [0, 0, 0, 0] }])
 }
@@ -195,4 +212,20 @@ test "what hides behind equal instructions" {
     assert hidden(ours, ours) == ""
     assert hidden(ours, reads_constant(16, "@345", TWO, 0)) == "it reads constant 0x3f80 where the game has constant 0x40 in instruction 1"
     assert hidden(reads_variable("gThis", 0), reads_variable("gOther", 0)) == "it uses gThis where the game has gOther in instruction 0"
+}
+
+/// Two tables of the file, one behind the other. No code uses them.
+priv fn holds_tables(first: Vec<u8>, second: Vec<u8>) -> Object {
+    made_up([0x4E800020], [], [Thing { name: "@5", section: ".rodata", at: 0, bytes: first.clone() }, Thing { name: "@6", section: ".rodata", at: first.len(), bytes: second.clone() }])
+}
+
+test "a table is real when the original has it at the same place" {
+    let game = holds_tables(ONE, TWO)
+    let before = holds_tables(ONE, [9, 9, 9, 9])
+    assert is_real_table(TWO, before, holds_tables(ONE, TWO), game)
+    assert !is_real_table(TWO, before, holds_tables(TWO, ONE), game)
+    // Not a gain of this edit.
+    assert !is_real_table(TWO, game, holds_tables(ONE, TWO), game)
+    // The game has these bytes across two things.
+    assert !is_real_table([0x3F, 0x80, 0, 0, 0x40, 0, 0, 0], before, holds_tables([0x3F, 0x80, 0, 0, 0x40, 0, 0, 0], TWO), game)
 }

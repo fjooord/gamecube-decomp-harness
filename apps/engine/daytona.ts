@@ -6,10 +6,23 @@ import { commands, reap, SandboxError, type Execute } from "./sandbox"
 // Inject the agent's @daytona/sdk 2.12.0 client.v2. The engine never loads credentials.
 // The image is private to the project. Pin the immutable ID, never a registry tag.
 const owner = "gc-engine-worker"
-const image = "img_64etVfoQM3DgHp8RXLGbjc"
+const image = "img_hb5HT6eWVakLvG5UkkrJ5"
 const resources = { cpu: 0.125, cpuMax: 0.5, memory: 0.5, memoryMax: 0.5, diskMax: 0.5 }
 const idle = 60
 const slots = 100
+
+// Give search and the accessor test a disposable /work without asking an
+// unprivileged child to map uid 0. Only fixed engine commands use this mount.
+// Drop all capabilities before starting the supervisor, search or any compiler.
+const searchMount = `set -eu
+mount -t tmpfs tmpfs /mnt
+mkdir /mnt/upper /mnt/tmp /mnt/base
+mount --bind /work/build/gc-base /mnt/base
+mount -t overlay overlay -o lowerdir=/work,upperdir=/mnt/upper,workdir=/mnt/tmp,userxattr /work
+mount --bind /mnt/base /work/build/gc-base
+cd /work
+export GC_SEARCH_PRIVATE=1 ACCESSOR_TWIN=1
+exec "$@"`
 
 // The image archive can round a timestamp up by a few nanoseconds. Ninja
 // compares these outputs with .ninja_deps and would recompile the whole game.
@@ -302,6 +315,8 @@ export const daytonaRun = Effect.fn("engine.daytonaRun")(function* (
       // command on a transport error: it may have already changed the tree.
       const command = ["setpriv", "--bounding-set=-all", "--no-new-privs", "python3", "-IS", "-c", supervise, tag,
         "timeout", "--kill-after=2", String(seconds), ...argv]
+      if (argv[0] === "/opt/gc/search" || argv[0] === "/opt/gc/accessor")
+        command.unshift("unshare", "--mount", "--propagation", "private", "sh", "-c", searchMount, "search")
       const large = Buffer.byteLength(input) > 64000
       const file = "/tmp/" + crypto.randomUUID()
       if (large) await retry(() => box.fs.writeBytes(file, Buffer.from(input)), signal)
