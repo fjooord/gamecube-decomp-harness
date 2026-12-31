@@ -53,6 +53,20 @@ show("a file that is not there, or not below /work", edit_error(got["4"], "no fi
 show("both forms at once, and a diff with a wrong line, are edit errors too", edit_error(got["6"], "not both") and edit_error(got["7"], "does not apply"), (got["6"], got["7"]))
 show("/work is the same afterwards", status() == "", status())
 
+# A header that other files hold. The worker's own file defines MINE, so only the others see the bad line.
+report = json.load(open("build/gc-base/report.json"))["units"]
+good = next(f["name"] for f in next(u for u in report if u["name"] == UNIT)["functions"] if f.get("fuzzy_match_percent") == 100)
+HEADER = "libs/JSystem/include/JSystem/JKernel/JKRHeap.hpp"
+mine = {"path": SOURCE, "old": first, "new": f"#define MINE\n{first}"}
+guard = open(HEADER, encoding="utf-8").read().split("\n")[0] + "\n"
+header = lambda line: {"edits": [mine, {"path": HEADER, "old": guard, "new": f"{line}\n{guard}"}]}
+got = {r["id"]: r for r in gc_test(tool, UNIT, good, [header("#ifndef MINE\nint broken = ;\n#endif"), header("// nothing"), {"edits": [mine]}])}
+show("a header edit that breaks other files: it names one, with its unit", got["0"]["score"] == 100 and got["0"]["worse"] and all(w["unit"] != UNIT for w in got["0"]["worse"]) and "stopped" in got["0"]["other_files"], got["0"])
+some, total = (int(n) for n in got["1"].get("other_files", "0 of 0").split()[:3:2])
+show("a header edit that hurts nothing: it says how many files it compiled", got["1"]["worse"] == [] and 0 < some <= total, got["1"])
+show("an edit of no header says nothing about other files", got["2"]["score"] == 100 and "other_files" not in got["2"], got["2"])
+show("/work is the same afterwards", status() == "", status())
+
 
 def keep(form, content):
     with tempfile.NamedTemporaryFile("w", newline="") as f:
@@ -74,7 +88,6 @@ want = was.replace("\r\n".join(lines[:3]).encode() + b"\r\n", "\r\n".join(lines[
 kept = keep("--edits", json.dumps([change]))
 show("a file with Windows line ends keeps them", kept == {"kept": True, "files": [WINDOWS]} and open(WINDOWS, "rb").read() == want, kept)
 clean()
-report = json.load(open("build/gc-base/report.json"))["units"]
 unit = next(u for u in report if u["name"] == "mario/JSystem/JStage/JSGCamera")
 tried = gc_test(tool, unit["name"], unit["functions"][0]["name"], [{"edits": [change]}])[0]
 kept = keep("--patch", tried["patch"] or "")

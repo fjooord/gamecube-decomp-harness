@@ -1,0 +1,275 @@
+/// The other files that a changed header can hurt: `gc test` compiles as many of them as fit into a short time.
+namespace gc
+
+/// No compile starts later than this, and none goes on longer than the second time: a test must not take 3 seconds more than without them.
+const LAST_START_NS: u64 = 2_200_000_000
+const LAST_END_NS: u64 = 2_700_000_000
+/// So many functions that lose are named for one edit.
+const OTHERS_SHOWN: u64 = 5
+
+/// What the other files say about one edit. `total` is how many files hold a header that it changes and have a function that can lose.
+pub struct Others { total: u64 = 0, checked: u64 = 0, worse: Vec<Worse> = [], error: str = "" }
+
+pub fn others_line(o: Others) -> Option<str> {
+    if o.error != "" { return .Some("not checked: ${o.error}") }
+    if o.total == 0 { return .None }
+    .Some("${o.checked} of ${o.total} checked against the base${if o.worse.is_empty() { "" } else { ", stopped at the first that loses" }}")
+}
+
+/// A file that holds a changed header: its place in the report of the base, its object and its source.
+priv struct User { unit: u64, object: str, source: str, rank: f64 = 0.0 }
+
+/// Each file of a diff of `tree_diff`, with its own part of the diff.
+pub fn diff_parts(patch: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in "\n$patch".split("\ndiff --git a/") { if part != "" { out.push((part.split(" b/")[0].clone(), part.clone())) } }
+    out
+}
+
+pub fn is_header(name: str) -> bool { is_source(name) && !name.ends_with(".cpp") && !name.ends_with(".c") && !name.ends_with(".cp") }
+
+/// The objects, with their sources, that hold one of `files`, also through another header. `deps` is what `ninja -t deps` says.
+pub fn read_users(deps: str, files: Vec<str>, own: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let object = ""
+    let source = ""
+    for line in deps.lines() {
+        if !line.starts_with("    ") {
+            object = line.split(":")[0].clone()
+            source = ""
+            continue
+        }
+        let name = if line[4..].starts_with("$WORK/") { line[4 + WORK.len() + 1..] } else { line[4..] }
+        if source == "" { source = name.clone() }
+        if object != "" && files.contains(name) {
+            if object.ends_with(".o") && object != own { out.push((object.clone(), source.clone())) }
+            object = ""
+        }
+    }
+    out
+}
+
+priv fn words_of(text: str) -> Vec<str> { tokens(text).filter({ t => starts_word(t.text) && t.text.len() > 1 }).map({ t => t.text.clone() }) }
+
+/// The name that a line declares: of a class, or of a function with a body or a list of parameters. "" for a statement.
+priv fn declared(line: str) -> str {
+    let words = words_of(line.split("(")[0])
+    let kinds: Vec<str> = ["class", "struct", "union", "enum"]
+    for i in 1..words.len() { if kinds.contains(words[i - 1]) { return words[i].clone() } }
+    if words.is_empty() || !line.contains("(") { return "" }
+    let last = words[words.len() - 1]
+    let statements: Vec<str> = ["if", "for", "while", "switch", "return", "sizeof"]
+    if statements.contains(last) { "" } else { last.clone() }
+}
+
+priv fn indent(line: str) -> u64 { line.len() - line.trim_start().len() }
+
+/// The functions and classes around line `at`, the nearest first. The game's sources are formatted, so the indent says what is around.
+priv fn around_line(lines: Vec<str>, at: u64, from: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth = from
+    let k = std.num.min(at, lines.len() + 1)
+    while k > 1 && depth > 0 {
+        k -= 1
+        let line = lines[k - 1]
+        if line.trim().len() < 2 || line.trim().ends_with(":") || indent(line) >= depth { continue }
+        depth = indent(line)
+        let name = declared(line)
+        if name != "" { out.push(name) }
+    }
+    out
+}
+
+priv fn add_new(mut to: Vec<str>, names: Vec<str>) { for n in names { if n != "" && !to.contains(n) { to.push(n.clone()) } } }
+
+/// The names that stand for a change of a header. First the functions and classes around it, and the functions of the same header that
+/// call them: a source file can use the change only through those. Then the words in it.
+pub fn changed_names(before: str, part: str) -> (Vec<str>, Vec<str>) {
+    let around: Vec<str> = []
+    let inside: Vec<str> = []
+    let old = before.lines()
+    let at: u64 = 0
+    for line in part.split("\n") {
+        if line.starts_with("@@ -") {
+            let start: str = line[4..].clone()
+            at = std.num.parse_u64(start.split(" ")[0].split(",")[0]) ?? 0
+            continue
+        }
+        if at == 0 { continue }
+        if line.starts_with("+") || line.starts_with("-") {
+            let code = line[1..]
+            add_new(mut inside, words_of(code))
+            if code.contains("{") || indent(code) <= 1 { add_new(mut around, [declared(code)]) }
+            add_new(mut around, around_line(old, at, std.num.max(indent(code), 1)))
+        }
+        if !line.starts_with("+") { at += 1 }
+    }
+    let classes: Vec<str> = []
+    for line in old { if line.contains("class ") || line.contains("struct ") { add_new(mut classes, [declared(line)]) } }
+    let calls = around.filter({ n => !classes.contains(n) })
+    for _ in 0..2 {
+        let next: Vec<str> = []
+        for k in 0..old.len() {
+            if !calls.any({ n => has_word(old[k], n) }) { continue }
+            if old[k].contains("{") { add_new(mut next, [declared(old[k])]) }
+            let up = around_line(old, k + 1, indent(old[k]))
+            if !up.is_empty() && !classes.contains(up[0]) { add_new(mut next, [up[0].clone()]) }
+        }
+        add_new(mut around, next)
+        calls = move next
+    }
+    (move around, move inside)
+}
+
+/// Puts the files first that name what changed. A name that few of them have says more.
+priv fn likely_first(mut files: Vec<User>, around: Vec<str>, inside: Vec<str>, at_once: u64) needs { std.sys.Fs, std.tasks.Tasks } {
+    let names = around.clone()
+    add_new(mut names, inside)
+    let has = std.tasks.for_n_bounded(files.len(), at_once, { i =>
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/${files[i].source}") ?? [])
+        names.map({ n => has_word(text, n) })
+    })
+    for k in 0..names.len() {
+        let n: u64 = 0
+        for h in has { if h[k] { n += 1 } }
+        let weight = ((files.len() + 1).to_f64() / (n + 1).to_f64()).ln() * (if k < around.len() { 3.0 } else { 1.0 })
+        for i in 0..files.len() { if has[i][k] { files[i].rank += weight } }
+    }
+    files.sort_by({ (a: User, b: User) -> Ordering =>
+        if a.rank > b.rank { Ordering.Less } else if a.rank < b.rank { Ordering.Greater } else { Ordering.Equal }
+    })
+}
+
+/// Every file that can lose by the headers of one edit, the likely ones first when `sorted`.
+priv fn find_users(j: Job, parts: Vec<(str, str)>, deps: str, units: Vec<ProjectUnit>, base: Report, sorted: bool, at_once: u64) -> Vec<User> needs { std.sys.Fs, std.tasks.Tasks } {
+    let files: Vec<str> = []
+    let around: Vec<str> = []
+    let inside: Vec<str> = []
+    for (name, part) in parts {
+        if !is_header(name) { continue }
+        files.push(name.clone())
+        let (a, b) = changed_names(std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$name") ?? []), part)
+        add_new(mut around, a)
+        add_new(mut inside, b)
+    }
+    let places: Map<str, u64> = Map.new()
+    for i in 0..base.units.len() { if base.units[i].functions.any({ f => f.fuzzy_match_percent > 0.0 }) { places.insert(base.units[i].name.clone(), i) } }
+    let names: Map<str, str> = Map.new()
+    for u in units { names.insert(u.base_path.clone(), u.name.clone()) }
+    let out: Vec<User> = []
+    for (object, source) in read_users(deps, files, j.unit.object) {
+        if names.lookup(object) is .Some(name) && places.lookup(name) is .Some(unit) { out.push(User { unit, object: object.clone(), source: source.clone() }) }
+    }
+    if sorted { likely_first(mut out, around, inside, at_once) }
+    out
+}
+
+priv fn unit_of(units: Vec<ProjectUnit>, object: str, ninja: str) -> Unit fails { Wrong } {
+    for u in units { if u.base_path == object { return read_unit(u, ninja)? } }
+    fail Wrong { why: "objdiff.json has no $object" }
+}
+
+/// Makes the folder of an edit ready for the other files: real folders around their sources, and the precompiled header, when the edit
+/// changes it and the worker's own file does not start with it.
+priv fn open_tree(j: Job, m: Made, users: Vec<User>, units: Vec<ProjectUnit>, ninja: str) needs { std.sys.Fs, std.sys.Process } fails { Failed, Wrong, std.sys.IoError } {
+    let real = m.real.clone()
+    for u in users { open_folder(m.tree, std.path.parent(u.source) ?? "", mut real)? }
+    if j.pch is .Some(_) { return }
+    for u in users {
+        let .Some(p) = read_pch(unit_of(units, u.object, ninja)?, ninja)? else { continue }
+        if p.stale || diff_parts(m.patch).any({ f => p.files.contains(f.0) }) {
+            open_folder(m.tree, std.path.parent(p.object) ?? "", mut real)?
+            std.sys.Fs.remove("${m.tree}/${p.object}")?
+            compile_pch(p, m.tree, j.tools)?
+        }
+        return
+    }
+}
+
+/// Compiles one file in the folder of an edit. Answers its functions that score lower than in the base, or nothing when it could not look.
+priv fn check_file(j: Job, tree: str, user: User, units: Vec<ProjectUnit>, ninja: str, base: Report, scratch: str, start: u64) -> Option<Vec<Worse>> needs { std.sys.Fs, std.sys.Process } {
+    let now = std.perf.now_ns()
+    if now > start + LAST_START_NS { return .None }
+    try {
+        let unit = unit_of(units, user.object, ninja)?
+        unit.time_ns = start + LAST_END_NS - now
+        .Some(losers(j, tree, unit, base.units[user.unit], scratch)?)
+    } catch { _ => .None }
+}
+
+priv fn losers(j: Job, tree: str, u: Unit, base: ReportUnit, scratch: str) -> Vec<Worse> needs { std.sys.Fs, std.sys.Process } fails { Failed, NoScore, std.sys.IoError } {
+    let out: Vec<Worse> = []
+    try { let _ = compile(u, tree, "$scratch.o", false, j.tools, [])? } catch {
+        Failed { why, kind } => {
+            if kind != "compile" { fail Failed { why, kind } }
+            let short: str = why[0..why.floor_char_boundary(std.num.min(why.len(), 400))].clone()
+            out.push(Worse { function: "the file does not compile: $short", unit: .Some(u.name.clone()), from: 100.0, to: 0.0 })
+            return out
+        }
+    }
+    if std.sys.Fs.read("$scratch.o")? == std.sys.Fs.read("$BASE/${u.object}")? { return out }
+    let scores: Map<str, f64> = Map.new()
+    for f in score_object("$WORK/${u.target}", "$scratch.o", "$scratch.json", base.functions[0].name, 0)?.functions { scores.insert(f.name.clone(), f.score) }
+    for f in base.functions {
+        let to = scores.lookup(f.name) ?? 0.0
+        if to < f.fuzzy_match_percent { out.push(Worse { function: f.name.clone(), unit: .Some(u.name.clone()), from: f.fuzzy_match_percent, to }) }
+    }
+    out
+}
+
+/// Looks for functions that lose in other files, for each edit that is `good`. The edits share the time, and those with the same headers share the answer.
+pub fn check_others(j: Job, made: Vec<Option<Made>>, good: Vec<bool>, at_once: u64) -> Vec<Others> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let n = made.len()
+    let out: Vec<Others> = made.map({ _m => Others {} })
+    let parts = made.map({ m => if m is .Some(x) { diff_parts(x.patch).filter({ p => p.0 != j.unit.source }) } else { [] } })
+    if !parts.any({ p => p.any({ f => is_header(f.0) }) }) { return out }
+    let start = std.perf.now_ns()
+    try {
+        let ninja = read_text("$WORK/build.ninja")?
+        let base = read_report("$BASE/report.json")?
+        let units = read_units()?
+        let deps = std.sys.Process.run_status(command("ninja", ["-t", "deps"], WORK))?.stdout
+        let same: Vec<u64> = []
+        let users: Vec<Vec<User>> = []
+        let most: u64 = 0
+        for i in 0..n {
+            let k: u64 = 0
+            while k < i && (parts[k] != parts[i] || good[k] != good[i]) { k += 1 }
+            same.push(k)
+            users.push(if k == i { find_users(j, parts[i], deps, units, base, good[i], at_once) } else { [] })
+            out[i].total = users[i].len()
+            if good[i] && made[i] is .Some(m) {
+                try {
+                    open_tree(j, m, users[i], units, ninja)?
+                    most = std.num.max(most, users[i].len())
+                } catch {
+                    std.sys.IoError { path, kind } => { out[i].error = "$path: ${kind.message()}" }
+                    Wrong { why } | Failed { why, .. } => { out[i].error = why.clone() }
+                }
+            }
+        }
+        let lost = std.Vec.zeroed_atomic_u64(n)
+        // The first file of every edit, then the second one of every edit, and so on.
+        let found = std.tasks.for_n_bounded(most * n, at_once, { q =>
+            let i = q % n
+            let k = q / n
+            let go = good[i] && out[i].error == "" && k < users[i].len() && lost[i].load(.Relaxed) == 0
+            let worse: Option<Vec<Worse>> = if go && made[i] is .Some(m) {
+                check_file(j, m.tree, users[i][k], units, ninja, base, "${m.tree}-$k", start)
+            } else { .None }
+            if worse is .Some(w) && !w.is_empty() { let _ = lost[i].fetch_add(1, .Relaxed) }
+            worse
+        })
+        for q in 0..found.len() {
+            if found[q] is .Some(w) {
+                out[q % n].checked += 1
+                for x in w { if out[q % n].worse.len() < OTHERS_SHOWN { out[q % n].worse.push(x.clone()) } }
+            }
+        }
+        for i in 0..n { if same[i] < i { out[i] = out[same[i]].clone() } }
+    } catch {
+        std.sys.IoError { path, kind } => { for i in 0..n { out[i].error = "$path: ${kind.message()}" } }
+        Wrong { why } => { for i in 0..n { out[i].error = why.clone() } }
+    }
+    out
+}
