@@ -9,11 +9,24 @@ const job = {
   budget_minutes: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThan(0)))
 }
 export const jobs = Schema.NonEmptyArray(Schema.Struct(job))
+const signedText = Schema.String.check(Schema.isPattern(/\S/))
+const approval = Schema.Struct({
+  by: signedText, words: signedText,
+  rows: Schema.NonEmptyArray(Schema.Struct({
+    unit: signedText, function: signedText, change: Schema.Literal("frame"),
+    to: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 }))
+  })).check(Schema.makeFilter(rows => new Set(rows.map(r => JSON.stringify([r.unit, r.function]))).size === rows.length ||
+    "List each allowed function only once."))
+})
+export type Approval = typeof approval.Type
+
 export const imports = Schema.NonEmptyArray(Schema.Struct({
   ...job, patch: Schema.NonEmptyString, note: Schema.String,
+  allow: Schema.optionalKey(approval),
   repair: Schema.optionalKey(Schema.Boolean), code_right: Schema.optionalKey(Schema.Boolean),
   support: Schema.optionalKey(Schema.String.check(Schema.isPattern(/\S/), Schema.isPattern(/^[^\0]*$/), Schema.isMaxCodePoints(1500)))
 }).check(
+  Schema.makeFilter(row => !row.allow || !row.code_right || "Code right cannot allow a fall."),
   Schema.makeFilter(row => !row.repair || !row.code_right || "Choose either code_right or repair."),
   Schema.makeFilter(row => !row.repair || !!row.support || "A shared repair import needs support.")
 ))
@@ -51,11 +64,11 @@ export const importJobs = Effect.fn("engine.importJobs")(function* (file: string
     const index = yield* Schema.decodeUnknownEffect(project)(yield* readJson(`${game}/objdiff.json`))
     for (const u of index.units) if (u.metadata?.source_path) sources.set(u.name, u.metadata.source_path)
   }
-  return yield* Effect.forEach(rows, ({ patch, note, support, repair, code_right, ...target }) => Effect.gen(function* () {
+  return yield* Effect.forEach(rows, ({ patch, note, support, repair, code_right, allow, ...target }) => Effect.gen(function* () {
     const source = repair ? sources.get(target.unit) : target.source
     if (!source || (source !== target.source && !patch.split("\n").includes("+++ b/" + target.source)))
       return yield* Effect.fail(new Error("A shared repair needs its target source or one of the edited files"))
-    return { ...target, source, imported: { patch, note, ...(repair && { repair }), ...(code_right && { code_right }), ...(support && { support }), from: basename(file) } }
+    return { ...target, source, imported: { patch, note, ...(allow && { allow }), ...(repair && { repair }), ...(code_right && { code_right }), ...(support && { support }), from: basename(file) } }
   }))
 })
 export const writeJson = (path: string, data: unknown) =>

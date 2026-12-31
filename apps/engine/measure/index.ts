@@ -13,7 +13,7 @@ import { switched, switchGame } from "./switch"
 import { RunChanges } from "./origin"
 
 type Candidate = { job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[]; facts?: readonly RepairedFact[]
-  codeRight?: 1 | null; recheck?: string[] }
+  codeRight?: 1 | null; allow?: Check["allow"]; recheck?: string[] }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
 const target = ({ unit, symbol }: Pick<Candidate, "unit" | "symbol">) => JSON.stringify([unit, symbol])
 
@@ -58,7 +58,10 @@ export function recorder(history: Database, first: string) {
   function remember(c: Candidate, result: Measurement) {
     changes.remember(c.patch, result)
     if (!result.repair && !result.codeRight) functions.add(target(c))
-    for (const change of result.changes) if (change.after === 100) functions.add(target(change))
+    for (const change of result.changes) {
+      if (change.after === 100) functions.add(target(change))
+      else if (change.before === 100) functions.delete(target(change))
+    }
     hashes.add(hash(c.patch))
   }
   function append(row: Entry) {
@@ -214,6 +217,12 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
   let broken = false
   const integrate = (c: Candidate, check: Check, tries: string[] = []) => writer.withPermit(Effect.gen(function* () {
     const review = check.review
+    if (check.allow) {
+      const original = db.query<{ permit: string }, [string]>(
+        "SELECT data->>'$.allow' permit FROM event WHERE job=? AND kind='import' LIMIT 1").get(c.job)
+      if (!check.fresh || check.code_right || original?.permit !== JSON.stringify(check.allow))
+        return yield* Effect.fail(new Error("Only the original import can authorize frame losses"))
+    }
     const repair = check.repair === true && check.fresh === true ? repairProof(check) : undefined
     const codeRight = check.code_right === true && check.fresh === true && check.stack_only === true &&
       !check.repair && check.score_before !== null && check.score_after !== null &&
@@ -235,7 +244,8 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
           const { job, unit, symbol, patch } = c
           const candidate: Candidate = { job, unit, symbol, patch, ...(repair && { repair, facts: allRepaired(check) }) }
           if (codeRight) candidate.codeRight = 1
-          if ((repair || codeRight) && check.commit !== current.commit)
+          if (check.allow) candidate.allow = check.allow
+          if (check.allow || ((repair || codeRight) && check.commit !== current.commit))
             candidate.recheck = typeof check.support === "string" ? ["--support", check.support] : tries
           return { result: yield* build(box, "add", candidate, check.falls), dir: box.dir }
         }))

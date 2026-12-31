@@ -2,7 +2,7 @@ import { heldCount } from "../held"
 import type { Database } from "bun:sqlite"
 import { sameOwner } from "./schema"
 import type { Catalog } from "./report"
-import { gained, reviewClass } from "../store"
+import { gained, lost, reviewClass } from "../store"
 
 export function signal(db: Database, catalog: Catalog) {
   catalog.refresh()
@@ -26,7 +26,7 @@ export function status(db: Database, catalog: Catalog, offset = 0) {
       classes: db.query(`SELECT class,count(*) jobs FROM (SELECT ${reviewClass} class FROM job WHERE ended>=?)
         WHERE class IS NOT NULL GROUP BY class ORDER BY class`).all(hour),
       scores: db.query(`SELECT count(*) FILTER(WHERE result->>'$.check.score_after'=100) exact,
-        coalesce(sum(${gained}),0) gained,
+        coalesce(sum(${gained}),0) gained, coalesce(sum(${lost}),0) lost,
         count(*) FILTER(WHERE result->>'$.origin'='search' AND result->>'$.check.integrated' IS NOT NULL) search,
         count(*) FILTER(WHERE result->>'$.check.code_right'=1 AND result->>'$.check.integrated' IS NOT NULL) codeRight,
         count(*) FILTER(WHERE result->>'$.check.repair'=1 AND result->>'$.check.integrated' IS NOT NULL) repairs,
@@ -48,7 +48,7 @@ export function status(db: Database, catalog: Catalog, offset = 0) {
 
 export function job(db: Database, id: string) {
   const row = db.query(`SELECT id,unit,symbol,source,started,ended,status,initial,best,result->>'$.origin' origin,substr(note,1,3000) note,
-    ${reviewClass} class,${gained} gained,
+    ${reviewClass} class,${gained} gained,${lost} lost,
     substr(coalesce(result->>'$.error',result->>'$.reason',result->>'$.stoppedBy',status),1,300) reason,
     CASE WHEN result->>'$.check.status'='passed' THEN result->>'$.check.score_after' END savedScore FROM job j JOIN lead_attempt a ON a.job=j.id WHERE j.id=?`).get(id)
   if (!row) throw new Error("Use an id from status.running or status.latest, or lastJob on a previously tried target.")

@@ -100,7 +100,8 @@ export function assessRepair(check: Check) {
     if (!prepared) return { reason: "A worker repair must change a shared header." }
     if (!paths.every(path => path.endsWith(".cpp")))
       return { reason: "A repair import without a shared header can change only .cpp files." }
-    if (check.falls?.length || !Array.isArray(check.better) || rows.length !== check.better.length)
+    if (check.falls?.some(f => !check.allow || f.approved !== true || f.change !== "frame") ||
+        !Array.isArray(check.better) || rows.length !== check.better.length)
       return { reason: "A .cpp-only repair must improve every changed function by code and cannot lower any score." }
   }
   if (countGains(rows) < 3) return { reason: "A shared repair needs three independent code gains." }

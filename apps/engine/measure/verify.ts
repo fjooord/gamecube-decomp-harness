@@ -109,7 +109,7 @@ export const verify = Effect.fn("engine.verify")(function* (db: Database, game: 
     try: () => reserve(), catch: cause => cause instanceof Error ? cause : new Error(String(cause))
   })
   yield* Effect.addFinalizer(() => Effect.sync(() => { complete({ error: "Verification did not complete" }) }))
-  const lookup = db.query<{ unit: string; symbol: string; started: number; patch: string; falls: string | null; repair: string | null; codeRight: number | null; sizes: string | null; gameValues: string | null }, [string]>(`
+  const lookup = db.query<{ unit: string; symbol: string; started: number; patch: string; falls: string | null; repair: string | null; permit: string | null; codeRight: number | null; sizes: string | null; gameValues: string | null }, [string]>(`
     SELECT e.data->>'$.unit' unit, j.symbol, j.started, j.result->>'$.check.patch' patch,
       CASE WHEN j.result->>'$.check.fresh'=1 AND j.result->>'$.check.code_right'=1 AND j.result->>'$.check.stack_only'=1
         AND j.result->>'$.check.status'='passed' AND j.result->>'$.check.review.verdict'='natural'
@@ -119,7 +119,7 @@ export const verify = Effect.fn("engine.verify")(function* (db: Database, game: 
         THEN j.result->>'$.check.falls' END falls,
       CASE WHEN j.result->>'$.check.fresh'=1 AND j.result->>'$.check.repair'=1 AND j.result->>'$.check.status'='passed'
         AND j.result->>'$.check.review.verdict'='natural' THEN j.result->>'$.check.better' END repair,
-      j.result->>'$.check.sizes' sizes, j.result->>'$.check.values' gameValues
+      j.result->>'$.check.allow' permit, j.result->>'$.check.sizes' sizes, j.result->>'$.check.values' gameValues
     FROM job j JOIN event e ON j.id=e.job AND e.kind='start' WHERE j.id=?`)
   const patches = builds.slice(1).map(({ job, hash, result }) => {
     const item = lookup.get(job)
@@ -127,7 +127,7 @@ export const verify = Effect.fn("engine.verify")(function* (db: Database, game: 
     if (!!result.codeRight !== !!item?.codeRight || (result.codeRight &&
         (result.codeRight.unit !== item?.unit || result.codeRight.symbol !== item.symbol)))
       throw new Error("Missing or inconsistent code-right proof")
-    return { ...item, falls: JSON.parse(item?.falls ?? "[]"), repair: item?.repair && JSON.parse(item.repair),
+    return { ...item, allow: item?.permit && JSON.parse(item.permit), falls: JSON.parse(item?.falls ?? "[]"), repair: item?.repair && JSON.parse(item.repair),
       facts: [...JSON.parse(item?.sizes ?? "[]"), ...JSON.parse(item?.gameValues ?? "[]")],
       hash, changes: result.changes, rechecked: result.rechecked }
   })

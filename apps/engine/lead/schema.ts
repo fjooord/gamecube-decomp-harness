@@ -8,8 +8,12 @@ import type { Measurement } from "../measure/history"
 export function completeTargets(db: Database, result: Measurement) {
   if (!db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get()) return
   const done = db.query("UPDATE lead_target SET state='done' WHERE state='waiting' AND unit=? AND symbol=?")
-  for (const change of result.changes)
+  const reopen = db.query(`UPDATE OR IGNORE lead_target SET state='waiting'
+    WHERE unit=? AND symbol=? AND state='done' AND job IS NULL`)
+  for (const change of result.changes) {
     if (change.before < 100 && change.after === 100) done.run(change.unit, change.symbol)
+    else if (change.before === 100 && change.after < 100) reopen.run(change.unit, change.symbol)
+  }
 }
 
 export function sameOwner(owner: number | null, start: string | null) {

@@ -1,6 +1,7 @@
 import { Cause, Data, Effect, Exit, Schema, Scope } from "effect"
 import { conversation } from "./agent"
 import { measureFacts } from "./facts"
+import type { Approval } from "./jobs"
 import type { Script } from "./fake"
 import type { Block, Reply } from "./gateway"
 import { AgentHost, type Tool } from "./mcp"
@@ -71,7 +72,7 @@ export type WorkerConfig = SandboxConfig & ModelConfig & {
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
-  imported?: { patch: string; note: string; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; settledJob?: string }
+  imported?: { patch: string; note: string; allow?: Approval; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; settledJob?: string }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
@@ -211,6 +212,7 @@ export const work = Effect.fn("engine.work")(function* (
     ...(config.imported?.settledJob && { settlement: { job: config.imported.settledJob,
       patch: config.imported.patch, reason: config.imported.note } }),
     ...(config.shared && { shared: config.shared, refresh }),
+    ...(config.imported?.allow && { allow: config.imported.allow }),
     ...(config.imported?.support && { importSupport: config.imported.support }),
     ...(config.imported?.repair && { repair: true }),
     ...(config.shared && (!config.imported || config.imported.code_right) &&
@@ -226,8 +228,8 @@ export const work = Effect.fn("engine.work")(function* (
   const held = { status: "held", stoppedBy: "held", check: undefined }
   if (config.imported) {
     const { patch, note } = config.imported
-    journal.event(id, "import", { note, patch, support: config.imported.support, repair: config.imported.repair, code_right: config.imported.code_right })
-    const applied = yield* (config.imported.repair || config.imported.code_right ? stage(box, patch)
+    journal.event(id, "import", { note, patch, allow: config.imported.allow, support: config.imported.support, repair: config.imported.repair, code_right: config.imported.code_right })
+    const applied = yield* (config.imported.repair || config.imported.code_right || config.imported.allow ? stage(box, patch)
       : box.exec(["sh", "-ec", "git apply --3way - && git reset -q"], patch)).pipe(Effect.result)
     if (applied._tag === "Failure") {
       journal.event(id, "import-error", applied.failure.message)

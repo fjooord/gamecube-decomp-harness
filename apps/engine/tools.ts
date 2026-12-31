@@ -1,5 +1,6 @@
 import { byPlace, checkFacts, forJudge, missing, unsupportedEdits, type Report } from "./facts"
 import { Value } from "typebox/value"
+import type { Approval } from "./jobs"
 import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
 import { Effect, Layer, ManagedRuntime, Schema } from "effect"
@@ -63,7 +64,7 @@ const check = Schema.StructWithRest(Schema.Struct({
   }), extra))),
   score_before: Schema.NullOr(Schema.Number), score_after: Schema.NullOr(Schema.Number), patch: Schema.String
 }), extra)
-export type Check = typeof check.Type
+export type Check = typeof check.Type & { readonly allow?: Approval }
 export type Progress = {
   features?: { accessor: boolean; tries: boolean }
   firstDiff: Input["firstDiff"]; stackOnly?: boolean | undefined; commit?: string; refused?: boolean
@@ -122,7 +123,7 @@ const decodeCheck = Schema.decodeUnknownEffect(Schema.fromJsonString(check))
 function confirmed(box: Sandbox, args: string[], target: string[], recheck?: Recheck, privateRepair = false,
   force = false, codeRight?: CheckOptions["codeRight"]) {
   return Effect.gen(function* () {
-    const { fresh, integrated, review, support, repair, code_right, origin, ...scored } = yield* decodeCheck(yield* box.gc(args))
+    const { fresh, integrated, review, support, repair, code_right, allow, origin, ...scored } = yield* decodeCheck(yield* box.gc(args))
     const worker = { ...scored, stack_only: scored.stack_only }
     // Extraction and repair imports already run the isolated checker on the staged patch.
     if (privateRepair) return { check: { ...worker, fresh: true } }
@@ -167,6 +168,7 @@ type CheckOptions = {
   refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>
   facts?: (check: Check) => Effect.Effect<Report | { failed: string } | undefined>
   recheckPatch?: Recheck
+  allow?: Approval
   importSupport?: string
   repair?: boolean
   codeRight?: "auto" | "import"
@@ -237,9 +239,14 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     // Imports always have a private engine sandbox. The worker's tool
     // arguments and the scorer response cannot set the lead's claim.
     const support = importSupport ? ["--support", importSupport] : []
-    const { check: scored, mismatch } = yield* confirmed(box, ["check", ...target, ...tries, ...support],
-      target, recheckPatch, options.repair, !retry, origin ? undefined : options.codeRight)
-    let result: Check = { ...scored, ...version(), ...(origin && { origin }), ...(importSupport && { support: importSupport }) }
+    const allow = options.allow
+    // Only an import has this private builder. Write anew after any refresh.
+    const permit = "/tmp/engine-allow.json"
+    if (allow) yield* box.exec(["sh", "-ec", 'umask 077; cat > "$1"', "allow", permit], JSON.stringify(allow.rows))
+    const args = ["check", ...target, ...tries, ...support, ...(allow ? ["--allow", permit] : [])]
+    const { check: scored, mismatch } = yield* confirmed(box, args,
+      target, recheckPatch, options.repair || !!allow, !retry, origin ? undefined : options.codeRight)
+    let result: Check = { ...scored, ...version(), ...(allow && { allow }), ...(origin && { origin }), ...(importSupport && { support: importSupport }) }
     state.unchecked = false
     state.refused = false
     // Only a private import (including an isolated part of a worker patch)
@@ -312,6 +319,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const evidence = { ...measured, ...checkFacts(result) }
         const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly)
+        if (allow) input.allow = "The owner allows these falls: " + JSON.stringify(allow) + ". Judge the code by the same rules."
         if (importSupport) input.support = { claim: importSupport, instructions: "Support claimed by the lead, verify it in the tree." }
         const { sizes, values } = repairedFacts(result)
         if (result.code_right) input.codeRight = "This result is not exact. A stack argument gives no support here." +

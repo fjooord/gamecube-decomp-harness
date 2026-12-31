@@ -40,7 +40,11 @@ export function settle(db: Database, id: string, decision: string, reason: strin
     if (decision === "accept") {
       if (!indexed)
         throw new Error("Initialize the persistent queue with engine index before accepting a hold.")
-      const imported = { patch, from: id, settledJob: id, note: reason, code_right, repair, support }
+      // A settlement can reuse only the original importer's permission.
+      const original = db.query<{ permit: string | null }, [string]>(
+        "SELECT data->>'$.allow' permit FROM event WHERE job=? AND kind='import' LIMIT 1").get(id)
+      const imported = { patch, from: id, settledJob: id, note: reason, code_right, repair, support,
+        ...(original?.permit && { allow: JSON.parse(original.permit) }) }
       db.run("INSERT INTO lead_target(unit,symbol,source,note,imported) VALUES(?,?,?,?,?)",
         [row.unit, row.symbol, row.source, reason, JSON.stringify(imported)])
     } else {

@@ -25,10 +25,13 @@ const tables: Entry[] = ["lesson", "fact", "link", "follow_up"]
 // A nudge may have no saved check. The latest review also includes audits.
 export const reviewClass = "(SELECT data->>'$.class' FROM event e WHERE e.job=id AND e.kind='review' ORDER BY e.rowid DESC LIMIT 1)"
 // Count the current publication once, even if audits replayed it or later withdrew it.
-export const gained = `coalesce((SELECT (SELECT count(*) FROM json_each(e.data,'$.result.changes')
-    WHERE value->>'$.before'<100 AND value->>'$.after'=100)
+const exactChanges = (condition: string) => `coalesce((SELECT (SELECT count(*) FROM json_each(e.data,'$.result.changes')
+    WHERE ${condition})
   FROM event e WHERE e.job=id AND e.kind='integration' AND e.data->>'$.result.revision'=result->>'$.check.integrated'
   ORDER BY e.rowid DESC LIMIT 1),0)`
+
+export const gained = exactChanges("value->>'$.before'<100 AND value->>'$.after'=100")
+export const lost = exactChanges("value->>'$.before'=100 AND value->>'$.after'<100")
 
 // A single Bun connection serializes the short writes from all CLI sessions.
 export class Store extends Context.Service<Store, Journal>()("engine/Store") {

@@ -102,15 +102,36 @@ def compare_clean(expected, actual):
             for key in sorted(expected.keys() | actual.keys()) if expected.get(key) != actual.get(key)]
 
 
-def unexpected_declines(changes, falls):
+def listed(row, allow):
+    return next((r for r in (allow or {}).get("rows", [])
+                 if r["unit"] == row["unit"] and r["function"] == row["function"]), None)
+
+
+def owner_fall(row, allow):
+    # The score cannot identify a frame change. Require both the signed
+    # import and gc's proof for this exact function on the current parent.
+    permit = listed(row, allow)
+    return (permit is not None and row.get("approved") is True and 0 <= row["to"] < row["from"] <= 100
+            and row.get("change") == permit["change"] == "frame"
+            and Decimal(str(row["to"])) >= Decimal(str(permit["to"])) - Decimal("0.05"))
+
+
+def unexpected_declines(changes, falls, allow=None):
     # A concurrent change can move either endpoint. The fresh check permits
     # 0.05 points of drift on the new score or on the size of the loss.
     drift = Decimal("0.05")
     limits = {}
+    approved = set()
     for f in falls:
         key = f["unit"], f["function"]
         start, end = f["from"], f["to"]
-        if key in limits or not 0 <= end < start < 100:
+        if key in limits:
+            approved.discard(key)
+            limits[key] = None
+        elif owner_fall(f, allow):
+            approved.add(key)
+            limits[key] = (start, end)
+        elif f.get("approved") or listed(f, allow) or not 0 <= end < start < 100:
             limits[key] = None
         else:
             limits[key] = Decimal(str(end)) - drift, Decimal(str(start)) - Decimal(str(end)) + drift
@@ -119,7 +140,12 @@ def unexpected_declines(changes, falls):
         start, end = c["before"], c["after"]
         if end >= start:
             continue
-        limit = limits.get((c["unit"], c["symbol"]))
+        key = c["unit"], c["symbol"]
+        limit = limits.get(key)
+        if key in approved:
+            if limit != (start, end):
+                refused.append(c)
+            continue
         if start == 100 or not limit or (Decimal(str(end)) < limit[0] and Decimal(str(start)) - Decimal(str(end)) > limit[1]):
             refused.append(c)
     return refused
@@ -175,8 +201,11 @@ def still_approved(request, check, changes, paths):
     # Only gc can distinguish a change to instructions from a frame movement.
     # The report from the full link must agree with its measurement.
     if (check.get("status") != "passed" or check.get("patch") != request["patch"]
-            or check.get("formatted") or check.get("worse") != [] or check["score_after"] >= 100):
+            or check.get("formatted") or check.get("worse") != []):
         return False
+    if check["score_after"] == 100:
+        return (bool(request.get("allow")) and request.get("repair") is None and not request.get("codeRight")
+                and not unexpected_declines(changes, check["falls"], request["allow"]))
     if request.get("codeRight"):
         return (check["falls"] == [] and code_right_scores(request, changes)
                 and any(c["unit"] == request["unit"] and c["symbol"] == request["symbol"]
@@ -191,7 +220,8 @@ def still_approved(request, check, changes, paths):
     if not enough_gains(changes, better):
         return False
     gains = {(r["unit"], r["function"]) for r in better if r.get("change") == "code" and r["to"] > r["from"]}
-    if all(p.endswith(".cpp") for p in paths) and (falls or len(gains) != len(better)):
+    if all(p.endswith(".cpp") for p in paths) and (
+            any(not owner_fall(r, request.get("allow")) for r in falls) or len(gains) != len(better)):
         return False
     # A correction can remove the patch that made one of the original gains possible.
     return request.get("mode") == "replay" or all(
@@ -209,8 +239,12 @@ def repair_scores(request, changes, better, falls, facts=None):
     approved = {(r["unit"], r["function"]): r for r in request.get("falls", [])}
     matches = {r.get("family") or (r["unit"], r["function"]) for r in better if r["from"] < r["to"] == 100}
     for row in falls:
+        if row.get("approved") or listed(row, request.get("allow")):
+            if not owner_fall(row, request.get("allow")):
+                return False
+            continue
         old = approved.get((row["unit"], row["function"]))
-        if not old or row["from"] >= 100 or row["change"] != old.get("change"):
+        if not old or old.get("approved") or row["from"] >= 100 or row["change"] != old.get("change"):
             return False
         drop = Decimal(str(row["from"])) - Decimal(str(row["to"]))
         if drop > Decimal(str(old["from"])) - Decimal(str(old["to"])):
@@ -224,12 +258,16 @@ def replay_scores(expected, changes, item):
     repair = item.get("repair")
     if item.get("codeRight") and (repair is not None or not code_right_scores(item, changes)):
         raise ValueError("Unverified code-right result")
-    if unexpected_declines(changes, item.get("falls", [])):
-        raise ValueError("Unapproved decline in score history")
     measured = item.get("rechecked")
+    allow = item.get("allow")
+    if allow and not measured:
+        raise ValueError("Missing frame check")
+    falls = measured["falls"] if allow else item.get("falls", [])
+    if unexpected_declines(changes, falls, allow):
+        raise ValueError("Unapproved decline in score history")
     if measured:
-        if (repair is None or measured["parent"] != git("rev-parse", "HEAD")
-                or not repair_scores(item, changes, measured["better"], measured["falls"], measured.get("facts"))):
+        if (measured["parent"] != git("rev-parse", "HEAD") or (repair is None and not allow)
+                or (repair is not None and not repair_scores(item, changes, measured["better"], measured["falls"], measured.get("facts")))):
             raise ValueError("Unverified corrected repair")
     elif repair is not None and not proved(changes, repair, item.get("facts"), item.get("falls")):
         raise ValueError("Unverified shared repair")
@@ -347,22 +385,29 @@ def measure(request):
                          for (u, f), v in before.items() if v != after[u, f]]
     if mode in ("add", "replay"):
         repair, facts = request.get("repair"), request.get("facts")
-        if "recheck" in request:
+        if "recheck" in request or request.get("allow"):
             # The normal build already made the objects and report. Reuse them
             # in this private copy without releasing the writer between checks.
-            gate = run("/opt/gc/gc", "check", "--function", request["symbol"], "--unit", request["unit"],
-                       *request["recheck"])
+            with tempfile.TemporaryDirectory() as temp:
+                args = list(request.get("recheck", []))
+                if request.get("allow"):
+                    permit = Path(temp) / "allow.json"
+                    permit.write_text(json.dumps(request["allow"]["rows"]))
+                    args.extend(["--allow", str(permit)])
+                gate = run("/opt/gc/gc", "check", "--function", request["symbol"], "--unit", request["unit"], *args)
             if gate.returncode and mode == "replay":
                 raise ValueError("Could not run the compiler gate during correction")
             check = json.loads(gate.stdout) if not gate.returncode else {}
             if not still_approved(request, check, result["changes"], paths):
                 reason = "code-right gate failed" if request.get("codeRight") else "repair gate failed"
                 return dict(reason=reason if mode == "replay" else "review changed patch")
-            if mode == "replay" and repair is not None:
-                repair, facts = check["better"], facts_of(check)
-                result["rechecked"] = dict(parent=git("rev-parse", "HEAD"), better=repair, falls=check["falls"],
+            if request.get("allow") or (mode == "replay" and repair is not None):
+                if repair is not None:
+                    repair, facts = check["better"], facts_of(check)
+                result["rechecked"] = dict(parent=git("rev-parse", "HEAD"), better=check["better"], falls=check["falls"],
                                            **({"facts": facts} if facts else {}))
-        declines = unexpected_declines(result["changes"], request.get("falls", []))
+        falls = check["falls"] if request.get("allow") else request.get("falls", [])
+        declines = unexpected_declines(result["changes"], falls, request.get("allow"))
         if declines:
             return dict(reason="made others worse", declines=declines)
         score = after.get((request["unit"], request["symbol"]))
@@ -375,7 +420,7 @@ def measure(request):
             result["codeRight"] = dict(unit=request["unit"], symbol=request["symbol"],
                                        bytes=sizes[request["unit"], request["symbol"]], parent=git("rev-parse", "HEAD"))
         elif repair is not None:
-            if score is None or score >= 100 or not proved(result["changes"], repair, facts, request.get("falls")):
+            if score is None or score >= 100 or not proved(result["changes"], repair, facts, falls):
                 return dict(reason="insufficient code gains")
             result["repair"] = True
         elif score != 100:
@@ -394,6 +439,13 @@ def replay(patches, prefix):
     results = []
     seen = set()
     last = None
+    def remember(item, result):
+        if item.get("repair") is None and not item.get("codeRight"):
+            seen.add((item["unit"], item["symbol"]))
+        for c in result["changes"]:
+            if c["before"] == 100 and c["after"] < 100:
+                seen.discard((c["unit"], c["symbol"]))
+
     if prefix:
         expected, _ = read(previous)
     for item, result in zip(patches, prefix):
@@ -407,8 +459,7 @@ def replay(patches, prefix):
             replay_scores(expected, result["changes"], dict(item, rechecked=result.get("rechecked")))
             if measure(dict(item, mode="restore")):
                 raise ValueError("Cannot restore the prepared matches")
-            if item.get("repair") is None and not item.get("codeRight"):
-                seen.add((item["unit"], item["symbol"]))
+            remember(item, result)
             last = result
         results.append(result)
     if last:
@@ -418,7 +469,8 @@ def replay(patches, prefix):
             raise ValueError("Prepared matches did not reproduce their measured game")
     for item in patches[len(results):]:
         target = item["unit"], item["symbol"]
-        if (item.get("repair") is not None or item.get("codeRight")) and item.get("parent") != git("rev-parse", "HEAD"):
+        if item.get("allow") or ((item.get("repair") is not None or item.get("codeRight"))
+                                 and item.get("parent") != git("rev-parse", "HEAD")):
             # A refused predecessor may have left its objects behind. Restore
             # the parent before gc compares code and frames with those objects.
             if results and "reason" in results[-1]:
@@ -430,8 +482,8 @@ def replay(patches, prefix):
         result = dict(reason="duplicate") if target in seen else measure(dict(item, mode="replay"))
         if "reason" in result:
             git("reset", "--hard", "-q", "HEAD")
-        elif item.get("repair") is None and not item.get("codeRight"):
-            seen.add(target)
+        else:
+            remember(item, result)
         results.append(result)
     return results
 
