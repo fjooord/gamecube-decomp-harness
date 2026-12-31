@@ -184,7 +184,7 @@ Scripted jobs use a scripted reviewer. The reviewer never sees the worker conver
 Set `ENGINE_REVIEW_FACTS` to the folder containing the match evidence kit (`facts.py`, `edits.py`, `source.py` and the
 slot-reporting `gc` binary). The local builder image needs the searcher's Python packages and the matching recorder.
 Before review, a one-core offline copy of that job's game version compares the checked patch to its parent.
-For matches, code-right results and shared repairs the kit receives every affected unit, function and both scores.
+For matches, code gains, code-right results and shared repairs the kit receives every affected unit, function and both scores.
 This includes improvements, losses and permitted falls, so the kit can check shared inlines in other units.
 The temporary commit exists only in that copy. A `facts` event saves the report and time, or the failed step.
 The reviewer gets a shorter `facts` field with slot alignment, possible callees and other exact edits.
@@ -352,7 +352,7 @@ On later restarts, omit `--verdicts` and `--prepared`.
 ### Apply a later review audit
 
 Use the same commands with a fresh backup and the updated verdicts file.
-An audit can withdraw matches, shared repairs and code-right results. It never revives refused patches or earlier clues.
+An audit can withdraw matches, shared repairs, code gains and code-right results. It never revives refused patches or earlier clues.
 The engine replays accepted changes in publication order, including saved matches still in write-up.
 A new nudge becomes a clue. Later patches that no longer fit stay out, with individual refusal reasons in the journal.
 On a different parent, an ordinary match must pass the compiler gate again.
@@ -403,6 +403,24 @@ The dashboard shows **Code right, stack open** under Gains. Its count and bytes 
 The target stays open and the next worker starts with the published source. A later exact result removes it from that count.
 Only functions that actually reach 100% add to the exact total, including other functions finished by the same patch.
 
+### Better code, not finished
+
+When coding ends below 100%, the engine checks the best saved patch before the write-up.
+It counts wrong instructions as the target size in bytes times the missing percentage divided by 400.
+The score can give partial credit for an instruction. The engine compares the unrounded counts.
+The patch must remove at least three wrong instructions, or at least half when fewer than six remain.
+
+The target must improve by code. Each part that compiles on its own must prove a code benefit under `gc check --parts`.
+Edits that compile only together count as one part. A frame-only part or one without effect blocks the patch.
+No other score can fall, including a frame score. The patch cannot lose a size, value or name.
+Both judges read the complete patch with the same rules as a repair.
+The shared build repeats the gate and stock MWCC comparison on the current parent.
+A correction repeats these checks when it replays the patch.
+
+The journal records `check.code_gain` and the build stores the wrong instruction counts in `codeGain.before` and `codeGain.after`.
+The dashboard shows **Better code, not finished** and both counts. The target stays open.
+The next worker sees the remaining count in history and starts from the improved text.
+
 ## Import outside patches
 
 Supply a JSON array. Each entry has `symbol`, `unit`, `source`, `patch` (a Git diff) and `note` (the claim for review).
@@ -433,6 +451,7 @@ Only listed frame losses may pass. Both scores must be within 0.05 points of the
 The removal must preserve code, map sizes, values and names. It needs no gain and calls no judge.
 The journal records the audit decision. Each affected function reopens with the reason in its history.
 
+Add `"code_gain": true` to submit [better code below 100%](#better-code-not-finished). Use it alone, without a repair or approval.
 Add `"code_right": true` to submit a saved patch under [code right](#code-right-stack-open).
 Supply the target source and one patch per entry. Omit `repair`. Untagged partial imports do not enter this path.
 Use `bun cli.ts import --from patches.json --db run.sqlite` from the engine directory.

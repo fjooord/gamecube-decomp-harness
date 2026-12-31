@@ -89,7 +89,7 @@ test("the audit import requires a reason, distinct losses and no other exception
   expect(accepts({ rows: [] })).toBe(true)
   for (const change of [{ reason: " " }, { by: "worker" }, { rows: [loss, loss] }, { rows: [{ ...loss, to: 100 }] },
     { rows: [{ ...loss, from: 101 }] }]) expect(accepts(change)).toBe(false)
-  for (const other of [{ support: "claim" }, { repair: true }, { code_right: true }])
+  for (const other of [{ support: "claim" }, { repair: true }, { code_right: true }, { code_gain: true }])
     expect(accepts({}, other)).toBe(false)
 })
 
@@ -102,6 +102,10 @@ test("only a supported import can use a fresh, passed repair check with falls", 
   const frame = { unit: "demo", function: "other", to: 99.9, change: "frame" }
   const allow = { by: "Owner", words: "Approved", rows: [frame] }
   expect(Schema.decodeUnknownOption(imports)([{ ...row, support, allow }])._tag).toBe("Some")
+  const partial = { ...row, repair: false, code_gain: true }
+  expect(Schema.decodeUnknownOption(imports)([partial])._tag).toBe("Some")
+  for (const other of [{ allow }, { code_right: true }, { repair: true, support }])
+    expect(Schema.decodeUnknownOption(imports)([{ ...partial, ...other }])._tag).toBe("None")
   for (const invalid of [{ words: " " }, { by: "" }, { rows: [] }, { rows: [frame, frame] },
     { rows: [{ ...frame, to: -1 }] }, { rows: [{ ...frame, change: "code" }] }])
     expect(Schema.decodeUnknownOption(imports)([{ ...row, support, allow: { ...allow, ...invalid } }])._tag).toBe("None")

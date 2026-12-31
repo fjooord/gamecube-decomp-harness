@@ -216,6 +216,36 @@ class CombinedBuild(unittest.TestCase):
             self.previous.write_text(report(90, start))
             self.assertEqual(self.attempt(report(100, end), falls=[fall])["exact"], 1)
 
+    def test_code_gain_uses_unrounded_instruction_errors_and_requires_supported_parts(self):
+        self.assertEqual(build.code_gain(94, 97, 400), dict(bytes=400, before=6, after=3))
+        self.assertEqual(build.code_gain(96, 98, 400), dict(bytes=400, before=4, after=2))
+        self.assertEqual(build.code_gain(50, 53, 400), dict(bytes=400, before=50, after=47))
+        for start, end in [(94, 96.99999), (96, 97.99999), (50, 52.99999), (94, 100), (80, 79)]:
+            self.assertIsNone(build.code_gain(start, end, 400))
+        request = dict(unit="a", symbol="same", patch="seen", codeGain=True)
+        part = dict(file="a.cpp", line=1, effect="code", proves=["same"])
+        check = dict(status="passed", patch="seen", worse=[], falls=[], score_before=90, score_after=95, parts=[part],
+                     better=[dict(unit="a", function="same", change="code")])
+        gains = [dict(unit="a", symbol="same", before=90, after=95)]
+        self.assertTrue(approved(request, check, gains, set()))
+        for changed in (dict(better=[]), dict(map_errors=["lost name"]), dict(better=[dict(check["better"][0], change="frame")]),
+                        dict(sizes=[dict(state="lost")]), dict(values=[dict(state="lost")]),
+                        dict(parts=[]), dict(parts=[dict(part, effect="none")]), dict(frame_parts=[part]),
+                        dict(falls=[dict(change="frame")]), dict(parts=[dict(part, effect="kept")])):
+            self.assertFalse(approved(request, dict(check, **changed), gains, set()))
+
+    def test_code_gain_replay_checks_the_right_target_parent_size_and_remaining_error(self):
+        proof = dict(unit="a", symbol="same", bytes=400, parent="right", before=10, after=7)
+        item = dict(unit="a", symbol="same", codeGain=1)
+        gains = [dict(unit="a", symbol="same", before=90, after=93)]
+        def replay(**overrides):
+            build.replay_scores({("a", "same"): 90}, gains, dict(item, gainProof=dict(proof, **overrides)))
+        with patch.object(build, "git", return_value="right"):
+            replay()
+            for changed in [dict(after=6), dict(parent="wrong"), dict(bytes=396), dict(symbol="other"), dict(unit="b")]:
+                with self.assertRaisesRegex(ValueError, "code gain"):
+                    replay(**changed)
+
     def test_code_right_requires_target_gain_below_100_and_no_loss_even_in_the_frame(self):
         item = dict(unit="a", symbol="same", patch="seen", codeRight=True)
         part = dict(file="a.cpp", line=7, effect="code", proves=["same"])

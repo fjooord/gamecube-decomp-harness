@@ -3,7 +3,7 @@ import { Effect, Fiber, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
-import { approvedFalls, awayFromTools, buildQueue, codeRightResults, confirmedChanges, correctionLabel, displayClass, finishedLabel, gateLabel,
+import { approvedFalls, awayFromTools, buildQueue, codeRightResults, partialLabels, confirmedChanges, correctionLabel, displayClass, finishedLabel, gateLabel,
   heldReason, judgeAnswers, judgeLabel, lastHour, originLabel, publishedRepairs, repairedFacts, repairLabel, reviewGroups, summary, uniqueTargets,
   verificationLabel, withdrawalReason } from "@/pages/workspace/harness/journalSummary";
 import { compilerDeclines, editEvidence, measurementSummary } from "@/pages/workspace/trace/EngineTrace";
@@ -58,6 +58,19 @@ describe("the dashboard journal", () => {
     expect(merged.buildIssues).toEqual([issue]);
     expect(buildQueue(merged)).toMatchObject({ pending: 0, otherRefusals: 1 });
     expect(mergeJournal(merged, { ...blank(), instance: crypto.randomUUID() }).buildIssues).toBeUndefined();
+  });
+
+  it("labels published code gains with remaining instructions without counting a match", () => {
+    const s = blank();
+    const target = { unit: "demo", symbol: "tick" };
+    const codeGain = { ...target, bytes: 100, before: 2.5, after: 1, parent: "base" };
+    s.builds.push({ seq: 2, at: 2, job: "first", hash: "", result: {
+      exact: 5, total: 10, matchedBytes: 50, codeBytes: 100, report: "gain",
+      changes: [{ ...target, before: 90, after: 96 }], codeGain } });
+    expect(partialLabels(s).get("first")).toBe("Better code, not finished · Wrong instructions 2.5 → 1");
+    expect(confirmedChanges(s, (...fields) => fields.some(f => f.includes("Better code")))).toMatchObject({ count: 0, gainCount: 1 });
+    expect(codeRightResults(s).count).toBe(0);
+    expect(partialLabels({ ...s, builds: [] }).size).toBe(0);
   });
 
   it("counts each code-right target once until it finishes, including incidental matches and corrections", () => {
