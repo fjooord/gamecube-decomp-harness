@@ -65,7 +65,7 @@ export class Reader {
 
   private refresh() {
     const query = this.db.query<Entry & { job: string }, [number]>(`
-      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','message','test','check','review','call','answer','closed','initial','retry','review-retry')
+      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable')
         THEN data ELSE 'null' END data FROM event WHERE rowid>? ORDER BY rowid LIMIT 500`)
     for (;;) {
       const batch = query.all(this.cursor)
@@ -123,7 +123,7 @@ export class Reader {
     row.last = at
     row.revision = seq
     if (kind === "reviewer" || kind === "review") this.gate = true
-    if (((kind === "message" && d.role === "assistant") || kind === "review") && d.usage) {
+    if (((kind === "message" && d.role === "assistant") || kind === "review" || kind === "review-unreadable") && d.usage) {
       const u = d.usage
       this.usage.push({ at, input: u.input + (u.cacheWrite ?? 0), cached: u.cacheRead ?? 0, output: u.output })
     }

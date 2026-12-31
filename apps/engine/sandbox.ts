@@ -3,6 +3,7 @@ import { existsSync } from "node:fs"
 import { mkdir, readdir, realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import { Data, Effect } from "effect"
+import { sweepHomes } from "./agent-home"
 
 export class SandboxError extends Data.TaggedError("SandboxError")<{
   message: string
@@ -37,6 +38,7 @@ const remove = (name: string) => host("podman", ["rm", "--force", "--time=0", "-
 export const ownerAlive = (pid: string | number) => existsSync(`/proc/${pid}`)
 
 export const sweep = Effect.gen(function* () {
+  yield* Effect.tryPromise(sweepHomes)
   const lines = yield* host("podman", ["ps", "-a", "--filter", `label=${label}`, "--format", `{{.ID}} {{.Label "${label}"}}`])
   for (const line of lines.trim().split("\n")) {
     const [id, pid] = line.split(" ")
@@ -58,10 +60,10 @@ export interface SandboxConfig {
 export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxConfig) {
   const name = `gc-engine-${process.pid}-${crypto.randomUUID()}`
   const volumes: string[] = []
+  const dir = resolve(copies, name)
   const source = config.game
   if (source) {
     const game = yield* Effect.tryPromise(() => realpath(source))
-    const dir = resolve(copies, name)
     yield* Effect.tryPromise(() => mkdir(copies, { recursive: true, mode: 0o700 }))
     // Finalizers run in reverse order. Unmount the game before deleting its copy.
     yield* Effect.addFinalizer(() => discard(name).pipe(Effect.orDie))
@@ -86,7 +88,7 @@ export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxCon
     if (input === undefined) return exec(command)
     return exec(["sh", "-ec", `p=$(mktemp); trap 'rm -f "$p"' EXIT; cat > "$p"; "$@" "$p"`, "gc", ...command], input)
   }
-  return { name, exec, gc }
+  return { name, dir, exec, gc }
 })
 
 export type Sandbox = Effect.Success<ReturnType<typeof sandbox>>
