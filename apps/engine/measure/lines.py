@@ -1,4 +1,5 @@
 """Compare changed lines with their own C++ definition before the run."""
+from collections import Counter
 import json
 import re
 import subprocess
@@ -29,7 +30,7 @@ def changes(patch):
             old, new = int(h[1]), int(h[2])
         elif old is not None:
             mark, text = line[:1], line[1:]
-            if mark in (b"+", b"-") and key(text):
+            if mark in (b"+", b"-") and not re.fullmatch(rb"[{};]*(?:else|break;|continue;|return;|default:)?[{};]*", key(text)):
                 files.setdefault(path, []).append((row, mark, new if mark == b"+" else old, text))
             old += mark in (b"-", b" ")
             new += mark in (b"+", b" ")
@@ -103,11 +104,13 @@ def origins(patch, base, rev):
         new = first if after == original else definitions(after)
         shared = first.keys() & old.keys() & new.keys()
         lines = original.split(b"\n")
+        original_counts = {}
         removed = {}
         for mark, data, current in [(b"-", before, old), (b"+", after, new)]:
             if mark == b"-" and before == original:
                 continue
             source = data.split(b"\n")
+            counts = {}
             for row, sign, number, text in rows:
                 if sign != mark or not 1 <= number <= len(source) or source[number - 1] != text:
                     continue
@@ -119,11 +122,18 @@ def origins(patch, base, rev):
                 if any((first[n] < first[name]) != (other[n] < other[name])
                        for other in (old, new) for n in shared):
                     continue
-                start, end = first[name]
-                present = any(key(line) == key(text) for line in lines[start - 1:end])
-                if sign == b"+" and present:
+                if name not in original_counts:
+                    start, end = first[name]
+                    original_counts[name] = Counter(map(key, lines[start - 1:end]))
+                if name not in counts:
+                    start, end = current[name]
+                    counts[name] = Counter(map(key, source[start - 1:end]))
+                # The new side must fit the original count. Only a surplus
+                # on the old side can identify a removed worker copy.
+                extra = counts[name][key(text)] > original_counts[name][key(text)]
+                if sign == b"+" and not extra:
                     labels.append((row, "people"))
-                if sign == b"-" and not present:
+                if sign == b"-" and extra:
                     removed[number] = row
         if removed:
             labels.extend(blame(base, path, removed))

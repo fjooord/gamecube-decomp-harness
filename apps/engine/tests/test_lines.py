@@ -46,6 +46,15 @@ class Origins(unittest.TestCase):
             rows = lines.origins(diff, rev + "^", rev)
         return [(diff.splitlines()[n - 1], tag) for n, tag in rows], worker
 
+    def test_second_copy_of_a_real_line_is_not_a_restoration(self):
+        start = "void f() {\n  reset();\n  work();\n}\n"
+        twice = start.replace("  work();", "  work();\n  reset( );")
+        self.assertEqual(self.tags(start, start, twice)[0], [])
+        rows, worker = self.tags(start, twice, start)
+        self.assertEqual(rows, [("-  reset( );", worker)])
+        plain = start.replace("  work();", "  if (ready)\n  {\n    return;\n  }\n  else\n  work();")
+        self.assertEqual(self.tags(plain, start, plain)[0], [("+  if (ready)", "people")])
+
     def test_restoration_ignores_only_spaces_and_tabs_and_names_the_actual_worker(self):
         original = "void A::emit() {\n  set(12);\n}\n"
         before = original.replace("set(12)", "get() = 12")

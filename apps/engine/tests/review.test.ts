@@ -341,3 +341,14 @@ test("both readers see the line tags, while the journal keeps the unmarked patch
     expect(row?.patch).toBe(patch)
   } finally { j.db.close() }
 })
+
+test("a judge quoting tagged lines returns the original text to the worker and journal", async () => {
+  const patch = "-raw = value;\n+  set(value);\n+other();"
+  const input = reviewInput(job, patch, "claim", "", "", [], forJudge({
+    ...report(), lineOrigins: [[1, "d2e390c730b38afaee486b1649b033707992e576"], [2, "people"]]
+  }))
+  const result = await Effect.runPromise(review(input, async reading => ({
+    text: JSON.stringify({ ...forced, lines: reading.patch.split("\n") }), classified: true, usage: emptyUsage()
+  }), () => {}))
+  expect(result.lines).toEqual(patch.split("\n"))
+})

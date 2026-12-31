@@ -134,8 +134,9 @@ Those losses give the form no support in `edits.sites`.
 A local read once with only a stack difference adds a warning to the judge's edit facts.
 An independent CLI session reviews the patch and its source context through Token Gateway.
 The facts report records `lineOrigins` as one-based patch rows paired with `people` or the worker commit.
-Both readers see tags only on the corresponding lines. An addition must occur in the same file and function in `15ffa7ee`,
-ignoring spaces and tabs. A removal must be absent there and trace to an engine commit.
+Both readers see tags only on the corresponding lines. Quotes lose the tags before storage.
+We count copies in the same file and function in `15ffa7ee`, ignoring spaces and tabs.
+An addition must stay within that count. A removal must come from a surplus and trace to an engine commit.
 Ambiguous, renamed or moved definitions get no tag. The lookup has an 800 ms limit. A tag gives no verdict.
 The reviewer sees the initial instruction differences, stack-only status, worker claim and both versions of the function.
 It gets up to eight distinct sets of changed lines from exact tests on the same job and revision.

@@ -147,8 +147,11 @@ export const review = Effect.fn("engine.review")(function* (input: Input, reques
       const { text, classified, ...metadata } = response.success
       const parsed = classified ? undefined : Schema.decodeUnknownOption(Schema.fromJsonString(verdict))(text, { onExcessProperty: "error" })
       const value = classified ? classify(text) : parsed?._tag === "Some" ? parsed.value : undefined
-      if (value && (!limit || value.verdict !== "unsure") && consistent(value) && (value.verdict !== "nudge" || value.lines.length))
-        return { ...decisionFields(value), lines: value.lines, ...metadata, attempt, ms: Date.now() - start }
+      if (value && (!limit || value.verdict !== "unsure") && consistent(value) && (value.verdict !== "nudge" || value.lines.length)) {
+        const lines = reading === input ? value.lines : value.lines.map(line =>
+          line.replace(/[ \t]{1,2}\[(?:people's own line|a worker's line [a-f0-9]{10})\][ \t]*$/gm, ""))
+        return { ...decisionFields(value), lines, ...metadata, attempt, ms: Date.now() - start }
+      }
       onUnreadable(attempt, response.success)
       // Each raw reply already owns its usage. The fallback makes no model call.
       if (++unreadable === 3)
