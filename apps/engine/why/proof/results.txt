@@ -100,6 +100,18 @@ When only the frame differs and no gap shows, the size of the room as a range:
   Not built: a compile of each simple getter in place of its member. It gives the code of the original in 90 of the 160 hidden cases, but only
   in 4 of 68 states of live workers, where most often more than one call is missing.
 
+Later, on answers that live workers got, asked again on the code that they had. 144 answers in 42 states of 25 functions had only registers
+wrong. 60 had a proof before. 84 said "No small change of the pick order gives these registers". Of these 84, now
+   24  have a proof: the search knows what the compiler does when too many values live at the same time
+    6  name a variable that the original changes in place
+    9  name a value for which a register is taken in the original that is free in ours
+    2  name two arguments of a call that the original sets in the other order
+   43  still say it
+The last three groups have no proof. The finished code of these functions agrees with all 17 of them, and with 21 of the 24 proofs. The other 3
+are for functions that nobody finished.
+On 200 cases with a finished text, 105 had a proof before and still have one, and 2 more have one now. In 17 other cases `x op= y` on a local
+variable of a finished function was written with a second variable. 11 of them got no answer before. 9 of those name the right line now.
+
 What `forms` and the changed hints say, where `why` said "Which source makes these instructions" or "Which source makes the two values" before.
 Before and after with the same recorder and 2 CPUs for each search:
 

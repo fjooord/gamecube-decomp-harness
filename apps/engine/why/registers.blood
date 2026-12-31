@@ -8,7 +8,8 @@ priv struct Split { value: u64, from: u64, first: i64, then_at: u64, second: i64
 /// An instruction whose two operands stand the other way round in the original, with the places of their registers in the word.
 priv struct Flip { at: u64, one: u32, two: u32 }
 
-priv struct Use { at: u64, value: u64, register: i64, place: u32, operand: u64 }
+/// A register field of a word: the value of ours in it, or a fixed register below 32, and the register that the original has there.
+priv struct Use { at: u64, value: u64, register: i64, place: u32, operand: u64, reads: bool, writes: bool }
 
 /// Can the source exchange the two operands of this instruction?
 priv fn is_symmetric(op: str) -> bool {
@@ -19,8 +20,8 @@ priv fn is_symmetric(op: str) -> bool {
     }
 }
 
-/// Reads from the original's words which register each value of ours has there. `record` and `ours` are from the same compile.
-priv fn read_registers(record: Record, ours: Code, target: Code, g: Graph) -> Kept {
+/// Every register field of one class. `record` and `ours` are from the same compile.
+priv fn read_uses(record: Record, ours: Code, target: Code, g: Graph) -> Vec<Use> {
     let before: Map<str, (u64, u64, u64)> = Map.new()
     for x in record.graphs {
         if x.class != g.class { continue }
@@ -40,16 +41,27 @@ priv fn read_registers(record: Record, ours: Code, target: Code, g: Graph) -> Ke
         let .Some(s) = record.stage("final") else { continue }
         let v = record.stages[p.0].blocks[p.1][p.2]
         let f = s.blocks[q.0][q.1]
-        if v.op != f.op || v.args.len() != f.args.len() { continue }
+        // The last clean-up writes many copies as `addi x,y,0`.
+        if !(v.op == f.op && v.args.len() == f.args.len()) && !(v.op == "MR" && f.op == "ADDI") { continue }
         for i in 0..v.args.len() {
-            if read_reg(v.args[i]) is .Some(x) && read_reg(f.args[i]) is .Some(y) && field(v.op, i) is .Some(place) {
-                if x.class != g.class || x.number < 32 || x.number >= g.count { continue }
+            if read_reg(v.args[i]) is .Some(x) && read_reg(f.args[i]) is .Some(y) && field(f.op, i) is .Some(place) {
+                if x.class != g.class || x.number >= g.count { continue }
                 // A clean-up step after the allocator can put another register here. Then the word says nothing about this value.
-                if y.number.to_i64() != g.colors[x.number] || (ours.body.words[k] >> place) & 31 != y.number.to_u32() { continue }
-                uses.push(Use { at: k, value: x.number, register: ((target.body.words[k] >> place) & 31).to_i64(), place, operand: if is_symmetric(v.op) { i } else { 0 } })
+                let own = if x.number < 32 { x.number.to_i64() } else { g.colors[x.number] }
+                if y.number.to_i64() != own || (ours.body.words[k] >> place) & 31 != y.number.to_u32() { continue }
+                uses.push(Use {
+                    at: k, value: x.number, register: ((target.body.words[k] >> place) & 31).to_i64(), place, operand: if is_symmetric(v.op) { i } else { 0 },
+                    reads: x.flags & 1 != 0, writes: x.flags & 2 != 0,
+                })
             }
         }
     }
+    move uses
+}
+
+/// Reads from the original's words which register each value of ours has there.
+priv fn read_registers(record: Record, ours: Code, target: Code, g: Graph) -> Kept {
+    let uses = read_uses(record, ours, target, g).filter { u => u.value >= 32 }
     let counts: Vec<Vec<u64>> = Vec.filled(g.count, [])
     for u in uses {
         while counts[u.value].len() < 32 { counts[u.value].push(0) }
@@ -124,7 +136,7 @@ priv fn advice(high: u8, low: u8) -> str {
         ('a', _) => "An argument always has a low number. So the original used a copy of it here: a variable of its own, or the parameter of an inline function.",
         ('l', _) => "A named variable always has a lower number than a temporary. So the first one had no name of its own: write its expression in place, or make it a variable or parameter of an inline function. Or the second one was a named variable, declared after the first one.",
         ('@', '@') => "The first one must be made before the second one: its pasted call or repeated expression comes earlier. A small inline function around one of them, or a direct member in place of a getter, also changes this.",
-        ('@', _) => "The first one was no temporary: write the expression so that the compiler keeps no copy, for example read the member once into a variable. Or the second one was a temporary or a named variable.",
+        ('@', _) => "One of the two was another kind of value: the compiler kept no copy of the first one, or the second one had a name. At that line, try a getter in place of a direct member or the other way round, `x += y` in place of `x = x + y`, and a variable for one of the two. When both stay as they are, a value made before them differs, such as one in a pasted function.",
         ('t', 't') => "The code of the second one must come first: exchange operands or statements. Or one of the two had a name.",
         _ => "One of the two had a name in the original where ours has none, or the other way round.",
     }
@@ -142,7 +154,7 @@ priv fn rank(g: Graph, p: Pair) -> u64 { distance(kind_of_value(g, p.high)) + di
 priv fn distance(kind: u8) -> u64 { match kind { 'l' => 0, 'a' => 1, '@' => 2, _ => 3 } }
 
 /// What explains the registers of one class, and the order to force for the proof.
-priv struct Finding { class: u64, wrong: u64, left: u64, order: Vec<u64>, pairs: Vec<Pair>, more: Vec<Pair>, splits: Vec<Split> }
+priv struct Finding { class: u64, wrong: u64, left: u64, order: Vec<u64>, pairs: Vec<Pair>, more: Vec<Pair>, splits: Vec<Split>, crowded: bool }
 
 /// `most` is how many orders one search can try.
 priv fn find_choice(record: Record, ours: Code, target: Code, class: u64, most: u64) -> Option<Finding> {
@@ -152,7 +164,7 @@ priv fn find_choice(record: Record, ours: Code, target: Code, class: u64, most: 
     let order = first_order(p)
     let wrong = wrong_values(p, order)
     if wrong == 0 && kept.splits.is_empty() { return .None }
-    let out = Finding { class, wrong, left: wrong, order: order.clone(), pairs: [], more: [], splits: kept.splits }
+    let out = Finding { class, wrong, left: wrong, order: order.clone(), pairs: [], more: [], splits: kept.splits, crowded: is_crowded(p) }
     if wrong == 0 || wrong >= SPILLS { return .Some(move out) }
     let small = order.len() * order.len() <= most + most / 8
     let singles: Vec<Move> = if small { single_moves(p, order) } else { [] }
@@ -205,8 +217,45 @@ priv fn needs_text(c: Case, g: Graph, p: Pair) -> str {
 
 priv fn pair_text(c: Case, g: Graph, p: Pair) -> str { "${describe(c, g, p.high)} needs ${needs_text(c, g, p)}" }
 
+/// Two instructions in a row that set registers for a call and stand the other way round in the original: the place of the first.
+priv fn read_swaps(record: Record, ours: Code, target: Code, g: Graph) -> Vec<u64> {
+    let sets = read_uses(record, ours, target, g).filter { u => u.value < 32 && u.writes }
+    let out: Vec<u64> = []
+    for x in sets {
+        if sets.any({ y => y.at == x.at + 1 && ours.keys[x.at] == ours.keys[y.at] && x.value != y.value && x.register == y.value.to_i64() && y.register == x.value.to_i64() }) { out.push(x.at) }
+    }
+    out
+}
+
 /// Fills the answer for a function whose instructions are right. `forced` are choices that were already forced to get there.
 priv fn explain_registers(c: Case, record: Record, ours: Code, target: Code, forced: Vec<str>, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process } {
+    let swapped = target.clone()
+    let swaps: Vec<u64> = []
+    for class in 0..2u64 {
+        let .Some(g) = record.graph(class) else { continue }
+        for i in read_swaps(record, ours, target, g) {
+            swapped.body.words.swap(i, i + 1)
+            swaps.push(i)
+        }
+    }
+    if swaps.is_empty() {
+        explain_operands(c, record, ours, target, forced, mut a)
+        return
+    }
+    let more = WhyAnswer { function: "", source: "", state: "" }
+    if compare_code(ours, swapped) == .Code { explain_operands(c, record, ours, swapped, forced, mut more) }
+    a.choice = "order of instructions"
+    a.value = "the instructions ${swaps[0]} and ${swaps[0] + 1}, which set two arguments of a call${at_line(line_near(c, swaps[0]))}"
+    a.original_needs = "the other way round"
+    a.edit = "Change how one of the two arguments is written: a variable of its own before the call, an inline function such as a getter, or its expression in the call."
+    a.proved = .Some(false)
+    for i in 1..std.num.min(swaps.len(), 3) { a.also.push("the instructions ${swaps[i]} and ${swaps[i] + 1} too${at_line(line_near(c, swaps[i]))}") }
+    if more.value != "" { a.also.push("then: ${more.value} needs ${more.original_needs}") }
+    a.cannot_tell = if more.cannot_tell != "" { more.cannot_tell.clone() } else { "Which of the two arguments. No forced compile can prove this one." }
+}
+
+/// The same when all instructions stand in their place.
+priv fn explain_operands(c: Case, record: Record, ours: Code, target: Code, forced: Vec<str>, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process } {
     let flipped = target.clone()
     let flips: Vec<u64> = []
     for class in 0..2u64 {
@@ -287,8 +336,10 @@ priv fn explain_picks(c: Case, record: Record, ours: Code, target: Code, forced:
         }
     }
     if left > 0 {
+        if explain_lives(c, record, ours, target, all.filter({ f => f.left > 0 }).map({ f => f.class }), mut a) { return }
         a.proved = .Some(false)
-        if left * 2 <= wrong {
+        // Where the cost decides as well, a part of the registers is no sign of the right change.
+        if left * 2 <= wrong && !all.any({ f => f.crowded && f.left > 0 }) {
             a.cannot_tell = "This explains ${wrong - left} of $wrong wrong registers. The rest needs another change as well."
             return
         }

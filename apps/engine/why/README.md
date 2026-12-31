@@ -112,7 +112,8 @@ It costs nearly nothing. The recorder makes the object that the score needs, so 
 
 1. It compiles the file with a **recorder**: the Blood build of GC/1.2.5 that also writes down its decisions. The object files are the same as those of the compiler without recording.
 2. It compares our words with the original's. The rule is the one of [gc](../gc/README.md): constants count by value and variables by name, because their place depends on the other functions of the file.
-3. **Registers:** the original's words tell which register each value of ours has there. `solve` runs the allocator's rule, highest number picks first, and looks for the fewest changes of the numbers that give those registers.
+3. **Registers:** the original's words tell which register each value of ours has there. `solve` runs the allocator's rule, highest number picks first, and looks for the fewest changes of the numbers that give those registers. When too many values live at the same time, the compiler puts the one that is cheapest to keep in memory aside first, and `solve` does the same.
+   When no order gives them, `lives` compares the lives of the values. The original can write a result back into the register of an operand, where ours has a second value: a variable that is changed in place. Or a value skips a register that is free in ours: then the original has one more value there, most often the parameter or result of an inline function. It says so only when all registers of the original follow. No forced compile can prove it, so `proved` is false.
 4. **Other instructions and their order:** `force` tries every choice that the compiler made for this function, one at a time, and keeps the one that brings the code nearest to the original. Then it goes on from there. The choices are:
    - Leave out one step of the optimizer: a shared value, a variable that it looks through, an expression that it moves, a store that it drops, a loop that it unrolls.
    - Keep a value that a call or a store makes it forget.
@@ -157,7 +158,7 @@ Forced choices: `r class value rank` is the pick order, `o 0 id place` the place
 
 ## Files
 
-`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` turns words into keys without registers, and the compare itself is `stack` of gc. `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers` and `solve` explain registers. `force` tries the choices in the compiler, `bench` puts the words of a try into a copy of our object so that the compare of gc can read them, `steps` and `order` say them in the words of the source. `forms` names differences that the instructions alone show. `real` finds the real code that makes such a choice. `slots` says where the stack frame has another room. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
+`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` turns words into keys without registers, and the compare itself is `stack` of gc. `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers`, `solve` and `lives` explain registers. `force` tries the choices in the compiler, `bench` puts the words of a try into a copy of our object so that the compare of gc can read them, `steps` and `order` say them in the words of the source. `forms` names differences that the instructions alone show. `real` finds the real code that makes such a choice. `slots` says where the stack frame has another room. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
 
 ## Build and test
 
