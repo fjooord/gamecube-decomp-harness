@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util"
-import { basename, resolve } from "node:path"
+import { resolve } from "node:path"
 import { BunRuntime } from "@effect/platform-bun"
 import { Cause, Config, ConfigProvider, Effect, Exit, Fiber, Latch, Schema } from "effect"
 import { daytonaRun, type DaytonaV2 } from "./daytona"
 import type { VersionBundle } from "./game-version"
 import { fixture, scripted } from "./fake"
-import { imports, jobs, readJson, selectJobs, writeJson } from "./jobs"
+import { importJobs, jobs, readJson, selectJobs, writeJson } from "./jobs"
 import { AgentHost } from "./mcp"
 import { contextFor } from "./model"
 import { verify } from "./measure/verify"
@@ -96,8 +96,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
         !Number.isSafeInteger(workers) || workers < (file ? 1 : 0) || workers > 128 || positionals.length !== 1)
       return yield* new WorkerError({ message: "engine run [--jobs FILE] | import --from FILE [--workers N] | lead --db FILE | jobs | show ID | export ID | status" })
     const pending: readonly Pending[] | undefined = !file ? undefined : command === "import"
-      ? (yield* Schema.decodeUnknownEffect(imports)(yield* readJson(file))).map(({ patch, note, support, ...job }) =>
-        ({ ...job, imported: { patch, note, ...(support && { support }), from: basename(file) } }))
+      ? yield* importJobs(file, game)
       : yield* Schema.decodeUnknownEffect(jobs)(yield* readJson(file))
     const fake = values.fake !== undefined ? yield* Schema.decodeUnknownEffect(fixture)(yield* readJson(values.fake)) : undefined
     if (command === "import" && pending) {
@@ -144,7 +143,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       }
     }))
     const start = Date.now()
-    const counts = { matched: 0, unsure: 0, rejected: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
+    const counts = { matched: 0, "shared repair": 0, unsure: 0, rejected: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
     const total = { new_input: 0, cached_input: 0, output: 0 }
     const dispatch = (job: Pending, unavailable: (down: boolean) => void, place: number, waiting: number,
       places = Math.min(workers, pending?.length ?? 0)) => Effect.gen(function* () {
@@ -166,6 +165,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
           const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
           const outcome = interrupted ? "interrupted" : Exit.isFailure(exit) ? "failed" : exit.value.status === "clue" ? "clue"
             : exit.value.status === "rejected" ? "rejected" : check?.status !== "passed" ? "nothing"
+            : check.repair ? check.integrated ? "shared repair" : "unsure"
             : check.score_after === 100 ? check.integrated || !shared ? "matched" : "unsure" : "better"
           counts[outcome]++
           const detail = interrupted ? "" : Exit.isFailure(exit) ? Cause.pretty(exit.cause).split("\n")[0] :
@@ -180,7 +180,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
           values["requeue-nudges"])
     yield* task.pipe(Effect.provide(AgentHost.layer), Effect.ensuring(Effect.sync(() => {
       const minutes = ((Date.now() - start) / 60000).toFixed(2)
-      console.log(`Matched ${counts.matched}, unsure ${counts.unsure}, rejected ${counts.rejected}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
+      console.log(`Matched ${counts.matched}, shared repairs ${counts["shared repair"]}, unsure ${counts.unsure}, rejected ${counts.rejected}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
     })))
     finished.openUnsafe()
     yield* Fiber.join(verifier)

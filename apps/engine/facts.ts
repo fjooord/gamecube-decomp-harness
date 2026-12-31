@@ -28,7 +28,7 @@ const probes = Schema.StructWithRest(Schema.Struct({
   }), extra))
 }), extra)
 const report = Schema.StructWithRest(Schema.Struct({
-  job: Schema.String, source: Schema.String, symbol: Schema.String, revision: Schema.String, scoreAfter: Schema.Literal(100),
+  job: Schema.String, source: Schema.String, symbol: Schema.String, revision: Schema.String, scoreAfter: Schema.Number,
   state: Schema.String, stackOnly: Schema.Boolean, frameOnly: Schema.NullOr(Schema.Boolean),
   exactByPlace: Schema.NullOr(Schema.Boolean), orderOnly: Schema.Boolean,
   wrongSlots: Schema.Array(Schema.Unknown), forms: Schema.Array(Schema.Unknown), calls: Schema.Array(Schema.Unknown),
@@ -59,6 +59,7 @@ export function forJudge(r: typeof report.Type) {
     },
     state: r.state, stackOnly: r.stackOnly, frameOnly: r.frameOnly, exactByPlace: r.exactByPlace,
     wrongSlots: r.wrongSlots.slice(0, 8), orderOnly: r.orderOnly, forms, edits,
+    ...(r.scoreAfter < 100 && { scoreAfter: r.scoreAfter, nearer: r.nearer, farther: r.farther }),
     calls, alternatives: hits(r.alternatives), relocations: hits(r.relocations) }
 }
 // Scorer facts are independent of the optional evidence kit. Keep entire
@@ -86,7 +87,7 @@ export function checkFacts(check: Pick<Check, "warnings" | "evidence" | "falls">
 export type Facts = Partial<ReturnType<typeof forJudge>> & ReturnType<typeof checkFacts>
 
 export const measureFacts = Effect.fn("engine.measureFacts")(function* (
-  job: Job, id: string, journal: Journal, image: string, game: string, kit: string, patch: string, commit?: string
+  job: Job, id: string, journal: Journal, image: string, game: string, kit: string, patch: string, commit?: string, score = 100
 ) {
   const start = Date.now()
   const dir = resolve(kit)
@@ -97,12 +98,13 @@ export const measureFacts = Effect.fn("engine.measureFacts")(function* (
     const box = yield* sandbox({ image, game, profile: { facts: dir }, cpus: 1, commandSeconds: 110 })
     stage = "candidate"
     const request = yield* box.exec(["python3", "-IS", "-c", candidate],
-      JSON.stringify({ id, symbol: job.symbol, unit: job.unit, source: job.source, commit, patch }), 10)
+      JSON.stringify({ id, symbol: job.symbol, unit: job.unit, source: job.source, commit, patch, ...(score < 100 && { repair: true }) }), 10)
     stage = "measurement"
     const raw = yield* box.exec(["nice", "-n", "19", "python3", "-B", "/facts/facts.py"], request)
     stage = "report"
     const r = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(report))(raw)
     if (r.job !== id || r.symbol !== job.symbol || r.source !== job.source || r.revision !== JSON.parse(request).rev) return
+    if (r.scoreAfter !== score || (score < 100 && (!Array.isArray(r.nearer) || !Array.isArray(r.farther) || r.farther.length))) return
     return r
   }).pipe(Effect.scoped, Effect.timeout(120000), Effect.catchCause(() => Effect.succeed(undefined)))
   journal.event(id, "facts", { commit, ms: Date.now() - start, ...(measured ? { report: measured } : { failed: stage }) })

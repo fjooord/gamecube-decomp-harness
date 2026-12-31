@@ -9,6 +9,7 @@ import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { SharedGame } from "./measure"
 import { annotate, summarize } from "./measure/origin"
+import { codeGains, countGains, repairProof } from "./repair"
 
 const text = T.String({ minLength: 1 })
 const subject = T.Union([T.Object({ target_stable_key: text }), T.Object({ entity_locator: text })])
@@ -114,7 +115,7 @@ type Recheck = (patch: string, args: string[]) => Effect.Effect<string, unknown>
 const decodeCheck = Schema.decodeUnknownEffect(Schema.fromJsonString(check))
 function confirmed(box: Sandbox, args: string[], recheck?: Recheck) {
   return Effect.gen(function* () {
-    const { fresh, integrated, review, support, ...worker } = yield* decodeCheck(yield* box.gc(args))
+    const { fresh, integrated, review, support, repair, origin, ...worker } = yield* decodeCheck(yield* box.gc(args))
     if (!worker.falls?.length) return worker
     const verified = recheck && (yield* recheck(worker.patch, args).pipe(Effect.flatMap(decodeCheck), Effect.orElseSucceed(() => undefined)))
     if (!verified || verified.patch !== worker.patch) return {
@@ -128,9 +129,11 @@ function confirmed(box: Sandbox, args: string[], recheck?: Recheck) {
 type CheckOptions = {
   shared?: SharedGame
   refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>
-  facts?: (patch: string) => Effect.Effect<Input["facts"]>
+  facts?: (patch: string, score: number) => Effect.Effect<Input["facts"]>
   recheckPatch?: Recheck
   importSupport?: string
+  repair?: boolean
+  tryRepair?: (patch: string, reason: string) => Effect.Effect<{ job: string; rest: string } | undefined, unknown>
 }
 
 export function tools(job: Job, id: string, journal: Journal, box: Sandbox, state: Progress,
@@ -201,8 +204,27 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     let result: Check = { ...scored, ...version(), ...(origin && { origin }), ...(importSupport && { support: importSupport }) }
     state.unchecked = false
     state.refused = false
+    // Only a private import (including an isolated part of a worker patch)
+    // can submit a repair. Never trust flags supplied by a worker's scorer.
+    const proof = options.repair && repairProof(result)
+    if (options.repair) {
+      result = proof ? { ...result, fresh: true, repair: true }
+        : { ...result, status: "rejected", reasons: [...result.reasons,
+          "A shared repair needs three independent code gains, no losses and an unfinished target."] }
+    }
     journal.event(id, "check", { reason, ...result })
-    if (result.status === "passed" && result.score_after === 100) {
+    if (!origin && !options.repair && options.tryRepair && refresh && result.score_after !== 100 &&
+        codeGains(result.better).length && result.patch) {
+      const saved = yield* options.tryRepair(result.patch, reason)
+      if (saved) {
+        const moved = yield* refresh(saved.rest)
+        box = moved.box
+        state.frameLeft = false
+        return { status: "shared repair", job: saved.job, ...version(), applied: moved.applied,
+          message: "The shared repair entered the game. Continue on the new base with the remaining edits." }
+      }
+    }
+    if (result.status === "passed" && result.score_after !== null && (result.score_after === 100 || proof)) {
       const patch = result.patch
       const notices = result.warnings && { warnings: result.warnings }
       // A repeat of the same clue cannot turn into a match by asking again.
@@ -216,11 +238,17 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       try {
         const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
         const after = yield* box.exec(["cat", "--", job.source])
-        const measured = facts && (yield* facts(patch))
+        const measured = facts && (yield* facts(patch, result.score_after))
+        if (proof && !measured) {
+          state.check = { ...result, status: "rejected", reasons: ["Missing or inconsistent shared repair facts."] }
+          return state.check
+        }
         const evidence = result.warnings || result.evidence || result.falls ? { ...measured, ...checkFacts(result) } : measured
         const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly)
         if (importSupport) input.support = { claim: importSupport, instructions: "Support claimed by the lead, verify it in the tree." }
+        if (proof) input.repair = { description: "Shared repair below 100%. Judge the whole patch by the same strict rules.",
+          functions: countGains(proof), scoreAfter: result.score_after }
         const prior = summarize(shared?.origin(state.commit, job.source, JSON.stringify(input)),
           [input.claim, input.before, input.after, importSupport].join("\n"))
         if (prior) input.madeInThisRun = prior

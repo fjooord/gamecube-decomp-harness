@@ -17,6 +17,7 @@ import { Reader } from "../view/reader"
 import { Journal } from "../store"
 import { sandbox } from "../sandbox"
 import { work } from "../worker"
+import { importJobs } from "../jobs"
 
 const image = process.env.ENGINE_TEST_IMAGE ?? "gc-engine-test"
 const ready = Bun.which("podman") && Bun.spawnSync(["podman", "image", "exists", image]).success
@@ -25,7 +26,7 @@ const config = { image, commandSeconds: 10, model: "script", thinking: "high" as
 const finish = call("finish", { reason: "Check the result." })
 
 // The two edits each pass alone. Together, 'forced' breaks the other match.
-function fixture(root: string, causes = false) {
+function fixture(root: string, causes = false, repair = false) {
   const run = (cmd: string[]) => {
     const result = Bun.spawnSync(cmd, { cwd: root })
     if (result.exitCode) throw new Error(result.stderr.toString())
@@ -37,6 +38,11 @@ v = Path('src/value.c').read_text().strip()
 other = Path('src/other.c').read_text().strip()
 scores = [100 if v != 'base' else 90, 100 if other == 'right' and v != 'forced' else 90]
 names = ["demo","other"]
+if Path("include/repair.h").exists():
+    shared = Path("include/repair.h").read_text().strip() == "shared"
+    names += ["third", "fourth"]
+    scores = [100 if v == "right" else 95 if shared else 90, 95 if shared else 90, 95 if shared else 90,
+              85 if shared and other != "caller" else 90]
 if ${causes ? "True" : "False"}:
     names += ["sibling", "frame", "extra", "exact"]
     scores += [100 if v != 'base' else 95, 98.2 if v != 'base' else 98.3,
@@ -49,7 +55,7 @@ print(json.dumps(dict(measures=dict(matched_functions=scores.count(100), total_f
 `)
   writeFileSync(resolve(root, "build.ninja"), `rule report
   command = python3 score.py > $out
-build build/GMSJ01/report.json: report src/value.c src/other.c
+build build/GMSJ01/report.json: report src/value.c src/other.c${repair ? " include/repair.h" : ""}
 default build/GMSJ01/report.json
 `)
   run(["sh", "-ec", `
@@ -57,6 +63,7 @@ default build/GMSJ01/report.json
     git config core.checkStat minimal; git config core.trustctime false
     mkdir -p src include libs build/GMSJ01/src build/gc-base/build/GMSJ01
     echo base > src/value.c; echo base > src/other.c
+    ${repair ? "echo old > include/repair.h" : ""}
     ln -s src/value.c value.txt
     echo '{"units":[{"name":"demo","metadata":{"source_path":"src/value.c"}}]}' > objdiff.json
     printf 'build/\\n.ninja_*\\n' > .gitignore
@@ -241,6 +248,15 @@ def git(*args):
 assert git("rev-parse", r["rev"] + "^") == git("rev-parse", "HEAD")
 assert git("show", r["rev"] + "^:src/value.c") == "base"
 current = git("show", r["rev"] + ":src/value.c")
+if r.get("repair"):
+    assert current == "base"
+    assert git("show", r["rev"] + ":include/repair.h") == "shared"
+    assert git("show", r["rev"] + ":src/other.c") == "caller"
+    print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
+        scoreAfter=95, nearer=[dict(unit="demo", function=name, to=95) for name in ("demo","other","third")],
+        farther=[], state="code", stackOnly=False, frameOnly=False, exactByPlace=False, orderOnly=False,
+        wrongSlots=[], forms=[], calls=[], alternatives=dict(tried=0,exact=[]), relocations=dict(tried=0,exact=[]))))
+    sys.exit(0)
 if current == "forced":
     assert git("show", "HEAD:src/other.c") == "base"
 else:
@@ -254,6 +270,72 @@ print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revis
 `)
   return kit
 }
+
+for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via " + mode + " survives replay, restart and a clean check", async () => {
+  const dir = mkdtempSync("./test-repair-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  const target = { ...job, source: "src/value.c" }
+  const file = resolve(dir, "verdicts.json"), plan = resolve(dir, "plan.json")
+  try {
+    const patch = fixture(game, false, true)
+    prepare(j.db, game)
+    j.end(j.start(target), "nothing", {})
+    writeFileSync(file, "[]")
+    const whole = patch("include/repair.h", "shared") + patch("src/other.c", "caller")
+    const incoming = resolve(dir, "incoming.json")
+    writeFileSync(incoming, JSON.stringify([{ ...target, source: "include/repair.h", patch: whole, repair: true, note: "shared edit" }]))
+    const [row] = await Effect.runPromise(importJobs(incoming, game))
+    expect(row.source).toBe(target.source)
+    const factsTool = factsKit(dir)
+    const edit = (path: string, old: string, replacement: string) => call("edit", { path, old, replacement })
+    const review: string[] = []
+    const { head, id } = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, game, image, undefined, file)
+      const { id, snapshot } = yield* shared.dispatch(target)
+      const result = yield* work(target, id, j, { ...config, shared, ...snapshot, factsTool, search: false,
+        ...(mode === "import" && { imported: row.imported }) }, () => {}, mode === "import" ? [] : [
+        edit("include/repair.h", "old", "shared"), edit("src/other.c", "base", "caller"),
+        edit(target.source, "base", "near"), finish, call("read", { path: target.source }),
+        edit(target.source, "near", "right"), finish, { text: "Done" }
+      ], async input => {
+        review.push(input.repair ? "repair" : "match")
+        if (input.repair) {
+          expect(input.repair).toMatchObject({ functions: 3, scoreAfter: 95 })
+          expect(input.facts?.nearer).toHaveLength(3)
+          expect(input.patch).toBe(whole)
+        }
+        return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Same operation across callers" }),
+          usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }
+      })
+      expect(result.check?.integrated).toBe(shared.latest())
+      const data = j.export(id)!
+      if (mode === "worker") {
+        expect(data.versions).toHaveLength(1)
+        expect(data.answers.find(a => a.name === "read")?.text).toBe("near\n")
+        expect(data.answers.find(a => a.name === "finish")?.text).toContain("shared repair")
+        expect(data.result.check.score_after).toBe(100)
+      } else {
+        expect(data.result.check).toMatchObject({ repair: true, fresh: true, score_after: 95 })
+        expect(data.messages).toBeEmpty()
+      }
+      expect(review).toEqual(mode === "worker" ? ["repair", "match"] : ["repair"])
+      return { head: shared.latest(), id }
+    })).pipe(Effect.provide(AgentHost.layer)))
+    const catalog = new Catalog(j.db, game)
+    expect(status(j.db, catalog).lastHour.scores).toMatchObject({ repairs: 1, exact: mode === "worker" ? 1 : 0 })
+    await Effect.runPromise(verify(j.db, game, image, true))
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, game, image)
+      expect(shared.latest()).toBe(head)
+    })))
+    if (mode === "worker") writeFileSync(file, JSON.stringify([{ job: id, verdict: "nudge", why: "Remove the body" }]))
+    await Effect.runPromise(prepareSwitch(j, game, image, file, plan))
+    expect(JSON.parse(readFileSync(plan, "utf8")).rows).toMatchObject([{ result: { repair: true, exact: 0 } }])
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file, plan)))
+    await Effect.runPromise(verify(j.db, game, image, true))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
 
 test.skipIf(!ready)("a broken or disabled facts kit cannot block review, and partial patches skip it", async () => {
   const dir = mkdtempSync("./test-evidence-")

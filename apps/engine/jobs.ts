@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { basename } from "node:path"
 import type { Job } from "./queue"
 
 export const sourcePath = Schema.String.check(Schema.isPattern(/^(?!\/)(?!.*(?:^|\/)\.{1,2}\/)(?!.*\/\/).+\S$/))
@@ -10,6 +11,7 @@ const job = {
 export const jobs = Schema.NonEmptyArray(Schema.Struct(job))
 export const imports = Schema.NonEmptyArray(Schema.Struct({
   ...job, patch: Schema.NonEmptyString, note: Schema.String,
+  repair: Schema.optionalKey(Schema.Boolean),
   support: Schema.optionalKey(Schema.String.check(Schema.isPattern(/\S/), Schema.isPattern(/^[^\0]*$/), Schema.isMaxCodePoints(1500)))
 }))
 
@@ -39,6 +41,20 @@ export function pick(open: typeof functions.Type, sources: Map<string, string>, 
 }
 
 export const readJson = (path: string) => Effect.tryPromise(() => Bun.file(path).json())
+export const importJobs = Effect.fn("engine.importJobs")(function* (file: string, game: string) {
+  const rows = yield* Schema.decodeUnknownEffect(imports)(yield* readJson(file))
+  const sources = new Map<string, string>()
+  if (rows.some(r => r.repair)) {
+    const index = yield* Schema.decodeUnknownEffect(project)(yield* readJson(`${game}/objdiff.json`))
+    for (const u of index.units) if (u.metadata?.source_path) sources.set(u.name, u.metadata.source_path)
+  }
+  return yield* Effect.forEach(rows, ({ patch, note, support, repair, ...target }) => Effect.gen(function* () {
+    const source = repair ? sources.get(target.unit) : target.source
+    if (!source || (source !== target.source && !patch.split("\n").includes("+++ b/" + target.source)))
+      return yield* Effect.fail(new Error("A shared repair needs its target source or one of the edited files"))
+    return { ...target, source, imported: { patch, note, ...(repair && { repair }), ...(support && { support }), from: basename(file) } }
+  }))
+})
 export const writeJson = (path: string, data: unknown) =>
   Effect.tryPromise(() => Bun.write(path, JSON.stringify(data, null, 2) + "\n"))
 

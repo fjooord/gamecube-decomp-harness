@@ -6,7 +6,7 @@ import { prepare, sameOwner } from "./schema"
 import { started } from "../agent-home"
 import { Journal } from "../store"
 
-export type Pending = Job & { imported?: { patch: string; note: string; from: string; support?: string } }
+export type Pending = Job & { imported?: { patch: string; note: string; from: string; support?: string; repair?: boolean } }
 type Reservation = Omit<Job, "note" | "retryOf"> & {
   targetId: number; note: string | null; budget: number | null; imported: string | null; retryOf: string | null
 }
