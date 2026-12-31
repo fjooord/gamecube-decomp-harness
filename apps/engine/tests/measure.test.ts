@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { candidates, recorder } from "../measure"
 import { entries, historyPath, readBuilds, type Entry, type Measurement } from "../measure/history"
 import { progress } from "../measure/progress"
+import { annotate } from "../measure/origin"
 import { Journal } from "../store"
 import { Reader } from "../view/reader"
 
@@ -49,6 +50,31 @@ test("same patch or target is a duplicate only after a successful build", () => 
   expect(entries(db, "first", 2)).toHaveLength(1)
   expect(() => entries(db, "elsewhere")).toThrow("different journal")
   db.close()
+})
+
+test("examples from the shared tree carry only changes at the worker's pinned commit", () => {
+  const db = new Database(":memory:")
+  try {
+    const log = recorder(db, "first")
+    log.record(null, base)
+    const patch = "+++ b/include/value.hpp\n+++ b/src/demo.cpp\n"
+    const change = { unit: "demo", symbol: "getValue", before: 90, after: 100 }
+    log.record({ ...candidate, patch }, { ...base, revision: "one", changes: [change] })
+    log.record({ ...candidate, patch }, { reason: "conflict" })
+    log.record({ ...candidate, patch }, { ...base, revision: "two", changes: [{ ...change, symbol: "newer" }] })
+    const source = "/work/build/gc-base/src/demo.cpp"
+    expect(log.changes.describe("base", source, "")).toBeUndefined()
+    expect(log.changes.describe("one", "src/old.cpp", "")).toBeUndefined()
+    expect(log.changes.describe("one", source, "")?.files[0].functions).toEqual(["demo / getValue"])
+    expect(log.changes.describe("two", "./src/demo.cpp", "")?.files[0].functions).toEqual(["demo / getValue", "demo / newer"])
+    for (const text of ['{"like":[{"matched":[{"at":"include/value.hpp:3"}]}]}',
+        '{"real_code":["Finished code calls it, such as src/demo.cpp:5"]}', "./src/demo.cpp:5:getValue()"]) {
+      const output = annotate(text, log.changes.describe("one", "", text))
+      expect(output).toContain("made in this run cannot serve as independent evidence")
+      expect(output).toContain("getValue")
+      expect(output).not.toContain("newer")
+    }
+  } finally { db.close() }
 })
 
 test("a live viewer discovers measurements without worker events or leaking patches", () => {

@@ -9,6 +9,7 @@ import { versionBundle } from "./bundle"
 import { anchor, entries, historyPath, outcome, needsProjection, type Entry, type Measurement, type Outcome } from "./history"
 import { verifications } from "./verify"
 import { switched, switchGame } from "./switch"
+import { RunChanges } from "./origin"
 
 type Candidate = { job: string; unit: string; symbol: string; patch: string }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
@@ -47,8 +48,10 @@ export function recorder(history: Database, first: string) {
   let seq = saved.length
   const jobs = new Set(saved.map(row => row.job))
   const functions = new Set<string>(), hashes = new Set<string>()
+  const changes = new RunChanges()
 
   function remember(c: Candidate, result: Measurement) {
+    changes.remember(c.patch, result)
     functions.add(target(c))
     for (const change of result.changes) if (change.after === 100) functions.add(target(change))
     hashes.add(hash(c.patch))
@@ -68,7 +71,7 @@ export function recorder(history: Database, first: string) {
     if (c && "report" in result) remember(c, result)
     return row
   }
-  return { saved, record, append, remember, empty: () => seq === 0, seen: (c: Candidate) => jobs.has(c.job),
+  return { saved, record, append, remember, changes, empty: () => seq === 0, seen: (c: Candidate) => jobs.has(c.job),
     duplicate: (c: Candidate) => functions.has(target(c)) || hashes.has(hash(c.patch)) }
 }
 
@@ -253,6 +256,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     }
   }))
   return { checkout, dispatch, integrate, latest: () => current.commit,
+    origin: (commit: string | undefined, path: string, text: string) => log?.changes.describe(commit, path, text),
     verificationDue: () => checks?.due(Date.now()) ?? false, blocked: () => checks?.blocked() ?? false }
 })
 

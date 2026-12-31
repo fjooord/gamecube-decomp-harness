@@ -191,7 +191,7 @@ export class Journal {
         `SELECT e.rowid AS id, symbol, data FROM ${table} e JOIN job j ON e.job=j.id
         WHERE instr(lower(symbol || ' ' || source || ' ' || data),lower(?))>0 ${latest}
         ORDER BY e.rowid DESC LIMIT 10`).all(query)
-      return rows.map(row => ({ id: `${table}-${row.id}`, symbol: row.symbol, ...JSON.parse(row.data) }))
+      return rows.map(row => ({ id: `${table}-${row.id}`, symbol: row.symbol, ...JSON.parse(row.data), origin: "made in this run" }))
     })
   }
 

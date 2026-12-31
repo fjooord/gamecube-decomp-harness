@@ -305,18 +305,25 @@ test.skipIf(!ready)("a refused combination moves the same worker to the latest c
         return yield* sandbox({ ...config, game }).pipe(Effect.orDie)
       })
       const seen: unknown[] = []
+      const origins: unknown[] = []
       const result = yield* work(job, id, j, { ...config, shared, ...snapshot, open, factsTool: factsKit(dir) }, () => {}, [
         call("test_variants", { idea: "first", expect: "match", variants: [
           { id: "a", edits: [{ path: job.source, old: "base", new: "forced" }] }
         ] }), call("keep_variant", { test_id: "$a" }), finish,
         call("bash", { command: "grep -qx right src/other.c && grep -qx forced value.txt" }),
-        call("edit", { path: job.source, old: "forced", replacement: "right" }), finish, { text: "Done" }
+        call("read", { path: "src/other.c" }),
+        call("edit", { path: job.source, old: "forced", replacement: "right" }),
+        call("finish", { reason: "The twin is in src/other.c" }), { text: "Done" }
       ], async input => {
         seen.push(input.facts)
+        origins.push(input.madeInThisRun)
         return { text: JSON.stringify({ verdict: "natural", lines: [], why: "clean" }),
           usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
       })
       expect(seen).toHaveLength(2)
+      expect(origins[0]).toBeUndefined()
+      expect(origins[1]).toMatchObject({ files: [{ file: "src/other.c", functions: ["demo / other"] }] })
+      expect(j.export(id)!.answers.find(a => a.name === "read")?.text).toContain("made in this run")
       for (const facts of seen) expect(facts).toMatchObject({
         exactByPlace: true, alternatives: { tried: 2, compiled: 1, matches: 1, examples: [{ label: "move", change: "test", worse: 0 }] }
       })

@@ -50,6 +50,7 @@ test("tests belong to one run, cleared facts disappear from search and retain hi
   const fact = { subject: { target_stable_key: "demo" }, type: "purpose" }
   journal.save(a, "fact", { ...fact, value: "test", op: "write" })
   expect(journal.library("test")).toHaveLength(1)
+  expect(journal.library("test")[0].origin).toBe("made in this run")
   journal.save(b, "fact", { ...fact, value: "", op: "clear" })
   expect(journal.library("test")).toHaveLength(0)
   expect(journal.db.query("select * from fact").all()).toHaveLength(2)

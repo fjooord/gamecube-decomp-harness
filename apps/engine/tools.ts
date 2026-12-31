@@ -8,6 +8,7 @@ import { decisionFields, review, reviewInput, type Input, type Reviewer, type Ve
 import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { SharedGame } from "./measure"
+import { annotate } from "./measure/origin"
 
 const text = T.String({ minLength: 1 })
 const subject = T.Union([T.Object({ target_stable_key: text }), T.Object({ entity_locator: text })])
@@ -147,7 +148,11 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         if (!Value.Check(parameters, input)) return "Check the required fields and their types."
         if (name === "edit" || name === "bash" || name === "keep_variant") state.unchecked = true
         const value = await callbacks.runPromise(action(input), { signal })
-        return typeof value === "string" ? value.slice(0, 32000) : JSON.stringify(value)
+        if (typeof value !== "string") return JSON.stringify(value)
+        const text = value.slice(0, 32000)
+        if (!shared || !["read", "grep", "glob", "diff", "draft", "why"].includes(name)) return text
+        const path = "path" in input && typeof input.path === "string" ? input.path : name === "diff" ? job.source : ""
+        return annotate(text, shared.origin(state.commit, path, text)).slice(0, 32000)
       }
     } satisfies Tool
   }
@@ -215,6 +220,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly)
         if (importSupport) input.support = { claim: importSupport, instructions: "Support claimed by the lead, verify it in the tree." }
+        const prior = shared?.origin(state.commit, job.source, JSON.stringify(input))
+        if (prior) input.madeInThisRun = prior
         const response = yield* review(input, reviewer, (attempt, ms, outage) => {
           unavailable(outage)
           journal.event(id, "review-retry", { attempt, ms })
