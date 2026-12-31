@@ -45,7 +45,7 @@ pub fn shared_too_much(c: Case, pairs: Vec<i64>) -> str {
         // Without a number, two calculations are not surely the same one.
         if !t.contains(" ") { continue }
         for s in shared {
-            if s.text == t { return "the original does `$t` again, ours keeps the value${at_line(line_text(c, s.line))}" }
+            if s.text == t { return "the original does `$t` again, ours keeps the value${at_line(line_text(c.lines, s.line))}" }
         }
     }
     ""
