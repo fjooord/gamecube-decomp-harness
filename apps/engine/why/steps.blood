@@ -34,6 +34,8 @@ priv fn step_rank(kind: u64) -> u64 {
 }
 
 const TEMPORARY: str = "a temporary"
+const READS_AGAIN: str = "ours reads it again, because"
+const STAYS_CALL: str = "ours calls it, because"
 
 /// The text of the recorder with the names that the source uses.
 priv fn source_text(r: Record, text: str) -> str {
@@ -60,7 +62,7 @@ priv fn source_text(r: Record, text: str) -> str {
 
 priv fn is_name_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '@' || b == '$' }
 
-priv fn line_of_step(c: Case, r: Record, id: str) -> str { line_text(c, r.lines.lookup(id) ?? 0) }
+priv fn line_of_step(c: Case, r: Record, id: str) -> str { line_text(c.lines, r.lines.lookup(id) ?? 0) }
 
 /// The instruction that a step works on, from the first stage that has it.
 priv fn step_instruction(c: Case, r: Record, key: u64) -> str {
@@ -75,7 +77,7 @@ priv fn named(variable: str) -> str { if variable == TEMPORARY { "that temporary
 
 /// The step, what the original has in its place, and which source does that.
 priv fn describe_step(c: Case, r: Record, s: Step) -> (str, str, str) {
-    let at = at_line(line_text(c, s.line))
+    let at = at_line(line_text(c.lines, s.line))
     let text = source_text(r, s.text)
     let parts = text.split(" = ")
     let variable = parts[0].clone()
@@ -83,10 +85,10 @@ priv fn describe_step(c: Case, r: Record, s: Step) -> (str, str, str) {
         SHARE => (
             "`$text`$at: ours takes the value from the first time that it is read or calculated",
             "to read or calculate it again here",
-            "The compiler takes the first value when the two are the same expression with the same type and nothing between them can change it. So in the original a call or a store stands between the two, or they have other types (`int` and `u32`, or a getter with another return type), or the first one stands only on one path.",
+            "In finished code the second read is most often a change in place: `x |= y` or `++x` in place of `x = x | y`. Next, one of the two goes through a pointer, a reference or an inline function. Or a call or a store that can change the value stands between them.",
         ),
         KEEP => (
-            "`$text`$at: ours reads it again, because `${source_text(r, s.killer)}`${at_line(line_text(c, s.killer_line))} can change it",
+            "`$text`$at: $READS_AGAIN `${source_text(r, s.killer)}`${at_line(line_text(c.lines, s.killer_line))} can change it",
             "to keep the value from the first time",
             "Read it into a local variable before that call or store, and use the variable in both places. Or make the call or store come first.",
         ),
@@ -96,7 +98,7 @@ priv fn describe_step(c: Case, r: Record, s: Step) -> (str, str, str) {
             "A function stays a call when it is not `inline` and has more than 15 statements, when it stands in a condition such as `a && f()` and has an `if` or a loop, or when it is called from a pasted function and has more than 10 statements (7 at the second level, 3 at the third). `$text` has ${s.killer}. So the original calls it from one more pasted function, or it has more statements there, or its body stands in another file.",
         ),
         CALL => (
-            "the call of `$text`$at: ours calls it, because it has ${s.killer} statements and stands ${s.killer_line} pasted functions deep",
+            "the call of `$text`$at: $STAYS_CALL it has ${s.killer} statements and stands ${s.killer_line} pasted functions deep",
             "the function pasted in",
             "At most 10 statements are pasted in from a pasted function, 7 at the second level and 3 at the third. So the original calls it from one level less, or the function has fewer statements.",
         ),
@@ -108,7 +110,7 @@ priv fn describe_step(c: Case, r: Record, s: Step) -> (str, str, str) {
         FORWARD => (
             "${assignment(text)}: ours calculates it only where it is used$at",
             "to calculate it where the variable is set",
-            "The compiler keeps the place when the variable is used more than once, or when a call or a store stands between the two.",
+            "The compiler keeps the place when the variable is used more than once, or when a call or a store stands between the two. A variable of a pasted function counts too: the original can call a bigger inline function that uses the object more than once.",
         ),
         DEAD => ("${assignment(text)}$at: ours drops it, because nothing reads it", "to keep it", "Something reads that variable later in the original, or it is no variable of its own but a member or a global."),
         INCDEC => ("`$text`$at: ours adds it into the next use", "to change the variable first", "Use the changed variable in more than one way, or in another block."),

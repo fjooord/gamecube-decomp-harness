@@ -18,6 +18,9 @@ pub struct Origin { how: str, line: i64, name: str, function: str }
 /// A call that the inliner looked at: how deep in pasted functions it stands, and how many statements the called one has.
 pub struct Call { line: i64, depth: u64, statements: u64, verdict: str, function: str }
 
+/// What the statements of a line read, write and call by name, with the pasted functions: members, globals and operators.
+pub struct Touch { line: i64, parts: Vec<str>, operators: Vec<str> }
+
 /// Something that an optimizer pass did, or, for `keep`, that it could not do: at `killer` it forgot the value.
 /// `key` names the step for a forced compile. It is the number of an instruction for the passes on instructions.
 /// For a call, `killer` holds how many statements the called function has, and `killer_line` how deep it stands.
@@ -37,6 +40,7 @@ pub struct Record {
     lines: Map<str, i64>
     origins: Map<str, Origin>
     calls: Vec<Call>
+    touches: Vec<Touch>
     steps: Vec<Step>
     words: Vec<Word>
 }
@@ -57,7 +61,7 @@ pub fn read_record(text: str, function: str) -> Option<Record> {
         start = i + 1
     }
     if end == 0 { return .None }
-    let r = Record { number: 0, stages: [], graphs: [], code: [], lines: Map.new(), origins: Map.new(), calls: [], steps: [], words: [] }
+    let r = Record { number: 0, stages: [], graphs: [], code: [], lines: Map.new(), origins: Map.new(), calls: [], touches: [], steps: [], words: [] }
     // A temporary can be older than the function that uses it: a pasted function keeps its own.
     for i in 0..end {
         if !lines[i].starts_with("N ") { continue }
@@ -87,6 +91,7 @@ pub fn read_record(text: str, function: str) -> Option<Record> {
                 if kind != 0 { r.steps.push(Step { kind, key: std.num.parse_u64(w[6]) ?? 0, line: call.line, text: call.function.clone(), killer: "${call.statements}", killer_line: call.depth.to_i64() }) }
                 r.calls.push(call)
             }
+            'X' => { if w.len() == 4 { r.touches.push(Touch { line: int(w[1]), parts: items(w[2]), operators: items(w[3]) }) } }
             'O' => {
                 let at = (std.num.parse_u64(w[1]) ?? 0) / 4
                 while r.code.len() <= at { r.code.push("") }

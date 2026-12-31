@@ -2,6 +2,7 @@
 """Matched source of this game that makes the instructions the original has and ours does not.
 
 `like.py build` makes the index of a prepared game, one time. `find` answers from it, for draft.py.
+It also writes the table of the game's inline functions, for `gc why`.
 """
 import difflib
 import hashlib
@@ -22,6 +23,7 @@ from pathlib import Path
 GAME = Path(os.environ.get("GAME", "/work"))
 BASE = GAME / "build/gc-base"
 INDEX = BASE / "like.pickle"
+INLINES = BASE / "inlines.tsv"
 VERSION = "GMSJ01"
 RECORDER = "/opt/gc/recorder/blood/GC/1.2.5/mwblood"
 # A pattern is this many instructions. A longer one says more, so its hits count more.
@@ -132,7 +134,7 @@ def record(source_object, out, notes):
         return None
     command = [RECORDER, *command[at + 1:]]
     command[command.index("-o") + 1] = str(out)
-    env = dict(os.environ, MWSEE_OUT=str(notes), MWBLOOD_ARGV0="build/compilers/GC/1.2.5/mwcceppc.exe", MWBLOOD_SJIS="1", MWBLOOD_UNSURE="1")
+    env = dict(os.environ, MWSEE_OUT=str(notes), MWSEE_BODIES="1", MWBLOOD_ARGV0="build/compilers/GC/1.2.5/mwcceppc.exe", MWBLOOD_SJIS="1", MWBLOOD_UNSURE="1")
     made = subprocess.run(command, cwd=GAME, env=env, capture_output=True, timeout=60)
     obj = Path(out) / Path(source_object).name
     return obj if made.returncode == 0 and obj.exists() and Path(notes).exists() else None
@@ -154,6 +156,21 @@ def source_lines(notes):
     return out
 
 
+def inline_functions(notes, matched):
+    """What each pasted function does, as the recorder says it, and the lines of matched functions that call one."""
+    bodies, uses, calls = {}, [], []
+    for text in open(notes, errors="replace"):
+        w = text.split()
+        if text[:2] == "J ":
+            bodies[w[1]] = w[2:5]
+        elif text[:2] == "H " and w[2] == "0" and w[4] == "pasted":
+            calls.append((w[5], int(w[1])))
+        elif text[:2] == "E ":
+            uses += calls if w[2] in matched else []
+            calls = []
+    return bodies, uses
+
+
 # ---- The index
 
 def index_unit(job):
@@ -161,7 +178,7 @@ def index_unit(job):
     with tempfile.TemporaryDirectory() as tmp:
         obj = record(base, tmp, f"{tmp}/notes")
         if not obj:
-            return []
+            return [], {}, []
         lines, out = source_lines(f"{tmp}/notes"), []
         for name, (words, targets) in functions_of(obj).items():
             if name not in matched or len(words) < LENGTHS[-1]:
@@ -170,7 +187,7 @@ def index_unit(job):
             own = lines.get(name, {})
             out.append((unit, name, [own.get(i, 0) for i in range(len(words))],
                         [(k, i, digest(shape(code, i, k))) for k in LENGTHS for i in range(len(code) - k + 1)]))
-        return out
+        return out, *inline_functions(f"{tmp}/notes", matched)
 
 
 def build():
@@ -181,8 +198,18 @@ def build():
         if matched and units[u["name"]].get("base_path"):
             jobs.append((u["name"], units[u["name"]]["base_path"], matched))
     functions, places = [], {k: defaultdict(list) for k in LENGTHS}
+    bodies, uses = {}, defaultdict(set)
     with Pool() as pool:
-        for found in pool.imap(index_unit, jobs):
+        for (unit, _, _), (found, pasted, calls) in zip(jobs, pool.imap(index_unit, jobs)):
+            bodies.update(pasted)
+            path = units[unit]["metadata"]["source_path"]
+            text = (BASE / path).read_text(errors="replace").split("\n")
+            for name, line in calls:
+                # A statement can take some lines, and a line of a header says nothing about this file.
+                word = name[:name.find("__", 1)] if "__" in name[1:] else name
+                near = [n for n in range(line - 3, line + 4) if 0 < n <= len(text) and word in text[n - 1]]
+                if near:
+                    uses[name].add((path, min(near, key=lambda n: abs(n - line))))
             for unit, name, lines, patterns in found:
                 for k, i, value in patterns:
                     places[k][value].append((len(functions), i))
@@ -192,6 +219,9 @@ def build():
     for path in sources.values():
         files.update(set(WORD.findall((BASE / path).read_text(errors="replace"))))
     INDEX.write_bytes(pickle.dumps((functions, {k: dict(v) for k, v in places.items()}, sources, dict(files))))
+    # Name, members, functions that it calls, operators, how many lines call it, two of them.
+    INLINES.write_text("".join("\t".join([name, *body, str(len(uses[name])), *(f"{path}:{line}" for path, line in sorted(uses[name])[:2])]) + "\n"
+                               for name, body in sorted(bodies.items())))
     print(f"like: {len(functions)} matched functions, {sum(len(f[2]) for f in functions)} instructions")
 
 

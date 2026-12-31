@@ -18,6 +18,8 @@ pub struct WhyAnswer {
     /// True when the compiler, forced to that choice, gave the code of the original.
     @std.Json(omit_empty) proved: Option<bool> = .None
     @std.Json(omit_empty) edit: str = ""
+    /// Code of the game that can stand there in the original, with a line that has it.
+    @std.Json(omit_empty) real_code: Vec<str> = []
     @std.Json(omit_empty) or: Vec<str> = []
     @std.Json(omit_empty) also: Vec<str> = []
     @std.Json(omit_empty) cannot_tell: str = ""
@@ -34,6 +36,13 @@ priv struct Case { job: Job, tree: str, original: Object, target: Code, now: Com
 /// The environment that makes the recorder write what it decides for the function to `notes`. Empty when it cannot record this file.
 pub fn watching(j: Job, notes: str) -> Vec<str> {
     if j.unit.compiler == RECORDED { ["MWSEE_OUT=$notes", "MWSEE_NAME=${j.function}"] } else { [] }
+}
+
+/// The same, and what each line of the function touches.
+priv fn watching_all(j: Job, notes: str) -> Vec<str> {
+    let out = watching(j, notes)
+    out.push("MWSEE_BODIES=1")
+    out
 }
 
 /// Reads one compile of the function: its code and what the recorder wrote.
@@ -78,9 +87,9 @@ priv fn compile_recorded(j: Job, tree: str, name: str, force: Vec<str>) -> Compi
 }
 
 /// The text of a source line, short. A line that only closes a block says nothing.
-priv fn line_text(c: Case, n: i64) -> str {
-    if n < 1 || n > c.lines.len().to_i64() { return "" }
-    let t = c.lines[(n - 1).to_u64()].trim()
+priv fn line_text(lines: Vec<str>, n: i64) -> str {
+    if n < 1 || n > lines.len().to_i64() { return "" }
+    let t = lines[(n - 1).to_u64()].trim()
     if t.len() < 3 { return "line $n" }
     let end = t.floor_char_boundary(std.num.min(t.len(), 90))
     "line $n `${t[0..end]}`"
@@ -94,7 +103,7 @@ priv fn line_near(c: Case, at: u64) -> str {
     while i > 0 {
         i -= 1
         let n = source_line(c, c.record.code[i])
-        if n > 0 { return line_text(c, n) }
+        if n > 0 { return line_text(c.lines, n) }
     }
     ""
 }
@@ -169,7 +178,7 @@ priv fn explain_call(c: Case, mut a: WhyAnswer) -> bool {
         a.value = "the call of `${plain_name(f)}`"
         for x in c.record.calls {
             if x.function != f || x.verdict != "pasted" { continue }
-            a.original_needs = "a real call. Ours pastes the function in${at_line(line_text(c, x.line))}"
+            a.original_needs = "a real call. Ours pastes the function in${at_line(line_text(c.lines, x.line))}"
             a.edit = "A function stays a call when it stands in a condition such as `a && f()` and has an `if` or a loop, when it is not `inline` and has more than 15 statements, or when it is called from a pasted function and has more than 10 statements (7 at the second level, 3 at the third). This one has ${x.statements}, ${x.depth} levels deep."
             return true
         }
@@ -335,7 +344,18 @@ priv fn explain_stack(c: Case, mut a: WhyAnswer) needs { std.sys.Process } {
             break
         }
     }
+    if x < y { a.edit = "Most often the original calls an inline function that ours writes out, or it has `x += y` where ours has `x = x + y`. Each takes 8 bytes or more of the frame, also when the code stays equal." }
     a.cannot_tell = "Which variable or temporary takes the space. All other code is equal."
+}
+
+/// Not for a wrong number, a value that needs a variable, a call that stays one, or a frame that is not too small: another form of the
+/// code does not help there.
+priv fn can_be_real_code(a: WhyAnswer) -> bool {
+    match a.choice {
+        "" | "value" => false,
+        "stack slot" => a.edit != "",
+        _ => !a.value.contains(READS_AGAIN) && !a.value.contains(STAYS_CALL),
+    }
 }
 
 pub fn why(j: Job) -> WhyAnswer needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
@@ -349,9 +369,10 @@ pub fn why(j: Job) -> WhyAnswer needs { std.sys.Fs, std.sys.Process, std.sys.Clo
         if made.new_pch && j.pch is .Some(p) { compile_pch(p, made.tree, j.tools)? }
         let start = std.sys.Clock.now()
         let notes = "${j.scratch}/base.txt"
-        if !compile(j.unit, made.tree, "${j.scratch}/base.o", false, j.tools, watching(j, notes))? { fail Failed { why: "the recorder gave no answer for this file" } }
+        if !compile(j.unit, made.tree, "${j.scratch}/base.o", false, j.tools, watching_all(j, notes))? { fail Failed { why: "the recorder gave no answer for this file" } }
         let c = open_case(j, made.tree, "${j.scratch}/base.o", notes, (std.sys.Clock.now() - start) / 1_000_000)?
         explain(c, mut a)
+        if can_be_real_code(a) { a.real_code = real_code(Ours { function: j.function.clone(), record: move c.record, lines: move c.lines }, a) }
     } catch {
         Failed { why, .. } => { a.cannot_tell = why }
     }

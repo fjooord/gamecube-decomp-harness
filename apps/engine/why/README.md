@@ -29,10 +29,37 @@ That function matches when `getPollutionDegree` reads `layer->mCounter` in place
 | `value`, `original_needs` | The value that got the wrong choice with its source line, and what the original needs instead |
 | `proved` | True when the compiler, forced to that choice, gives the code of the original. Absent when nothing was forced |
 | `edit` | The kind of edit that changes such a choice |
+| `real_code` | At most two forms of the game that can stand at that place in the original, best first, each with a line of finished code |
 | `or`, `also` | Other single changes that do the same. More changes that are needed together |
 | `cannot_tell` | What it does not know |
 
 Exit 0 is an answer. Exit 2 is a wrong call, with `error`.
+
+## From the choice to the real code
+
+A choice of the compiler is no source. `real_code` names source that makes it, for example:
+
+- `` `JGeometry::TVec3<f>::scaleAdd()` can be what ours writes out at line 304 `mVelocity.x += bounce * record.mResultWalls[0]->mNormal.x;`. Finished code calls it 2 times, such as libs/JSystem/src/JParticle/JPAParticle.cpp:88 `mBaseVelocity.scaleAdd(unk78, unk68, mBaseVelocity);`. ``
+- `` `mFlags |= ...` in place of `mFlags = mFlags | ...` at line 88. The compiler reads `mFlags` again for it. ``
+
+Most of these differences come from an inline function that ours writes out by hand. The pasted code gives the compiler one more variable for the object, so it shares, moves and counts other things. The second cause is a change in place: the compiler never shares a value that it changes in place.
+
+`like.py build` makes the table `build/gc-base/inlines.tsv` when the game is prepared: for each of the 8,448 inline functions the members and globals it touches, the functions it calls, its operators, how often finished code calls it and two of those places. `real` looks for the functions whose parts all stand within 3 lines of each other in ours. Rare parts count more, an operator that ours does not have counts against it, and so does the distance from the place of the answer. The weights are set on one group of hidden cases and measured on another one.
+
+How often is it right?
+
+| Cases | Shows a form | The true one is shown |
+|---|---|---|
+| An inline function taken out of a finished function (269, not used for the weights) | 215 | 184 |
+| `x op= y` written as `x = x op y` (81, not used for the weights) | 76 | 76 |
+| The same two, where only the stack frame changed (666) | 543 | 407 |
+| A local variable that was the true cause (539) | 127 | 0. It never names a variable |
+| Older texts that people wrote, before the edit that finished them (664) | 248 | 72 |
+| Older texts of people where only the stack frame differed (680) | 419 | 172 |
+
+So with one thing missing it is nearly always right, and in an unfinished function about one time in three. Read the function that it names before you use it.
+
+It says nothing for a value that ours reads again, for a call that ours does not paste in and for a wrong number. The edit there is a variable, one level of calls less, or the number itself. It never names a cast to the same type or a copy that only one read uses.
 
 ## The line in `gc test`
 
@@ -68,7 +95,9 @@ The recorder writes one line for each decision. `record.blood` reads these:
 | `G class count free`, `K`, `V`, `C class value register` | One run of the allocator: free registers, the values with their neighbours, and the registers |
 | `O offset id`, `L id line` | The instruction at an offset of the final code, and its source line |
 | `N temp how line name callee` | Where a temporary comes from: a parameter or variable of a pasted function, or an expression that occurs again |
-| `H line depth statements verdict callee key` | What the inliner did with a call |
+| `H line depth statements verdict callee key` | What the inliner did with a call. The lines of a function stand before its `F` |
+| `J name members callees operators` | With `MWSEE_BODIES`: what a pasted function does, one time for each file. A list is `a;b;`, or `-` when it is empty |
+| `X line members operators` | With `MWSEE_BODIES`: what the statements of a source line touch, with the pasted functions |
 | `A kind key line text` | A step of the optimizer. `steps.blood` names the kinds. `key` names the step for a forced compile |
 | `R kind key line killer_line text \| killer` | A value that is read again, because `killer` made the compiler forget it |
 | `W offset word kind distance name` | A word of the final code and what its relocation says. A constant is `=` and its bytes |
@@ -77,7 +106,7 @@ Forced choices: `r class value rank` is the pick order, `o 0 id place` the place
 
 ## Files
 
-`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` turns words into keys without registers, and the compare itself is `stack` of gc. `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers` and `solve` explain registers. `force` tries the choices in the compiler, `bench` puts the words of a try into a copy of our object so that the compare of gc can read them, `steps` and `order` say them in the words of the source. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
+`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` turns words into keys without registers, and the compare itself is `stack` of gc. `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers` and `solve` explain registers. `force` tries the choices in the compiler, `bench` puts the words of a try into a copy of our object so that the compare of gc can read them, `steps` and `order` say them in the words of the source. `real` finds the real code that makes such a choice. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
 
 ## Build and test
 
@@ -87,6 +116,7 @@ Forced choices: `r class value rank` is the pick order, `o 0 id place` the place
 
 - Only files of GC/1.2.5 can be recorded. For others it says `cannot tell`.
 - `gc why` answers in 1 to 3 seconds when instructions differ, and in 0.1 to 0.5 seconds when only registers do.
+- `real_code` needs `inlines.tsv`. A game that was prepared before this file existed gives no `real_code`.
 - A proof says that the choice is right. It does not say that one edit gives it: an edit can also move other values.
 
 ## Proof

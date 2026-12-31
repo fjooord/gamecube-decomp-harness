@@ -1,0 +1,173 @@
+/// Which real code of the game does what ours writes out: its inline functions, and `x += y`.
+///
+/// Many differences come from an inline function that ours writes out by hand. The code that is pasted in gives the compiler one more
+/// variable for the object, so it shares, moves and counts other things. like.py writes the table of what each inline function does.
+namespace gc
+
+/// The function of the worker: its link name, what the recorder wrote about it, and the lines of its file.
+pub struct Ours { function: str, record: Record, lines: Vec<str> }
+
+/// A part is a member, a global or a function that the body calls. `places` are lines of finished code that call it.
+priv struct Inline { name: str, class: str, parts: Vec<str>, operators: Vec<str>, uses: u64, places: Vec<str> }
+
+/// A form with the line of ours that it can replace.
+priv struct Form { name: str, text: str, score: f64 }
+
+/// Parts of one body stand at most this many lines apart in ours.
+const SPREAD: i64 = 3
+/// Below this, a form that fits is wrong more often than right.
+const ENOUGH: f64 = 0.5
+
+priv fn read_inlines() -> Vec<Inline> needs { std.sys.Fs } {
+    let out: Vec<Inline> = []
+    for line in (std.sys.Fs.read_text("$BASE/inlines.tsv") ?? "").lines() {
+        let w = line.split("\t")
+        if w.len() < 5 { continue }
+        let parts = items(w[1])
+        parts.append_move(items(w[2]))
+        let places: Vec<str> = []
+        for i in 5..w.len() { places.push(w[i].clone()) }
+        if !parts.is_empty() { out.push(Inline { name: w[0].clone(), class: class_of(w[0]), parts, operators: items(w[3]), uses: std.num.parse_u64(w[4]) ?? 0, places }) }
+    }
+    out
+}
+
+/// A list of the recorder: `a;b;`, or `-` when it is empty.
+pub fn items(list: str) -> Vec<str> { if list == "-" { [] } else { list.split(";").filter { x => x != "" } } }
+
+priv fn last_name(name: str) -> str {
+    let all = name.split("::")
+    all[all.len() - 1].split("<")[0].clone()
+}
+
+/// The word that the source has for a part: `mNormal` for `TBGCheckData::mNormal`, `getNormal` for its getter.
+priv fn word_of(part: str) -> str { if part.contains("::") { last_name(part) } else { last_name(plain_name(part)) } }
+
+/// The class of a member or of a function, without the names around it, or "".
+priv fn class_of(part: str) -> str {
+    let all = (if part.contains("::") { part.clone() } else { plain_name(part) }).split("::")
+    if all.len() < 2 { "" } else { all[all.len() - 2].split("<")[0].clone() }
+}
+
+priv fn has_word(text: str, word: str) -> bool {
+    let at: u64 = 0
+    while (try text.find_from(word, at)).ok() is .Some(i) {
+        at = i + word.len()
+        if (i == 0 || !is_name_byte(text.byte(i - 1))) && (at >= text.len() || !is_name_byte(text.byte(at))) { return true }
+    }
+    false
+}
+
+priv fn far(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
+
+/// The lines of ours that name a part. A statement can take more than one line, so the word can stand near the line of the compiler.
+priv fn find_part(c: Ours, part: str, line: i64, mut out: Map<str, Vec<i64>>) {
+    let word = word_of(part)
+    let lines = out.lookup(part) ?? []
+    for n in std.num.max(line - 2, 1)..std.num.min(line + 2, c.lines.len().to_i64()) + 1 {
+        if !lines.contains(n) && has_word(c.lines[(n - 1).to_u64()], word) { lines.push(n) }
+    }
+    if !lines.is_empty() { out.insert(part.clone(), lines) }
+}
+
+/// The line nearest to `at` that has all parts of a body around it.
+priv fn place_of(f: Inline, ours: Map<str, Vec<i64>>, at: i64) -> Option<i64> {
+    let best: Option<i64> = .None
+    for p in f.parts { if !ours.contains(p) { return .None } }
+    for p in f.parts {
+        for n in ours.lookup(p) ?? [] {
+            if best is .Some(b) && far(b, at) <= far(n, at) { continue }
+            if f.parts.all({ q => (ours.lookup(q) ?? []).any({ m => far(m, n) <= SPREAD }) }) { best = .Some(n) }
+        }
+    }
+    best
+}
+
+priv fn inline_forms(c: Ours, at: i64) -> Vec<Form> needs { std.sys.Fs } {
+    let table = read_inlines()
+    let ours: Map<str, Vec<i64>> = Map.new()
+    for t in c.record.touches { for p in t.parts { find_part(c, p, t.line, mut ours) } }
+    for h in c.record.calls { find_part(c, h.function, h.line, mut ours) }
+    let common: Map<str, u64> = Map.new()
+    for f in table { for p in f.parts { common.insert(p.clone(), (common.lookup(p) ?? 0) + 1) } }
+    let classes: Set<str> = Set.new()
+    classes.insert(class_of(c.function))
+    for t in c.record.touches { for p in t.parts { classes.insert(class_of(p)) } }
+    for h in c.record.calls { classes.insert(class_of(h.function)) }
+    let out: Vec<Form> = []
+    for f in table {
+        let .Some(line) = place_of(f, ours, at) else { continue }
+        if f.name == c.function { continue }
+        // A rare part says more. An operator that ours does not have there says that the body does something else.
+        let score = 0.06 * std.f64.ln(1.0 + f.uses.to_f64())
+        for p in f.parts { score += 1.0 / std.f64.ln(2.0 + (common.lookup(p) ?? 0).to_f64()) }
+        for o in f.operators { score += if c.record.touches.any({ t => far(t.line, line) <= 2 && t.operators.contains(o) }) { 0.15 } else { -0.6 } }
+        if at > 0 { score -= 0.15 * std.num.max(far(line, at) - 1, 0).to_f64() }
+        if f.uses == 0 { score -= 0.3 }
+        if f.class != "" && !classes.contains(f.class) { score -= 2.0 }
+        out.push(Form { name: plain_name(f.name).split("<")[0].clone(), text: "`${plain_name(f.name)}()` can be what ours writes out${at_line(line_text(c.lines, line))}. ${uses_text(f)}", score })
+    }
+    out
+}
+
+priv fn uses_text(f: Inline) -> str needs { std.sys.Fs } {
+    if f.places.is_empty() { return "No finished code calls it yet." }
+    let place = f.places[0].split(":")
+    let lines = (std.sys.Fs.read_text("$BASE/${place[0]}") ?? "").lines()
+    let n = std.num.parse_u64(place[1]) ?? 0
+    let text: str = if n > 0 && n <= lines.len() { lines[n - 1].trim().clone() } else { "" }
+    "Finished code calls it ${f.uses} ${if f.uses == 1 { "time" } else { "times" }}, such as ${f.places[0]} `${text[0..text.floor_char_boundary(std.num.min(text.len(), 90))]}`."
+}
+
+/// `x = x + y`, where the original can have `x += y`. The compiler never shares a value that it changes in place.
+priv fn operator_forms(c: Ours, at: i64) -> Vec<Form> {
+    let out: Vec<Form> = []
+    let seen: Set<i64> = Set.new()
+    for t in c.record.touches {
+        if t.line < 1 || t.line > c.lines.len().to_i64() || !seen.insert(t.line) { continue }
+        let sides = c.lines[(t.line - 1).to_u64()].trim().split(" = ")
+        if sides.len() != 2 { continue }
+        let x = sides[0].replace(" ", "")
+        let rest = sides[1].replace(" ", "")
+        if !rest.starts_with(x) { continue }
+        for o in ["<<", ">>", "+", "-", "*", "/", "|", "&", "^", "%"] {
+            if !rest[x.len()..].starts_with(o) { continue }
+            let near = if at > 0 { std.num.max(far(t.line, at) - 1, 0).to_f64() } else { 0.0 }
+            let step = (o == "+" || o == "-") && rest[x.len() + 1..] == "1;"
+            let (real, now) = if step { ("$o$o$x", "$x = $x $o 1") } else { ("$x $o= ...", "$x = $x $o ...") }
+            out.push(Form { name: "$o=", text: "`$real` in place of `$now`${at_line("line ${t.line}")}. The compiler reads `$x` again for it.", score: 3.0 - 0.25 * near })
+            break
+        }
+    }
+    out
+}
+
+/// The line that an answer is about, or 0.
+priv fn line_in(a: WhyAnswer) -> i64 {
+    for text in [a.value.clone(), a.first.clone(), a.original_needs.clone()] {
+        if (try text.find("line ")).ok() is .Some(i) {
+            let to = i + 5
+            while to < text.len() && is_digit(text.byte(to)) { to += 1 }
+            if (try std.num.parse_i64(text[i + 5..to])).ok() is .Some(n) { return n }
+        }
+    }
+    0
+}
+
+/// At most two forms of real code that fit the place of an answer, best first.
+pub fn real_code(c: Ours, a: WhyAnswer) -> Vec<str> needs { std.sys.Fs } {
+    let at = line_in(a)
+    let all = operator_forms(c, at)
+    all.append_move(inline_forms(c, at))
+    all.sort_by({ (x: Form, y: Form) -> Ordering => if x.score > y.score { .Less } else if x.score < y.score { .Greater } else { x.name.cmp(y.name) } })
+    let names: Vec<str> = []
+    let out: Vec<str> = []
+    for f in all {
+        if f.score < ENOUGH || out.len() == 2 { break }
+        // The same function for another type is the same form.
+        if names.contains(f.name) { continue }
+        names.push(f.name.clone())
+        out.push(f.text.clone())
+    }
+    out
+}
