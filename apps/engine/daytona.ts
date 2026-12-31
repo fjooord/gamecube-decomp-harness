@@ -6,7 +6,7 @@ import { commands, reap, SandboxError, type Execute } from "./sandbox"
 // Inject the agent's @daytona/sdk 2.12.0 client.v2. The engine never loads credentials.
 // The image is private to the project. Pin the immutable ID, never a registry tag.
 const owner = "gc-engine-worker"
-const image = "img_Xzrfn3dXd29srtRgw6PCT4"
+const image = "img_FceQVii6d4tQVr6EHwJ4Dz"
 const resources = { cpu: 0.125, cpuMax: 0.5, memory: 0.5, memoryMax: 0.5, diskMax: 0.5 }
 const idle = 60
 const slots = 100
