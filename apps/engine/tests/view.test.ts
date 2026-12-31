@@ -572,6 +572,12 @@ test("Agents previews the current gate until a recording supplies the worker's a
   expect(preview).toContain("at least three wrong places")
   expect(preview).toContain("same place in many functions")
   expect(preview).toContain("Every such edit is judged like your own.")
+  const order = "When operations match and only saved registers (r14 to r31, f14 to f31) are swapped"
+  expect(preview).toContain(order)
+  expect(preview.indexOf(order)).toBeLessThan(preview.indexOf("check in-place updates"))
+  expect(preview).toContain("declare the one with the higher original register first")
+  expect(preview).toContain("29 or more other values (32 for floats)")
+  expect(preview).toContain("Never add a dead variable or a needless copy.")
   expect(preview).toContain("When operations match and only registers differ")
   expect(preview).toContain("one value for v=v*s (v*=s) and both v=v+a and v=a+v (v+=a)")
   expect(preview).toContain("v=s*v reverses the factors and creates two values")
