@@ -64,8 +64,8 @@ priv fn declared(line: str) -> str {
 
 priv fn indent(line: str) -> u64 { line.len() - line.trim_start().len() }
 
-/// The functions and classes around line `at`, the nearest first. The game's sources are formatted, so the indent says what is around.
-priv fn around_line(lines: Vec<str>, at: u64, from: u64) -> Vec<str> {
+/// The lines that open what is around line `at`, the nearest first. The game's sources are formatted, so the indent says what is around.
+priv fn lines_above(lines: Vec<str>, at: u64, from: u64) -> Vec<str> {
     let out: Vec<str> = []
     let depth = from
     let k = std.num.min(at, lines.len() + 1)
@@ -74,11 +74,21 @@ priv fn around_line(lines: Vec<str>, at: u64, from: u64) -> Vec<str> {
         let line = lines[k - 1]
         if line.trim().len() < 2 || line.trim().ends_with(":") || indent(line) >= depth { continue }
         depth = indent(line)
-        let name = declared(line)
-        if name != "" { out.push(name) }
+        out.push(line.clone())
     }
     out
 }
+
+/// The same, with line `at` itself when it stands at the edge.
+pub fn lines_around(lines: Vec<str>, at: u64) -> Vec<str> {
+    if at == 0 || at > lines.len() { return lines_above(lines, at, 1) }
+    let out = lines_above(lines, at, std.num.max(indent(lines[at - 1]), 1))
+    out.push(lines[at - 1].clone())
+    out
+}
+
+/// The functions and classes around line `at`, the nearest first.
+priv fn around_line(lines: Vec<str>, at: u64, from: u64) -> Vec<str> { lines_above(lines, at, from).map({ line => declared(line) }).filter({ n => n != "" }) }
 
 priv fn add_new(mut to: Vec<str>, names: Vec<str>) { for n in names { if n != "" && !to.contains(n) { to.push(n.clone()) } } }
 

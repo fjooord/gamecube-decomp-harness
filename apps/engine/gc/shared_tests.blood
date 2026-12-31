@@ -1,0 +1,123 @@
+namespace gc
+
+// stwu r1, then stw r3 for each place.
+priv fn frame_with(size: u32, places: Vec<u32>) -> Body {
+    let words: Vec<u32> = [0x94210000 | (0x10000 - size)]
+    for p in places { words.push(0x90610000 | p) }
+    plain(words)
+}
+
+priv fn a_move(function: str, size: (u32, u32), before: Vec<u32>, after: Vec<u32>, target: Vec<u32>, code: str) -> Moved {
+    let theirs = frame_with(64, target)
+    let n = target.len() + 1
+    let keys: Vec<str> = []
+    for i in 0..40u64 { keys.push("$code$i") }
+    Moved {
+        unit: "u", function: function.clone(), from: 99.0, to: 98.0, keys,
+        before: read_frame(frame_with(size.0, before), theirs, Vec.from_fn(n, { i => i.to_i64() })),
+        after: read_frame(frame_with(size.1, after), theirs, Vec.from_fn(n, { i => i.to_i64() })),
+    }
+}
+
+/// 12 bytes too many below both places, and the edit takes them away.
+priv fn put_right(name: str) -> Moved { a_move("${name}__3TFoFv", (72, 64), [32, 36], [20, 24], [20, 24], name) }
+/// 12 bytes too many hid that 12 are missing. The edit shows them. 8 more were missing above.
+priv fn a_loser(name: str) -> Moved { a_move("${name}__3TFoFv", (56, 48), [20, 24, 40], [8, 12, 28], [20, 24, 48], name) }
+/// The place was wrong already, and is more wrong now.
+priv fn moved_away(name: str) -> Moved { a_move("${name}__3TFoFv", (64, 56), [16, 24], [4, 12], [20, 28], name) }
+
+priv fn proof_of(moved: Vec<Moved>, tries: u64, mut worse: Vec<Change>) -> Proof { shared_proof(moved, Edits { count: 1, heads: ["TBar::own()"] }, tries, mut worse) }
+
+priv fn a_change(m: Moved, from: f64) -> Change { Change { unit: m.unit.clone(), function: m.function.clone(), from, to: from - 0.5 } }
+
+const NAMES: [str; 8] = ["aa", "bb", "cc", "dd", "ee", "ff", "gg", "hh"]
+
+test "a place of ours next to the original" {
+    let theirs = frame_with(64, [20, 32])
+    let f = read_frame(frame_with(56, [8, 24]), theirs, [0, 1, 2])
+    assert f.gaps == [12, -4] && f.top == 0 && f.alone && !f.exact && f.wrong_place()
+    // Only the size: no place that the code uses is wrong.
+    let g = read_frame(frame_with(56, [20, 32]), theirs, [0, 1, 2])
+    assert g.gaps.is_empty() && g.top == 8 && !g.wrong_place()
+    // Other code differs. A single instruction can stand next to a wrong one, so its place says nothing.
+    let other = plain([0x9421FFC0, 0x90610014, 0x80610014, 0x90610020, 0x38600001])
+    let h = read_frame(plain([0x9421FFC0, 0x90610014, 0x80610014, 0x90610008, 0x38600002]), other, [0, 1, 2, 3, -1])
+    assert !h.alone && h.places.len() == 1 && h.places[0].at == 20 && h.places[0].off == 0
+}
+
+test "one change that many functions share" {
+    let moved: Vec<Moved> = []
+    for i in 0..5u64 { moved.push(put_right(NAMES[i])) }
+    let worse: Vec<Change> = []
+    assert proof_of(moved, 20, mut worse).proved
+    // More tries make it easier to find such an edit by chance.
+    let many = proof_of(moved, 100_000_000, mut worse)
+    assert !many.proved && many.falls.is_empty() && many.lacks.contains("the limit is once in 50")
+    // The first function was chosen, so two say too little.
+    assert !proof_of([put_right("aa"), put_right("bb")], 20, mut worse).proved
+}
+
+test "copies of one function count once" {
+    let moved: Vec<Moved> = []
+    for i in 0..5u64 { moved.push(a_move("load__${20 + i}TList<${std.text.repeat("1A", 6 + i / 2)}>Fv", (72, 64), [32, 36], [20, 24], [20, 24], "same")) }
+    let worse: Vec<Change> = []
+    let p = proof_of(moved, 20, mut worse)
+    assert !p.proved && p.lacks.contains("(1 without copies)")
+}
+
+test "where the functions go that get worse" {
+    let moved: Vec<Moved> = []
+    for i in 0..5u64 { moved.push(put_right(NAMES[i])) }
+    moved.push(a_loser("xx"))
+    moved.push(moved_away("yy"))
+    moved.push(Moved { function: "own__4TBarFv", ..moved_away("zz") })
+    let done = Moved { function: "done__3TFoFv", ..a_loser("done") }
+    done.before.exact = true
+    moved.push(done.clone())
+    // The last one changed its code, so it did not only move its frame.
+    let worse: Vec<Change> = [a_change(moved[5], 99.0), a_change(moved[6], 98.0), a_change(moved[7], 97.0), a_change(done, 100.0), Change { unit: "u", function: "code__3TFoFv", from: 90.0, to: 80.0 }]
+    let all = worse.clone()
+    let p = proof_of(moved, 20, mut worse)
+    assert p.proved && p.falls.map({ f => f.function.clone() }) == ["xx__3TFoFv", "yy__3TFoFv"]
+    assert p.falls[0].lost_right_place && p.falls[0].bytes == 12 && !p.falls[1].lost_right_place
+    assert worse.map({ c => c.function.clone() }) == ["own__4TBarFv", "done__3TFoFv", "code__3TFoFv"]
+    // Without the proof, nothing may fall.
+    worse = all.clone()
+    let q = proof_of(moved, 100_000_000, mut worse)
+    assert !q.proved && q.falls.is_empty() && worse.len() == 5
+}
+
+test "two must come right for each one that loses a right place" {
+    let moved: Vec<Moved> = []
+    for i in 0..6u64 { moved.push(put_right(NAMES[i])) }
+    for name in ["p", "q", "r"] { moved.push(a_loser(name)) }
+    let worse: Vec<Change> = []
+    assert proof_of(moved, 20, mut worse).proved
+    moved.push(a_loser("s"))
+    let p = proof_of(moved, 20, mut worse)
+    assert !p.proved && p.lacks.contains("4 against")
+}
+
+test "one edit that puts many places of a function right" {
+    let m = Moved { function: "f__3TFoFv", ..a_move("f__3TFoFv", (40, 64), [8, 12, 16, 20], [20, 40, 48, 60], [20, 40, 48, 60], "f") }
+    let one = Edits { count: 1, heads: [] }
+    assert m.before.gaps == [12, 16, 4, 8]
+    assert single_proof(m, one, 20) is .Some(_)
+    assert single_proof(m, one, 1_000) is .None
+    // Three edits can each be made to fit a place.
+    assert single_proof(m, Edits { count: 3, heads: [] }, 1) is .None
+}
+
+test "how many separate changes a diff has" {
+    let at_all = "diff --git a/x.cpp b/x.cpp\n--- a/x.cpp\n+++ b/x.cpp\n@@ -2 +2 @@\n-\tgpMap->f(1);\n+\tgetMap()->f(1);\n@@ -5 +5 @@\n-\tint a = gpMap->n;\n+\tint a = getMap()->n;\n"
+    let source = "void TFo::one() {\n\tgpMap->f(1);\n}\nvoid TFo::two() {\n\tint a = gpMap->n;\n}\n"
+    // The same change at every place of the game is one change, and changes no function by choice.
+    let e = count_edits(at_all, { f => source.clone() }, { code => 0 })
+    assert e.count == 1 && !is_edited(e, "one__3TFoFv")
+    // Some places are left, so a worker chose these two.
+    let chosen = count_edits(at_all, { f => source.clone() }, { code => 3 })
+    assert chosen.count == 2 && is_edited(chosen, "one__3TFoFv") && is_edited(chosen, "two__3TFoFv") && !is_edited(chosen, "one__4TBarFv")
+    // A nerve is written with a macro. A free function has no class.
+    let nerve = count_edits(at_all, { f => source.replace("void TFo::one()", "DEFINE_NERVE(TNerveOne, TFo)") }, { code => 3 })
+    assert is_edited(nerve, "execute__9TNerveOneCFv") && !is_edited(nerve, "free__Fv")
+}

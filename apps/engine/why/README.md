@@ -69,7 +69,7 @@ It says nothing for a value that ours reads again, for a call that ours does not
 
 ## Where the stack frame has another room
 
-For `stack only` all code is right. The frame alone proves no source, so `why` says where the room is, as a diagnosis, and `edit` says to stop without other evidence. [What a stack frame can prove](../gc/README.md#what-a-stack-frame-can-prove) has the one exception.
+For `stack only` all code is right. The frame alone proves no source, so `why` says where the room is, as a diagnosis, and `edit` says to stop without other evidence. [What a stack frame can prove](../gc/README.md#what-a-stack-frame-can-prove) has the three exceptions.
 
 `value` says where the original has more or less room than ours. When other code differs too, the first such place stands in `also`. For example:
 

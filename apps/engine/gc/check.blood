@@ -6,7 +6,9 @@ pub struct Change { unit: str, function: str, from: f64, to: f64 }
 
 @derive(std.Json)
 pub struct CheckAnswer {
-    status: str, score_before: f64, score_after: Option<f64>, reasons: Vec<str>, warnings: Vec<str>, better: Vec<Change>, worse: Vec<Change>,
+    status: str, score_before: f64, score_after: Option<f64>, reasons: Vec<str>, warnings: Vec<str>,
+    /// A function whose score moved stands in one of the three. `falls` is only there next to shared evidence.
+    better: Vec<Change>, worse: Vec<Change>, falls: Vec<Fall>,
     map_errors: Vec<str>, evidence: Vec<str>, files: Vec<str>, formatted: Vec<str>, patch: str,
 }
 
@@ -176,9 +178,12 @@ priv fn named_slot(r: Record, places: Vec<Option<i64>>, name: str) -> Option<i64
     .None
 }
 
+/// What the objects say. `frames_only`: nothing but stack frames supports the edit.
+priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [] }
+
 /// Looks into every object that the edit changed, for what the scores do not say.
-priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better: Vec<Change>, proved: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, BadObject } {
-    let out: Vec<str> = []
+priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better: Vec<Change>) -> Seen needs { std.sys.Fs } fails { std.sys.IoError, BadObject } {
+    let out = Seen {}
     let all = Difference.Same
     let code_is_better = false
     for u in units {
@@ -200,17 +205,77 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
         }
         let target = Object.parse(std.sys.Fs.read("$WORK/${u.target_path}")?)?
         for g in target.functions {
+            if a.function(g.name) is .Some(x) && b.function(g.name) is .Some(y) && compare_functions(a, x, b, y) == .Stack {
+                let theirs = code_of(read_body(target, g), [])
+                let ours = code_of(read_body(b, y), [])
+                let pairs = align(ours.keys, theirs.keys)
+                out.moved.push(Moved {
+                    unit: u.name.clone(), function: g.name.clone(), from: score_in(base, u.name, g.name), to: score_in(now, u.name, g.name),
+                    before: read_frame(read_body(a, x), theirs.body, pairs), after: read_frame(ours.body, theirs.body, pairs), keys: ours.keys.clone(),
+                })
+            }
             if score_in(now, u.name, g.name) < 100.0 { continue }
             let .Some(y) = b.function(g.name) else { continue }
             let hidden = hidden_difference(b, y, target, g)
             if hidden == "" { continue }
             // The base can hold the same mistake already.
             if score_in(base, u.name, g.name) == 100.0 && a.function(g.name) is .Some(x) && hidden_difference(a, x, target, g) == hidden { continue }
-            out.push("${g.name} in ${u.name} is at 100%, but $hidden")
+            out.reasons.push("${g.name} in ${u.name} is at 100%, but $hidden")
         }
     }
-    if !proved && (all == .Stack || (!better.is_empty() && !code_is_better)) { out.push("only the stack frame supports this edit") }
+    out.frames_only = all == .Stack || (!better.is_empty() && !code_is_better)
     out
+}
+
+/// How often `code` stands in the game's sources, without the lines that the edit adds.
+priv fn count_left(code: Vec<str>, diff: str) -> u64 needs { std.sys.Process, std.sys.Fs } {
+    let word = ""
+    for t in code { if starts_word(t) && t.len() > word.len() { word = t.clone() } }
+    if word == "" { return 1 }
+    let run = try { std.sys.Process.run_status(command("git", ["grep", "-lFw", "-e", word, "--", "src", "include", "libs"], WORK))? } catch { _ => return 1 }
+    let n: u64 = 0
+    for f in run.stdout.lines() { if is_source(f) { n += count_code(std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f") ?? []), code) } }
+    for h in read_hunks(diff) { n -= std.num.min(n, count_code(h.new, code)) }
+    n
+}
+
+/// How often a list of tokens stands in a text.
+pub fn count_code(text: str, code: Vec<str>) -> u64 {
+    let all = tokens(text)
+    let n: u64 = 0
+    for i in 0..all.len() {
+        if all[i].text != code[0] || i + code.len() > all.len() { continue }
+        let same = true
+        for k in 1..code.len() { if all[i + k].text != code[k] { same = false } }
+        if same { n += 1 }
+    }
+    n
+}
+
+/// Asks the frames of all functions for a proof: one change that many of them share, or one that puts many places of a function right.
+priv fn frame_proof(moved: Vec<Moved>, better: Vec<Change>, mut worse: Vec<Change>, diff: str, revision: str, tries: Option<u64>) -> Proof needs { std.sys.Process, std.sys.Fs } {
+    let edits = count_edits(diff, { f =>
+        try { std.text.from_utf8_lossy(std.sys.run_bytes(command("git", ["show", "$revision:$f"], WORK), 0)?.stdout) } catch { _ => "" }
+    }, { code => count_left(code, diff) })
+    let proof = shared_proof(moved, edits, tries ?? TRIES, mut worse)
+    let given = if tries is .None { "The number of tries was not given (`--tries`), so $TRIES are assumed" } else { "" }
+    // A function that the edit changes itself needs its own proof.
+    let own: Vec<str> = []
+    let open = false
+    for b in better {
+        let .Some(i) = moved.find_index({ m => m.unit == b.unit && m.function == b.function }) else { continue }
+        if proof.proved && !is_edited(edits, b.function) { continue }
+        if single_proof(moved[i], edits, tries ?? TRIES) is .Some(text) { own.push(text) }
+        else if is_edited(edits, b.function) { open = true }
+    }
+    if (own.is_empty() && !proof.proved) || open {
+        for f in proof.falls { worse.push(Change { unit: f.unit.clone(), function: f.function.clone(), from: f.from, to: f.to }) }
+        return Proof { lacks: if proof.proved { "a function that the edit changes itself has no proof of its own" } else if given != "" { "${proof.lacks}. $given" } else { proof.lacks } }
+    }
+    proof.evidence.append_move(own)
+    if given != "" { proof.evidence.push(given) }
+    proof.proved = true
+    proof
 }
 
 /// The text of the original linker map, which config.yml names.
@@ -224,12 +289,13 @@ priv fn linker_map(object: str) -> str needs { std.sys.Fs } fails { Wrong } {
 
 priv fn percent(x: f64) -> str { if x == x.round() { "${x.to_u64()}%" } else { "$x%" } }
 
-pub fn check(function: str, wanted: str, at_once: u64, tools: str, scratch: str) -> CheckAnswer needs { std.sys.Process, std.sys.Fs } fails { Wrong, NoCheck, BadObject, std.sys.IoError } {
+/// `tries` is how many edits were tested on this function before, by all workers.
+pub fn check(function: str, wanted: str, at_once: u64, tries: Option<u64>, tools: str, scratch: str) -> CheckAnswer needs { std.sys.Process, std.sys.Fs } fails { Wrong, NoCheck, BadObject, std.sys.IoError } {
     let base = read_report("$BASE/report.json")?
     let unit = find_unit(base, function, wanted)?
     let revision = read_text("$BASE/revision")?.trim().clone()
     let out = CheckAnswer {
-        status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), reasons: [], warnings: [], better: [], worse: [],
+        status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), reasons: [], warnings: [], better: [], worse: [], falls: [],
         map_errors: [], evidence: [], files: [], formatted: [], patch: "",
     }
     for f in work_diff(revision, scratch, ["--name-only"])?.lines() { if f != "" { out.files.push(f.clone()) } }
@@ -258,6 +324,15 @@ pub fn check(function: str, wanted: str, at_once: u64, tools: str, scratch: str)
     let now = read_report("$WORK/$report")?
     out.score_after = .Some(score_in(now, unit, function))
     let (better, worse) = compare_reports(base, now)
+    let seen = read_objects(units, base, now, better)?
+    out.evidence = order_evidence(out.files, revision, better, tools, scratch)?
+    let lacks = ""
+    if seen.frames_only && out.evidence.is_empty() {
+        let proof = frame_proof(seen.moved, better, mut worse, work_diff(revision, scratch, ["-U0"])?, revision, tries)
+        lacks = ": ${proof.lacks}"
+        out.falls = proof.falls
+        out.evidence = proof.evidence
+    }
     for i in 0..worse.len() {
         let w = worse[i]
         if i == 10 {
@@ -268,8 +343,8 @@ pub fn check(function: str, wanted: str, at_once: u64, tools: str, scratch: str)
             else { "${w.function} in ${w.unit} went from ${percent(w.from)} to ${percent(w.to)}" })
     }
     out.reasons.append_move(lost_data(base, now))
-    out.evidence = order_evidence(out.files, revision, better, tools, scratch)?
-    out.reasons.append_move(read_objects(units, base, now, better, !out.evidence.is_empty())?)
+    out.reasons.append_move(seen.reasons)
+    if seen.frames_only && out.evidence.is_empty() { out.reasons.push("only the stack frame supports this edit$lacks") }
     out.map_errors = map_errors(out.files)?
     for e in out.map_errors { out.reasons.push("new symbol map error: $e") }
     out.status = if !out.reasons.is_empty() { "rejected" } else if better.is_empty() { "nothing" } else { "passed" }

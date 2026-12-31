@@ -339,13 +339,10 @@ priv fn explain_instructions(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.
     say_cut(mut a, steps)
 }
 
-priv fn frame_of(c: Code) -> i64 {
-    for w in c.body.words { if w >> 16 == 0x9421 { return 0x10000 - (w & 0xFFFF).to_i64() } }
-    0
-}
+priv fn frame_of(c: Code) -> i64 { size_of(c.body.words) }
 
 /// What a frame can prove stands in the README of gc.
-const FRAME_ONLY: str = "The frame alone proves no source, so stop here without other evidence. Evidence is the same form in a sibling function of this file, an accessor of another object that holds at every site of its member, or a wrong type of a variable. The final check accepts an edit that moves only the frame just for an order of two declarations that the offsets prove."
+const FRAME_ONLY: str = "The frame alone proves no source, so stop here without other evidence. Evidence is the same form in a sibling function of this file, an accessor of another object that holds at every site of its member, or a wrong type of a variable. The final check accepts an edit that moves only the frame in three cases: an order of two declarations that the offsets prove, one change that puts the places right in many functions, and one edit that puts 3 or more wrong places of a function right."
 
 priv fn explain_stack(c: Case, mut a: WhyAnswer) needs { std.sys.Process } {
     a.choice = "stack slot"

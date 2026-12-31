@@ -52,6 +52,7 @@ priv fn class_of(part: str) -> str {
 }
 
 priv fn has_word(text: str, word: str) -> bool {
+    if word == "" { return false }
     let at: u64 = 0
     while (try text.find_from(word, at)).ok() is .Some(i) {
         at = i + word.len()
