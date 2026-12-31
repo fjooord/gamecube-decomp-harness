@@ -23,14 +23,14 @@ test "a place in the stack is no wrong code" {
 }
 
 test "only instructions prove a getter" {
-    let cases: Vec<(Trial, bool, str)> = [
-        (Trial { with_getter: 0, with_field: .Some(5), same: false }, true, "with `mX` in its place 5 of f differ from the original"),
-        (Trial { with_getter: 2, with_field: .Some(5), same: false }, true, "differ from the original, and 2 with the getter"),
-        (Trial { with_getter: 0, with_field: .Some(0), same: false }, false, "only the stack frame of f changes"),
-        (Trial { with_getter: 3, with_field: .Some(3), same: true }, false, "nothing changes in f"),
-        (Trial { with_getter: 5, with_field: .Some(2), same: false }, false, "f is nearer to the original"),
-        (Trial { with_getter: 0, with_field: .None, same: false, error: "illegal access" }, false, "does not compile, so nothing proves the getter: illegal access"),
-        (Trial { with_getter: 0, with_field: .None, same: false }, false, "x.cpp:2 calls `getX()`"),
+    let cases: Vec<(FieldTrial, bool, str)> = [
+        (FieldTrial { with_getter: 0, with_field: .Some(5), same: false }, true, "with `mX` in its place 5 of f differ from the original"),
+        (FieldTrial { with_getter: 2, with_field: .Some(5), same: false }, true, "differ from the original, and 2 with the getter"),
+        (FieldTrial { with_getter: 0, with_field: .Some(0), same: false }, false, "only the stack frame of f changes"),
+        (FieldTrial { with_getter: 3, with_field: .Some(3), same: true }, false, "nothing changes in f"),
+        (FieldTrial { with_getter: 5, with_field: .Some(2), same: false }, false, "f is nearer to the original"),
+        (FieldTrial { with_getter: 0, with_field: .None, same: false, error: "illegal access" }, false, "does not compile, so nothing proves the getter: illegal access"),
+        (FieldTrial { with_getter: 0, with_field: .None, same: false }, false, "x.cpp:2 calls `getX()`"),
     ]
     for (t, wanted, part) in cases {
         let (text, proved) = verdict_of(getter("mX", [2]), t, "f")
