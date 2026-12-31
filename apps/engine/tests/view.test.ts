@@ -171,6 +171,40 @@ test("a switch replaces both cursors, corrects old natural verdicts and separate
   journal.db.close()
 })
 
+test("rechecks of changed patches are separate from file imports in the queue, activity and traces", () => {
+  const journal = new Journal(":memory:")
+  const db = journal.db
+  db.run(`CREATE TABLE lead_settings(workers INTEGER);
+    INSERT INTO lead_settings VALUES(4);
+    CREATE TABLE lead_target(id INTEGER PRIMARY KEY, unit TEXT, symbol TEXT, note TEXT, state TEXT, job TEXT);`)
+  const reader = new Reader(db)
+  expect(reader.read().lead?.batches).toEqual([])
+  const original = journal.start(job)
+  journal.end(original, "passed", { check })
+  journal.event(original, "switch", {})
+  journal.event(original, "integration", { seq: 2, result: { reason: "review changed patch" } })
+  db.run("ALTER TABLE lead_target ADD COLUMN imported TEXT")
+  const file = crypto.randomUUID()
+  for (const [from, state] of [[original, "waiting"], [file, "waiting"], [file, "obsolete"]])
+    db.run("INSERT INTO lead_target(unit,symbol,state,imported) VALUES(?,?,?,?)",
+      [job.unit, job.symbol, state, JSON.stringify({ from, patch: "PRIVATE" })])
+  const pending = reader.read()
+  expect(pending.lead?.waitingImports).toBe(1)
+  expect(pending.lead?.batches).toMatchObject([
+    { recheckOf: original, total: 1, waiting: 1 },
+    { importFile: file, total: 2, waiting: 1, obsolete: 1 }
+  ])
+  expect(pending.lead?.queued[0].recheckOf).toBe(original)
+  expect(JSON.stringify(pending.lead)).not.toContain("PRIVATE")
+  const recheck = journal.start({ ...job, origin: "import", from: original })
+  const imported = journal.start({ ...job, origin: "import", from: file })
+  const trace = reader.read(pending.cursor, recheck)
+  expect(trace.rows[0].recheckOf).toBe(original)
+  expect(trace.rows[0].importFile).toBeUndefined()
+  expect(reader.read(0, imported).rows[0].importFile).toBe(file)
+  db.close()
+})
+
 test("the worker total includes concurrent owners using the same place, even on a trace", () => {
   const journal = new Journal(":memory:")
   const id = journal.start(job)

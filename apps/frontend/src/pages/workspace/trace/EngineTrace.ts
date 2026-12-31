@@ -55,7 +55,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       case "search": return row(d.solved ? "Solved by search" : "Search · " + text(d.status),
         [typeof d.score === "number" ? pct(d.score) : "", text(d.reason), typeof d.ms === "number" ? d.ms + " ms" : ""]
           .filter(Boolean).join(" · "), d.solved ? "text-up" : "text-soft");
-      case "import": return row("Imported patch", job.importFile);
+      case "import": return job.recheckOf ? row("Rechecking changed patch") : row("Imported patch", job.importFile);
       case "import-error": return row("Import failed", text(raw), "text-down");
       case "version": return row("Updated checkout", text(d.commit).slice(0, 12) + " · " + pct(d.score));
       case "integration": {
@@ -109,7 +109,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   const check = asObject(asObject(s.result).check);
   const rows: [string, string][] = [];
   rows.push(["Origin", originLabel(job)]);
-  if (job.note) rows.push([job.importFile ? "Import note" : "Lead note", job.note]);
+  if (job.note) rows.push([job.recheckOf ? "Recheck note" : job.importFile ? "Import note" : "Lead note", job.note]);
   if (job.commit) rows.push(["Checkout", job.commit.slice(0, 12)]);
   if (job.model) rows.push(["Worker model", workerModel(job)]);
   if (job.initial !== null) rows.push(["Initial", pct(job.initial)]);
@@ -140,7 +140,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
         h.div.key("decline-" + i).class("break-words py-1 text-down")
           .children(c.unit + " · " + c.symbol + " " + pct(c.before) + " → " + pct(c.after))),
       ...s.tries.map((other) => h.a.key(other.id).class("block py-1 text-soft underline hover:text-fg")
-        .attr("href", href(other.id)).children(`Other attempt · ${stamp(other.started)} · ${other.ended === null ? other.step : other.status}`)),
+        .attr("href", href(other.id)).children((job.recheckOf === other.id ? "Original job" : "Other attempt") +
+          ` · ${stamp(other.started)} · ${other.ended === null ? other.step : other.status}`)),
       check.patch ? fold("Final diff", text(check.patch)) : null,
       h.details.key("messages").class("py-1 text-soft").children(
         h.summary.class("cursor-pointer hover:text-fg").children(`Messages (${messages.length})`),

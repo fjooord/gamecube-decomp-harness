@@ -35,7 +35,7 @@ describe("the dashboard journal", () => {
   });
 
   it("shows current lead capacity independently of historical places and the chart period", () => {
-    const s = { ...blank(), activeCount: 90, lead: { workers: 100, waiting: 40, waitingImports: 0, latest: [], queued: [] } };
+    const s = { ...blank(), activeCount: 90, lead: { workers: 100, waiting: 40, waitingImports: 0, batches: [], latest: [], queued: [] } };
     const label = () => journalStatus({ key: "", range: "all", snapshot: s, offline: false }).label;
     expect(label()).toBe("LIVE · 90/100 busy · 40 waiting");
     s.lead.workers = 20;
@@ -87,6 +87,10 @@ describe("the dashboard journal", () => {
     s.builds.push(report(6, 800_000, "search", 55));
     expect(lastHour(s)).toMatchObject({ rate: 5, fromImports: 2, imports: 1, fromSearch: 2, searches: 1, unknown: 0 });
     expect(s.rows.map(originLabel)).toEqual(["Worker", "Import · input.json", "Search"]);
+    s.rows.push({ ...item("again", 900_000), recheckOf: "worker" });
+    s.builds.push(report(7, 901_000, "again", 57));
+    expect(originLabel(s.rows[3]!)).toBe("Patch recheck");
+    expect(lastHour(s)).toMatchObject({ rate: 7, fromImports: 2, imports: 1, fromRechecks: 2, rechecks: 1, fromSearch: 2 });
     expect(correctionLabel(s)).toContain("64 → 50 exact");
     expect(correctionLabel(s)).toContain("14 marked as nudges");
   });
