@@ -60,6 +60,13 @@ same sentence. Each line was compared with the words of both objects, by a scrip
 8 variants at once with 1 CPU and 512 MB, CPU for each, 24 calls before and after in turns: median 141.2 and 143.7 ms, least 125.4 and
 124.9 ms. The most memory is the same, 40 MB.
 
+inside where the line said "0 values in a wrong register" while registers were wrong: 58 of the 62 real variants, in 19 jobs, tried again. The
+other 4 stand on a file that cannot be built again. None says 0 now. Compared with the words of both objects by the same kind of script, all 58
+numbers are right, and so is what `next` names: 19 times two operands, 16 times two instructions, 6 times a value in two registers, 17 times
+only the first instruction.
+270 other variants with wrong registers: 264 have the same line, 6 said "0 before" and count instructions now. 271 variants of all kinds, one
+from each job: 270 have the same line, 1 said "0 before".
+
 real_code, the finished tool on cases with a known answer, 0.1 to 0.5 s for each:
 
   An inline function taken out of a finished function

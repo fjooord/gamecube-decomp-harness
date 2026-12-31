@@ -110,6 +110,10 @@ The place is right in the 8 cases that could be checked: a declared variable mor
 
 When only the frame differs, many edits can close it, and most of them are not what the authors wrote. So the line tells the worker to stop. It also gives the facts for a search with other evidence. It says if the frame moved: its size, the places that are right or wrong now and were not before, and the first room that is still wrong, as in the section above. A size is a multiple of 8. When it stays the same, the line says how far a place is from the one of the original. `as before` means that the edit did not change the first wrong room, also when the frame grew.
 
+- `another register in 1 instruction, 1 before. next: the two operands of instruction 428 at line 950 \`if (local_ac.y < dVar16 + 20.0f) {\` are the other way round`
+
+A value can have its register at most places and another one at the rest. When no value is wrong, now or before the edit, the line counts instructions in place of values. `next` then names the first two operands or two equal instructions that stand the other way round, else a value that the original keeps in two registers, else the first instruction with another register.
+
 It costs nearly nothing. The recorder makes the object that the score needs, so there is no second compile.
 
 ## How it works

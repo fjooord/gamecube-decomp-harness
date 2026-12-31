@@ -456,3 +456,11 @@ test "a value in two registers is most often an exchange" {
     let .Some((turns, _)) = find_exchanges(compared, code([0x7C7E1B78, 0x7C9F2378, 0x7C1EF800]), code([0x7C7E1B78, 0x7C9F2378, 0x7C1FF000])) else { fail Failed { why: "no exchange" } }
     assert turns == [Exchange { at: 2, with: 2 }]
 }
+
+test "registers that differ with no value in a wrong one" {
+    // add r3,r30,r31, or r3 and r4 from r30 and r31, against the same the other way round.
+    assert first_exchange(code([0x7C7EFA14]), code([0x7C7FF214])) == .Some(Exchange { at: 0, with: 0 })
+    assert first_exchange(code([0x7FC3F378, 0x7FE4FB78]), code([0x7FE4FB78, 0x7FC3F378])) == .Some(Exchange { at: 0, with: 1 })
+    assert first_exchange(code([0x7C7EFA14]), code([0x7C7EF214])) is .None
+    assert wrong_text(0, 2) == "another register in 2 instructions"
+}
