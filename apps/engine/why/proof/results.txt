@@ -149,3 +149,7 @@ The order of the original, forced on whole blocks, on the functions and cases wi
   With a time limit ten times as long, 84 of the 85 answers that the search gave before are the same. The other one takes 37 s and hits that
   limit too. With the normal limit some answers change from run to run, before and after this change.
   ms per call, median 1450 before and 1570 after, most 3890 and 3960, with one core for each call.
+
+The order of the places against the order of the declarations, in the finished functions of src/ at 15ffa7ee, for variables that an instruction uses:
+  declared in the function itself     96 functions, 144 pairs next to each other: in all 144 the one that is declared later stands lower
+  declared in a pasted function        4 functions, 7 pairs: in all 7 the one that is declared later stands higher

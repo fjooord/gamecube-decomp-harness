@@ -70,7 +70,7 @@ For `stack slot`, `value` says where the original has more or less room than our
 - `` the original has 12 bytes more between `pos` and `mtx`: a variable that is declared between them, or a larger type of `pos` in the original ``
 - `` the original has `pos` above `mtx`, ours below it. A variable that is declared later stands lower ``
 
-The compiler gives the places from low to high: arguments, variables of pasted functions, temporaries, then the declared variables with the last one first. A variable that the optimizer removed keeps its place. So 4 bytes more is often one pasted call, such as `getPosition()` for `mPosition`. The number is exact but for the padding in front of a slot, and the size of the frame is only a multiple of 8.
+The compiler gives the places from low to high: arguments, variables of pasted functions, temporaries, then the declared variables with the last one first. In a pasted function it is the other way round: a variable that is declared later stands higher. A variable that the optimizer removed keeps its place. So 4 bytes more is often one pasted call, such as `getPosition()` for `mPosition`. The number is exact but for the padding in front of a slot, and the size of the frame is only a multiple of 8.
 
 A wrong type looks like a missing variable. In `calcRootMatrix` of `TBossTelesa` the original has 16 bytes more above `lightMtx`, because `lightMtx` itself has 64 bytes there and 48 in ours.
 

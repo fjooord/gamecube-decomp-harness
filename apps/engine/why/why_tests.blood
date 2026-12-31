@@ -375,6 +375,10 @@ test "where the original has more room in the frame" {
         (16, 20, 20, 24, "the original has 4 bytes more below a temporary below `pos`: $pasted"),
     ]
     for (a, b, x, y, text) in cases { assert std.text.join(slot_changes(record, uses(a, b), uses(x, y)), "|") == text }
+    // Two variables of one pasted function, and one that has another owner.
+    let .Some(pasted_two) = read_record(FRAME.replace("N @7 param 3 this getPosition__6TActorCFv", "N @7 local 3 point setGoal__6TActorFv\nN @8 local 3 range setGoal__6TActorFv"), "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
+    assert slot_changes(pasted_two, uses(12, 16), uses(16, 12)) == ["the original has `point` of the pasted `TActor::setGoal` above `range` of the pasted `TActor::setGoal`, ours below it. In a pasted function, a variable that is declared later stands higher"]
+    assert slot_changes(pasted_two, uses(12, 20), uses(20, 12)) == ["the original has `point` of the pasted `TActor::setGoal` above `pos`, ours below it"]
 }
 
 test "how much room the original has when no gap shows it" {
