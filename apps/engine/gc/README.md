@@ -8,7 +8,7 @@ One small Blood program that tests, keeps and checks code edits for a decompilat
 | `gc test --function F --batch FILE` | Scores up to many patches at once, best first. `/work` stays the same | Blood, and real MWCC again for each 100% |
 | `gc why --function F` | Says which choice of the compiler makes the code differ, and what kind of edit changes it. See [why](../why/README.md) | the recorder |
 | `gc keep --patch FILE` or `--edits FILE` | Puts one change into `/work`, all of it or nothing | none |
-| `gc check --function F` | The final check against the base revision | real MWCC only |
+| `gc check --function F [--tries N]` | The final check against the base revision | real MWCC only |
 
 `--unit U` names the file when a function is in more than one. `--jobs N` sets how many compiles run at once. Without it: 4, or the CPUs of the sandbox when that is less.
 
@@ -39,18 +39,67 @@ A variant of `gc test` has an `id` and one of two forms. `gc keep --edits` takes
 - **Other files:** when an edit of a header makes the function better or brings it to 100%, `gc test` also compiles other files that hold the header, also through another header. `ninja -t deps` knows them. Files that name what changed come first: the function or class around it, and the functions of the same header that call it. The search stops at the first file with a loss, or after 2.2 seconds for all variants of the call. An object that is the same as in the base cannot lose. The others are scored and compared with the report of the base, so a loss can also come from an edit that is already kept. A file that does not compile any more counts as a loss. A file with no matching code is not counted. The Blood compiler decides, and `gc check` stays the final word. It also sees lost data.
 - **`stack_only`** says that the code is done: only distances from `r1` differ. Everything else is compared by what it does. A constant counts by its value and a variable or function by its name, because their places depend on the other functions of the file. A static table inside a function counts by its values too. `stack` holds the one rule, and [why](../why/README.md) uses the same.
 - **Constants without a relocation:** the compiler can keep the start of all constants in one register. `follow` finds what each register holds on every way through the function, so `lfs f0,36(r31)` also counts by the value that it reads.
-- **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function and the matched data of every file with the base, compares the changed objects, and runs the game's own symbol check. It refuses an edit that only moves the stack frame, also at 100%: a getter, a temporary and a padding give the same frame, so the frame alone does not say what the authors wrote. The base is `/work/build/gc-base`, which `prepare-game.sh` makes. `prepare-game.sh` also prints the `podman run` options of a sandbox, which mount the base read-only.
+- **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function and the matched data of every file with the base, compares the changed objects, and runs the game's own symbol check. It refuses an edit that only moves the stack frame, also at 100%, with [three exceptions](#what-a-stack-frame-can-prove): a getter, a temporary and a padding give the same frame, so the frame alone does not say what the authors wrote. The base is `/work/build/gc-base`, which `prepare-game.sh` makes. `prepare-game.sh` also prints the `podman run` options of a sandbox, which mount the base read-only.
 
 ## What a stack frame can prove
 
-One thing: the order of two declarations. In all 144 pairs of 96 finished functions, the variable that is declared later stands lower. So `gc check` accepts an edit of the frame when all of this is true, and then `evidence` names the places:
+Many edits make the same room, so a frame alone proves no source. `gc check` accepts an edit that moves only frames in three cases. `evidence` then says why.
+
+### 1. The order of two declarations
+
+In all 144 pairs of 96 finished functions, the variable that is declared later stands lower. So the frame shows the order when all of this is true:
 
 - The edit changes only the order of declarations in one block. A declaration passes at most 3 other statements.
 - Every function that gets better comes to 100%.
 - In each of them, two variables that the code uses changed their order, and both stand where the original has them now.
 - Every pair that changes its order holds a variable that the code uses. A variable that the optimizer removed only makes room, as a padding does.
 
-For variables of a pasted function the order is the other way round, and the edit moves the frame of every caller. Such an edit is refused here.
+For variables of a pasted function the order is the other way round, and the edit moves the frame of every caller. Such an edit needs case 2.
+
+### 2. One change that many functions share
+
+An inline function with a wrong body puts its bytes into every function that uses it. One change that puts them all right is hard to find by chance. The check compares the base, the edited object and the original in every function that the edit moves:
+
+| Word | Meaning |
+|---|---|
+| right by place | A place that the code uses stood wrong in the frame. Now the whole function is that of the original |
+| by the frame size only | It is right now, but only its size was wrong. Many edits do that, so it counts for nothing |
+| nearer, farther | Fewer or more bytes are missing than before |
+| against | A place that was right is wrong now |
+
+The edit passes when all of this is true:
+
+- **By chance it happens less than once in 50, after all tries.** Each separate change can be made to fit one function, so one function for each change is taken off. The others are a draw: a wrong edit puts each function that has a wrong place right with a chance of 2% to 10%, by the number of bytes. The result is multiplied by the tries.
+- **Copies count once:** instances of one template, two functions with 80% of their code in common, and two methods with one name, the same missing bytes and 50% of their code in common.
+- **Two different functions come right for each one against it.**
+- **No finished function falls**, and no code gets worse.
+
+A function that the edit changes in its own body does not count, because a worker can choose it. When the same replacement is made at every place of the game, nobody chose, and all functions count.
+
+`--tries N` is the number of edits that were tested on this function so far, by all workers. `gc` does not count them. 0 counts as 1. Without the option it takes 200 and says so.
+
+**Falls.** Next to such a proof, an unfinished function may get worse when the edit moves its frame and changes no instruction. Often two mistakes hid each other there. Such a function stands in `falls` and not in `worse`:
+
+```json
+{"unit": "mario/Enemy/enemy", "function": "zigzagToCurPathNode__11TSpineEnemyFffff", "from": 98.77742, "to": 98.73548, "bytes": 24, "lost_right_place": true}
+```
+
+`bytes` is how many more bytes are missing or too many. `lost_right_place` marks the ones against the edit. A function stands in only one of `better`, `worse` and `falls`. `falls` is always there, and is empty without a proof. `FALLS` in `shared.blood` turns it off. A finished function never goes there, and neither does one that the edit changes itself.
+
+**How often a wrong edit passes.** The missing bytes of the 1,374 functions where only the frame is wrong were dealt out anew between them, 240 times, copies always together. Then every edit of an inline function that takes or gives 4 to 24 bytes was tried. All of them are wrong. 49,026 fit one function, and lose no finished one:
+
+| Tries for one function | 1 | 5 | 20 | 50 to 1,000 |
+|---|---|---|---|---|
+| Passes after all tries | 0.14% | none | none | none |
+| The same when each copy counts | 2.2% | 7% | 14% | 20% and more |
+
+93% of the wrong edits that fit one function break a finished one, so they do not come that far.
+
+A real case: `TPathNode::getPoint()` reads the field and not `getPosition()`. 11 functions come right by place, 6 without copies, 3 are against it and 19 fall by 1.59 points in all. After 20 tries a wrong edit does as well once in 68. It passes only together with the repair of the one finished function that falls.
+
+### 3. One edit that puts many places of one function right
+
+It takes 3 or more wrong places, at least 2 more than the edit has separate changes. The function must be right then. The chance is the product of how often such a number of bytes is missing in the game, 25% for +4 down to 1% for a rare one. The most common ones are left out, one for each further change. It counts the tries as above.
 
 ## Fakes that `gc check` finds
 
@@ -74,7 +123,7 @@ The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes`
 
 ## Files
 
-`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `check`, `tricks` and `fakes` hold the final check.
+`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `check`, `tricks` and `fakes` hold the final check, and `shared` what the frames of all functions prove together.
 
 ## Build and test
 
