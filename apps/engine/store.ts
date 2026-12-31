@@ -112,9 +112,10 @@ export class Journal {
 
   tries({ unit, symbol }: Job) {
     return this.db.query<{ n: number }, [string, string]>(`
-      SELECT count(*) n FROM job j JOIN test t ON t.job=j.id
-      JOIN event e ON e.job=j.id AND e.kind='start'
-      WHERE j.symbol=? AND e.data->>'$.unit'=?`).get(symbol, unit)!.n
+      SELECT count(*) n FROM test WHERE job IN (
+        SELECT id FROM job j WHERE symbol=? AND
+          (SELECT data->>'$.unit' FROM event WHERE job=j.id AND kind='start' LIMIT 1)=?
+      )`).get(symbol, unit)!.n
   }
 
   exactTests(job: string, commit?: string) {

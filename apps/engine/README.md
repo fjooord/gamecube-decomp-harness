@@ -37,7 +37,10 @@ The engine removes the temporary home after write-up or interruption.
 If the engine dies, the kernel kills its CLIs. At startup, the engine checks each home's owner PID
 and process start time. It removes abandoned homes that belong to the current user.
 
-The engine serializes tool calls per conversation. Workers see all 16 tools throughout the job.
+The engine serializes tool calls per conversation. Workers see 16 tools throughout the job.
+Images with `/opt/gc/accessor` also offer `test_accessor`. Give it a member such as `TPoint::mValue`
+or a global name, and an existing getter or setter name without parentheses.
+It compares uses across the game in a disposable copy, records one test and stops after 180 seconds.
 A tool that belongs to the other phase returns a one-sentence refusal.
 A reviewer has its own conversation and only six tools. It can call `read`, `grep`, `glob`, `diff`, `draft` and `why`.
 
@@ -126,6 +129,9 @@ It gets up to eight distinct sets of changed lines from exact tests on the same 
 Each test may start on a different intermediate tree. Changes over 1,200 characters are omitted in full.
 `exactTestsOmitted` counts distinct changes left out. The evidence kit also counts skipped examples over 400 characters or beyond three per group.
 When the scorer supplies `warnings` and `evidence`, each list in the judge's `facts` keeps up to 12 complete messages within 2,400 characters.
+The judge also gets the full `falls` list. For a shared cause the first evidence entry reports counts, tries and chance.
+When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
+Imports use the scorer's default because the journal lacks their earlier experiments.
 `warningsOmitted` and `evidenceOmitted` count any messages left out. The worker receives all warnings even on a clue.
 It can inspect the finished game source read-only. Each attempt allows up to 20 inspections, 20 model calls and five minutes.
 By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-astra` for Astra at high effort.
@@ -233,9 +239,14 @@ When the last worker releases an old version, the engine removes its copy.
 After a natural exact review, `finish` waits for its turn to apply the patch to the latest commit in a private builder.
 If a clean merge changes the added or removed lines, the engine checks and reviews the new diff again.
 Ninja builds and links the game. The engine compares all functions and rejects unused files, conflicts, failed builds,
-incomparable reports, missed targets and any drop in another score. A refusal leaves the latest version intact.
+incomparable reports and missed targets. An exact function can never lose its match.
+An unfinished function may lose points only if the passed check for this patch lists its unit and symbol in `falls`.
+The score must remain at least `to` and the drop must be at most `from - to`. Clean builds and corrections enforce the same bounds.
+A refusal leaves the latest version intact.
 The worker receives the reason and a fresh checkout with its changes applied where possible. It keeps its remaining coding time.
 A successful build updates the baseline sources, objects and report. The engine refreshes the similarity index at most once per ten minutes.
+Every waiting target that reaches 100% becomes done. The lead's `status` and `job` show how many functions
+the published job made exact in `gained`, including functions that were never queued.
 
 For a worker on another machine, the pinned checkout offers a lazy `bundle` effect shared by workers on that revision.
 It returns `bytes` and an `install` command. Run the command with those bytes on standard input in a fresh, writable copy

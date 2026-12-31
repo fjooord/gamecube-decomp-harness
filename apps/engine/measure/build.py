@@ -121,6 +121,18 @@ def unexpected_declines(changes, falls):
     return refused
 
 
+def replay_scores(expected, changes, item):
+    if unexpected_declines(changes, item.get("falls", [])):
+        raise ValueError("Unapproved decline in score history")
+    seen = set()
+    for change in changes:
+        key = change["unit"], change["symbol"]
+        if key in seen or expected[key] != change["before"]:
+            raise ValueError("Inconsistent score history")
+        seen.add(key)
+        expected[key] = change["after"]
+
+
 def clean(request):
     # Reconstruct the pinned source tree independently of the running engine.
     # Read expected scores from the baseline and the recorded deltas, never
@@ -129,16 +141,10 @@ def clean(request):
     if git("rev-parse", "HEAD") != request["baseline"] or git("status", "--porcelain"):
         raise ValueError("Wrong prepared game")
     for item in request["patches"]:
-        if unexpected_declines(item["changes"], item.get("falls", [])):
-            raise ValueError("Unapproved decline in score history")
+        replay_scores(expected, item["changes"], item)
         if hashlib.sha256(item["patch"].encode()).hexdigest() != item["hash"] or apply(item["patch"])[0]:
             raise ValueError("Cannot restore the measured patch set")
         commit(item)
-        for change in item["changes"]:
-            key = change["unit"], change["symbol"]
-            if expected[key] != change["before"]:
-                raise ValueError("Inconsistent score history")
-            expected[key] = change["after"]
     revision = git("rev-parse", "HEAD")
     if request.get("revision") and revision != request["revision"]:
         raise ValueError("Unexpected commit after replay")
@@ -245,17 +251,19 @@ def replay(patches, prefix):
     results = list(prefix)
     seen = set()
     last = None
+    if prefix:
+        expected, _ = read(previous)
     for item, result in zip(patches, prefix):
         if "report" in result:
-            if unexpected_declines(result["changes"], item.get("falls", [])):
-                raise ValueError("Unapproved decline in prepared matches")
+            replay_scores(expected, result["changes"], item)
             if measure(dict(item, mode="restore")):
                 raise ValueError("Cannot restore the prepared matches")
             seen.add((item["unit"], item["symbol"]))
             last = result
     if last:
         rebuilt = measure(dict(mode="prefix"))
-        if rebuilt.get("report") != last["report"] or git("rev-parse", "HEAD") != last["revision"]:
+        if (rebuilt.get("report") != last["report"] or git("rev-parse", "HEAD") != last["revision"]
+                or read(previous)[0] != expected):
             raise ValueError("Prepared matches did not reproduce their measured game")
     for item in patches[len(prefix):]:
         target = item["unit"], item["symbol"]

@@ -101,6 +101,28 @@ class CombinedBuild(unittest.TestCase):
             self.previous.write_text(report(90, start))
             self.assertEqual(self.attempt(report(100, end), falls=[fall])["exact"], 1)
 
+    def test_prepared_results_cannot_hide_a_fall_or_reuse_an_approval(self):
+        self.previous.write_text(report(90, 85))
+        item = {"unit": "a", "symbol": "same"}
+        change = dict(unit="b", symbol="same", before=85, after=84)
+        saved = dict(report="digest", revision="rev", changes=[change])
+        with self.assertRaisesRegex(ValueError, "Unapproved decline"):
+            build.replay([item], [saved])
+        item["falls"] = [{"unit": "b", "function": "same", "from": 85, "to": 84, "bytes": 4}]
+        saved["changes"].append(dict(change, before=84, after=83))
+        with self.assertRaisesRegex(ValueError, "Unapproved decline"):
+            build.replay([item], [saved])
+        saved["changes"] = [dict(unit="a", symbol="same", before=90, after=100)]
+
+        def fake_build(request):
+            if request["mode"] == "restore":
+                return {}
+            self.previous.write_text(report(100, 84))
+            return saved
+        with patch.object(build, "measure", fake_build), patch.object(build, "git", return_value="rev"):
+            with self.assertRaisesRegex(ValueError, "did not reproduce"):
+                build.replay([item], [saved])
+
 
 class PatchBoundary(unittest.TestCase):
     def setUp(self):
