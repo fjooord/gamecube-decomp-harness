@@ -1,5 +1,7 @@
 import { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
+import { started } from "../agent-home"
+import { sameOwner } from "../lead/schema"
 import { sandbox } from "../sandbox"
 import { anchor, entries, historyPath, type Entry, type Measurement } from "./history"
 
@@ -19,31 +21,51 @@ export function verifications(history: Database) {
   history.run(`CREATE TABLE IF NOT EXISTS verification (
     id INTEGER PRIMARY KEY, build INTEGER NOT NULL, revision TEXT NOT NULL,
     at INTEGER NOT NULL, ms INTEGER NOT NULL, manual INTEGER NOT NULL, result TEXT NOT NULL)`)
-  const last = history.query<{ build: number; at: number }, []>("SELECT build,at FROM verification ORDER BY id DESC LIMIT 1")
   const accepted = history.query<{ seq: number }, []>(
     "SELECT seq FROM build WHERE seq>1 AND json_extract(result,'$.report') IS NOT NULL ORDER BY seq DESC LIMIT 1")
-  // Only an explicit successful recheck at this version or later clears a
-  // failure. A slower, older check can finish after a more recent one.
-  const failure = history.query(`
-    SELECT 1 FROM verification bad WHERE NOT json_extract(bad.result,'$.equal')
-    AND NOT EXISTS (SELECT 1 FROM verification ok WHERE ok.manual AND ok.id>bad.id
-      AND ok.build>=bad.build AND json_extract(ok.result,'$.equal')) LIMIT 1`)
-  const blocked = () => !!failure.get()
+  type Attempt = { id: number; build: number; at: number; manual: number; result: string }
+  const attempts = history.query<Attempt, []>("SELECT id,build,at,manual,result FROM verification ORDER BY id")
+  const complete = history.query(`UPDATE verification SET ms=?-at,result=? WHERE id=?
+    AND json_extract(result,'$.running') IS NOT NULL`)
+  function state() {
+    let blockedAt = 0, failures = 0, covered = 0, at = 0, running = false
+    for (const row of attempts.all()) {
+      const answer = JSON.parse(row.result)
+      if (answer.running) {
+        if (sameOwner(answer.running, answer.start)) { running = true; continue }
+        if (complete.run(Date.now(), JSON.stringify({ error: "Verification process disappeared" }), row.id).changes)
+          console.error("CLEAN VERIFICATION INTERRUPTED. Build", row.build, "needs another check.")
+        else return state() // Another process finished or recovered it first.
+      }
+      at = row.at
+      if (answer.equal === true) {
+        covered = Math.max(covered, row.build)
+        failures = 0
+        if (row.manual && row.build >= blockedAt) blockedAt = 0
+      } else if ((answer.equal === false && !answer.error) || ++failures >= 3) {
+        blockedAt = Math.max(blockedAt, row.build)
+      }
+    }
+    return { blockedAt, failures, covered, at, running }
+  }
+  const blocked = () => state().blockedAt > 0
   return {
     blocked,
     due(now: number) {
-      const previous = last.get()
-      return !blocked() && (!previous || now - previous.at >= 3_600_000)
-        && (accepted.get()?.seq ?? 0) > (previous?.build ?? 0)
+      const s = state()
+      if (s.blockedAt || s.running) return false
+      if (s.failures) return now - s.at >= 30_000
+      return now - s.at >= 3_600_000 && (accepted.get()?.seq ?? 0) > s.covered
     },
     begin(build: number, revision: string, manual: boolean) {
-      // Count the start toward the cooldown even if the process is killed.
-      const start = Date.now()
+      const owner = { running: process.pid, start: process.platform === "linux" ? started(process.pid) : null }
       const id = history.run("INSERT INTO verification(build,revision,at,ms,manual,result) VALUES (?,?,?,?,?,?)",
-        [build, revision, start, 0, +manual, JSON.stringify({ running: process.pid })]).lastInsertRowid
-      return (data: Result | { error: string }) => history.run(
-        "UPDATE verification SET ms=?,result=?,revision=? WHERE id=? AND json_extract(result,'$.running') IS NOT NULL",
-        [Date.now() - start, JSON.stringify(data), "revision" in data ? data.revision : revision, id])
+        [build, revision, Date.now(), 0, +manual, JSON.stringify(owner)]).lastInsertRowid
+      return (data: Result | { error: string }) => {
+        if (complete.run(Date.now(), JSON.stringify(data), id).changes && data.error)
+          console.error("CLEAN VERIFICATION ERROR.", data.error, blocked()
+            ? "Integration stopped. Run engine verify." : "Retry due in 30 seconds.")
+      }
     }
   }
 }
@@ -71,6 +93,7 @@ export const verify = Effect.fn("engine.verify")(function* (db: Database, game: 
   const output = yield* box.exec(["python3", "-c", script], input)
   const data = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(result))(output)
   complete(data)
+  if (data.error) return yield* Effect.fail(new Error(data.error))
   if (!data.equal) {
     console.error("CLEAN BUILD MISMATCH. Integration stopped.", data.revision, data.error ?? data.differences.slice(0, 8))
     return yield* Effect.fail(new Error("Clean build differs from the recorded game. Inspect the verification history."))
