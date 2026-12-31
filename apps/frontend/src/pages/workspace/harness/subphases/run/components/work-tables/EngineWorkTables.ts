@@ -2,7 +2,7 @@ import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { awayFromTools, formatScore as score, type Item, type Snapshot } from "../../../../journalSummary";
 import { num } from "@/lib/format";
-import { activeWorkPageSize, improvedPageSize } from "./_lib/constants";
+import { improvedPageSize } from "./_lib/constants";
 import { heading, Pager, panel, PlaceholderRows, TabButton, tableHead } from "./WorkTables";
 
 const elapsed = (ms: number) => Math.floor(ms / 60000) + "m " + Math.floor(ms / 1000 % 60) + "s";
@@ -19,11 +19,10 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
   const query = text.trim().toLowerCase();
   const found = (...fields: string[]) => !query || fields.join(" ").toLowerCase().includes(query);
   const jobs = new Map(s.rows.map(r => [r.id, r]));
-  const rows = s.rows.filter(r => found(r.symbol, r.unit, r.source, r.id, r.reason, r.verdict));
+  const rows = s.rows.filter(r => found(r.symbol, r.unit, r.source, r.id, r.reason, r.verdict, r.step, r.note ?? ""));
   const active = rows.filter(r => r.ended === null).sort((a, b) => a.place - b.place);
   const done = rows.filter(r => r.ended !== null && r.ended >= s.since).sort((a, b) => b.ended! - a.ended!);
   const quiet = (r: Item) => s.now - r.last >= 180000 || awayFromTools(s, r);
-  const retry = (r: Item) => /retry/i.test(r.step);
   const changes = s.builds.toReversed().flatMap(b => {
     if (b.at < s.since || !("changes" in b.result)) return [];
     const job = jobs.get(b.job);
@@ -39,7 +38,8 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
     const tab = state.get(name) ?? "";
     const selected = Object.hasOwn(groups, tab) ? tab : Object.keys(groups)[0]!;
     const items = groups[selected]!;
-    const size = name === "active" ? activeWorkPageSize : improvedPageSize;
+    const running = name === "active";
+    const size = running ? Math.max(items.length, 1) : improvedPageSize;
     const pages = Math.max(1, Math.ceil(items.length / size));
     const page = Math.max(0, Math.min(Number(state.get(name + "Page")) || 0, pages - 1));
     const visible = items.slice(page * size, (page + 1) * size);
@@ -56,18 +56,18 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
     return h.section.key(name).class(name === "active" ? "h-full min-w-0 p-3 @max-[940px]:order-first" : panel + " min-w-0").children(
       h.div.class(tableHead).children(
         h.h2.class(heading).children(title + " (" + num(all.length) + ")"),
-        Pager(h, { className: "flex min-h-7 items-center gap-2", page, pages, nextDisabled: page >= pages - 1,
+        running ? null : Pager(h, { className: "flex min-h-7 items-center gap-2", page, pages, nextDisabled: page >= pages - 1,
           previous: change(selected, page - 1, verdict), next: change(selected, page + 1, verdict) }),
       ),
       h.div.class("overflow-hidden border border-line bg-inset").children(
-        h.div.class("grid min-h-9 grid-cols-3 border-b border-line bg-inset").attrs({ role: "tablist", "aria-label": title }).children(
+        h.div.class("grid min-h-9 border-b border-line bg-inset " + (running ? "grid-cols-4" : "grid-cols-3")).attrs({ role: "tablist", "aria-label": title }).children(
           Object.entries(groups).map(([key, values]) => TabButton(h, {
             label: (name === "results" && key === "All" && verdict || key) + " (" + num(values.length) + ")", active: selected === key, onClick: change(key),
             className: "min-w-0 border-0 border-r border-line last:border-r-0 wrap-anywhere" +
               (key === "Breakages" || key === "Failed" ? " text-down" : ""),
           }).key(key)),
         ),
-        h.div.class("overflow-auto").children(
+        h.div.key(selected).class(running ? "max-h-[60dvh] overflow-auto [&_th]:sticky [&_th]:top-0" : "overflow-auto").children(
           h.table.class((name === "active" ? "active-table " : "") + "@max-[940px]:[&_.placeholder-row]:hidden").children(
             h.thead.children(h.tr.children(headers.map((label, i) =>
               h.th.key(label).class(i === 0 ? "text-left" : label === "Result" ? "w-24 text-right" : "w-20 text-right").children(
@@ -110,14 +110,14 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
         symbol(r.symbol, r.unit, r), cell(score(r.final)), cell(result(r), failed(r) ? "text-down" : "text-soft", r.reason || result(r))),
     "No worker results in this group"),
     table("active", "Active", active, {
-      All: active, "Quiet ≥3m": active.filter(quiet), Retry: active.filter(retry),
+      All: active, "Quiet ≥3m": active.filter(quiet), Box: active.filter(r => r.wait === "box"), Gateway: active.filter(r => r.wait === "gateway"),
     }, ["Function", "Best test", "Elapsed"], (r, i) =>
       h.tr.key(r.id).class("row-rhythm-1 " + (i % 2 ? "entry-alt" : "")).children(
         h.td.attr("title", [r.symbol, r.unit, r.reason].filter(Boolean).join(" · ")).children(
           h.a.class("block truncate text-fg hover:underline").attr("href", href(r.id))
             .children((s.inferred ? "" : r.place + " · ") + r.symbol),
-          h.div.class("truncate text-[10px] " + (quiet(r) || retry(r) ? "text-warn" : "text-dim")).children(
-            awayFromTools(s, r) ? r.replies + " replies · No tool" : r.step)),
+          h.div.class("truncate text-[10px] " + (quiet(r) || r.wait ? "text-warn" : "text-dim")).children(
+            !r.wait && awayFromTools(s, r) ? r.replies + " replies · No tool" : r.step)),
         cell(score(r.best), "text-soft", r.tests + " tests · Initial " + score(r.initial) +
           (r.lastTest ? " · Last test " + elapsed(s.now - r.lastTest) + " ago" : "")),
         cell(elapsed(s.now - r.started), quiet(r) ? "text-down" : "text-dim", "Last activity " + elapsed(s.now - r.last) + " ago")),
