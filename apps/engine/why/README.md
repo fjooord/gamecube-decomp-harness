@@ -44,7 +44,7 @@ A choice of the compiler is no source. `real_code` names source that makes it, f
 
 Most of these differences come from an inline function that ours writes out by hand. The pasted code gives the compiler one more variable for the object, so it shares, moves and counts other things. The second cause is a change in place: the compiler never shares a value that it changes in place.
 
-`like.py build` makes the table `build/gc-base/inlines.tsv` when the game is prepared: for each of the 8,495 inline functions the members and globals it touches, the functions it calls, its operators, how often finished code calls it and two of those places. A function with its body in a source file keeps that place, and only a later line of the same file gets its name. `real` looks for the functions whose parts all stand within 3 lines of each other in ours. Rare parts count more, an operator that ours does not have counts against it, and so does the distance from the place of the answer. The weights are set on one group of hidden cases and measured on another one.
+`like.py build` makes the table `build/gc-base/people/inlines.tsv` when the game is prepared, and only from code that people wrote (see [draft](../draft/README.md)): for each of the 8,495 inline functions the members and globals it touches, the functions it calls, its operators, how often finished code calls it and two of those places. A function with its body in a source file keeps that place, and only a later line of the same file gets its name. `real` looks for the functions whose parts all stand within 3 lines of each other in ours. Rare parts count more, an operator that ours does not have counts against it, and so does the distance from the place of the answer. The weights are set on one group of hidden cases and measured on another one.
 
 Some forms are fakes by the rules of the game, so `real_code` leaves them out:
 
@@ -198,7 +198,7 @@ Forced choices: `r class value rank` is the pick order, `o 0 id place` the place
 
 - Only files of GC/1.2.5 can be recorded. For others it says `cannot tell`.
 - With 1 CPU, `gc why` answers in 1.3 seconds in the middle and in 3.5 seconds for 90% of the states of live workers where code differs. The longest took 5.9 seconds. It needs about 60 MB of memory.
-- `real_code` needs `inlines.tsv`. A game that was prepared before this file existed gives no `real_code`.
+- `real_code` needs `build/gc-base/people/inlines.tsv`. Without it `real_code` says so. It can still name an operator such as `+=`.
 - For a whole block in the original's order, a proof says that only this order is wrong. It does not say which source makes it, and `cannot_tell` says so.
 - A proof says that the choice is right. It does not say that one edit gives it: an edit can also move other values.
 

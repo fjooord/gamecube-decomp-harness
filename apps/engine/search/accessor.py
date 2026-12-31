@@ -21,11 +21,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import source
 from search import make_patch
-from source import above, squeeze, text, walk
+from source import above, definitions, head, mask, parse, squeeze, text, walk
 
 TOOLS = Path(os.environ.get("GC_TOOLS", "/opt/gc"))
 WORK = Path("/work")
 BUILD = "build/GMSJ01"
+# The sources that people wrote, from prepare-game.sh. A worker's fake must not speak for its own accessor.
+PEOPLE = "build/gc-base/people"
 FOLDERS = ("src", "include", "libs")
 # In each round the compiler names the first mistake of each statement.
 MOST_ROUNDS = 12
@@ -519,6 +521,49 @@ def compare(old, new):
     return [c for c in both if c["to"] > c["from"]], [c for c in both if c["to"] < c["from"]]
 
 
+def name_in_source(first, around):
+    """(name, class) of a definition, from the text before its body and the class around it. A nerve only names its class."""
+    before, _, rest = re.sub(r"<[^<>]*>", "", first).partition("(")
+    if before.strip() == "DEFINE_NERVE":
+        return "execute", re.match(r"\s*(\w*)", rest)[1]
+    parts = [re.findall(r"~?\w+", p) for p in before.split("::")]
+    name = "operator" if "operator" in parts[-1] else (parts[-1] or [""])[-1]
+    return name, parts[-2][-1] if len(parts) > 1 and parts[-2] else around
+
+
+def name_in_object(symbol):
+    """The same for the name that the compiler gives: ("~TFoo", "TFoo") for __dt__4TFooFv."""
+    symbol = re.sub(r"^@[\d@]+@", "", symbol)
+    at = symbol.find("__", 1)
+    name, rest, owner = (symbol, "", "") if at < 0 else (symbol[:at], re.sub(r"^Q\d", "", symbol[at + 2 :]), "")
+    while size := re.match(r"\d+", rest):
+        end = size.end() + int(size[0])
+        owner, rest = rest[size.end() : end].split("<")[0], rest[end:]
+    return {"__ct": owner, "__dt": f"~{owner}"}.get(name, "operator" if name.startswith("__") else name), owner
+
+
+def changed_functions(old, new):
+    """(name, class) of each function with a line that is not in `old`, or next to one that is gone."""
+    lines = set()
+    for tag, _, _, a, b in difflib.SequenceMatcher(None, old.split(b"\n"), new.split(b"\n"), autojunk=False).get_opcodes():
+        if tag != "equal":
+            lines |= set(range(a, b)) or {a - 1, a}
+    return {name_in_source(head(n).decode("utf-8", "replace"), class_of(n))
+            for n in definitions(parse(mask(new))) if lines & set(range(n.start_point[0], n.end_point[0] + 1))}
+
+
+def by_workers(texts, people, sources):
+    """Tells of (unit, function) if its code is not what people wrote. The function stands in the source of its unit or in a header."""
+    changed = {p: changed_functions(people.get(p, b""), data) for p, data in texts.items() if data != people.get(p)}
+
+    def tell(unit, symbol):
+        if symbol.startswith("__sinit_"):
+            return sources.get(unit) in changed
+        name, owner = name_in_object(symbol)
+        return any((name, x) in found for p, found in changed.items() if p == sources.get(unit) or p.endswith((".h", ".hpp")) for x in (owner, ""))
+    return tell
+
+
 def judge(better, worse):
     """The verdict from the game with only the accessor against the game with only the member, and the functions that speak for and against it.
 
@@ -536,6 +581,10 @@ def tell(out, name, member):
     changed = sum(s["changed"] for s in out["sites"])
     start = f"{changed} of {len(out['sites'])} places changed: {len(out['better'])} functions get better and {len(out['worse'])} worse, {len(out['reached_100'])} reach 100% and {len(out['lost_100'])} lose it. "
     start += f"With only `{name}()` in the game {a} functions are nearer to the original than with only `{member}`, and {b} are farther away. "
+    if out["left_out"] is None:
+        start += f"The prepared game has no copy of what people wrote ({PEOPLE}), so functions that this run changed count too. "
+    elif out["left_out"]:
+        start += f"{out['left_out']} more functions do not count, because their code changed since people wrote it. "
     return start + {
         "refuted": "A real accessor holds everywhere, so this one is refuted. Do not keep it at the places where it helps.",
         "holds": "No function speaks against it, so the accessor holds.",
@@ -576,12 +625,21 @@ def run(a):
     # Without a place to change, a world is the game as it is.
     built = {way: (made, f"build/{way}") if made else (now, "build/now") for way, (_, _, made) in worlds.items()}
     better, worse = compare((now, "build/now"), built[put])
-    verdict, speaks_for, against = judge(*(compare(built["member"], built["accessor"]) if len(built) > 1 else (better, worse)))
+    both = compare(built["member"], built["accessor"]) if len(built) > 1 else (better, worse)
+    left_out = None
+    if (WORK / PEOPLE / "src").is_dir():
+        people = {p: (WORK / PEOPLE / p).read_bytes() for p in game.text if (WORK / PEOPLE / p).is_file()}
+        sources = {u["name"]: u.get("metadata", {}).get("source_path") for u in json.loads((WORK / "objdiff.json").read_text())["units"]}
+        changed = by_workers(game.text, people, sources)
+        old = tuple([c for c in side if not changed(c["unit"], c["function"])] for side in both)
+        left_out = sum(map(len, judge(*both)[1:])) - sum(map(len, judge(*old)[1:]))
+        both = old
+    verdict, speaks_for, against = judge(*both)
     out = {
         "member": a.member, "accessor": a.accessor, "put": put, "own": a.own, "invented": bool(a.body), "verdict": verdict, "text": "",
         "sites": [{"place": f"{s.path}:{s.line}", "changed": not s.why, "why": s.why or None} for s in sorted(sites, key=lambda s: (s.path, s.start))],
         "better": better, "worse": worse, "reached_100": [c for c in better if c["to"] == 100], "lost_100": [c for c in worse if c["from"] == 100],
-        "for": speaks_for, "against": against,
+        "for": speaks_for, "against": against, "left_out": left_out,
         "patch": "".join(make_patch(p, *(x[p].decode("utf-8", "surrogateescape") for x in (game.text, files))) for p in sorted(files) if files[p] != game.text[p]),
     }
     return out | {"text": tell(out, a.accessor, a.member.split("::")[-1])}

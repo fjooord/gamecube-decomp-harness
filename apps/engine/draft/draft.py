@@ -138,6 +138,8 @@ def draft(unit_name, function):
                 "Look at the order of statements, declarations, temporaries, and what is inlined.")
     if similar:
         note += " `like` shows matched code of this game that makes instructions the original has here and ours does not."
+    if not like.INDEX.exists():
+        note += f" The prepared game has no index of the code that people wrote ({like.INDEX.relative_to(GAME)}), so `like` is not looked up."
     more = 0
     while changes and len(changes) > 1 and sum(len(c["ours"]) + len(c["original"]) for c in changes) > MAX_LINES:
         changes.pop()

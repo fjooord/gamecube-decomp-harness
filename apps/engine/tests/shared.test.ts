@@ -58,7 +58,7 @@ default build/GMSJ01/report.json
     cp -a build/GMSJ01/src build/gc-base/build/GMSJ01/
     git rev-parse HEAD >build/gc-base/revision
     python3 score.py >build/gc-base/report.json
-    touch build/gc-base/like.pickle build/gc-base/inlines.tsv
+    mkdir build/gc-base/people; echo people >build/gc-base/people/inlines.tsv; touch -d 2020-01-01 build/gc-base/people/inlines.tsv
   `])
   return (file: string, text: string) => {
     writeFileSync(resolve(root, file), text + "\n")
@@ -242,7 +242,7 @@ test.skipIf(!ready)("a refused combination moves the same worker to the latest c
       const after = yield* shared.checkout
       expect(after.commit).toBe(shared.latest())
       expect(readFileSync(resolve(after.game, "build/gc-base/src/value.c"), "utf8")).toBe("right\n")
-      expect(existsSync(resolve(after.game, "build/gc-base/inlines.tsv"))).toBe(true)
+      expect(readFileSync(resolve(after.game, "build/gc-base/people/inlines.tsv"), "utf8")).toBe("people\n")
       return after.commit
     })).pipe(Effect.provide(AgentHost.layer)))
     // Simulate a kill after the journal transaction but before the projection.

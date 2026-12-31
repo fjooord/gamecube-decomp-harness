@@ -4,6 +4,7 @@
 # ORIG is a folder that holds GMSJ01/sys/main.dol and GMSJ01/files/mario.MAP.
 # The build runs at /work, as in a sandbox, because build.ninja holds absolute paths. A copy of OUT mounted at /work has nothing to build.
 # OUT/build/gc-base is the base that `gc check` compares with: the sources, the objects and the report of REVISION.
+# OUT/build/gc-base/people is what people wrote: the sources of REVISION and their index. Later matches of workers never change it.
 set -eu
 out=$(realpath -m "$1") rev=$2 orig=$3 image=${IMAGE:-gc-worker}
 [ ! -e "$out" ] || { echo "$out exists" >&2; exit 1; }

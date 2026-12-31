@@ -6,7 +6,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import time
 
 report = Path("build/GMSJ01/report.json")
 previous = Path("/tmp/engine-previous.json")
@@ -87,9 +86,7 @@ def prepare():
         shutil.copy2(path, base / path.name)
     revision = git("rev-parse", "HEAD")
     (base / "revision").write_text(revision + "\n")
-    index = base / "like.pickle"
-    if not index.exists() or not (base / "inlines.tsv").exists() or time.time() - index.stat().st_mtime >= 600:
-        subprocess.run(["python3", "/opt/gc/like.py", "build"], check=True, stdout=sys.stderr)
+    # base/people stays: it holds what people wrote, and this revision has matches of workers.
     return revision
 
 
