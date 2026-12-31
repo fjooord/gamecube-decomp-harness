@@ -51,12 +51,14 @@ inside where only the frame differs: 489 variants of 197 real jobs, tried again 
 same sentence. Each line was compared with the words of both objects, by a script that does not use the recorder.
   149 the frame is nearer in size, 113 farther, 46 have the right size now, 18 had it before too, 147 kept the same wrong size, 16 are as
       far as before on the other side. All sizes are right.
-  336 name the first room or order that is still wrong: 312 with a number of bytes that is right, 24 with two places that stand the other way round
+  346 name the first room or order that is still wrong: 312 with a number of bytes and 10 with a range, all right, and 24 with two places that
+      stand the other way round. For 21 of these 24 the words show it too, for 3 the script could not tell
   148 name a place that the edit moved. Where the code before the edit also differed only in the frame, that is 81 times, all are right. The
       others were not checked
-   44 say only that the size is still the same
+   40 say only that the size is still the same
 271 other variants of 271 jobs have the same line and score as before.
-8 variants at once with 1 CPU and 512 MB, CPU for each, before and after: 130.4 and 130.9 ms, 713.3 and 713.9 ms. Memory is the same.
+8 variants at once with 1 CPU and 512 MB, CPU for each, 24 calls before and after in turns: median 141.2 and 143.7 ms, least 125.4 and
+124.9 ms. The most memory is the same, 40 MB.
 
 real_code, the finished tool on cases with a known answer, 0.1 to 0.5 s for each:
 
