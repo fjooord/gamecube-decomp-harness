@@ -8,6 +8,8 @@ import { AgentHost } from "../mcp"
 import { sharedGame } from "../measure"
 import { prepareSwitch } from "../measure/switch"
 import { prepare, writerLock } from "../lead/schema"
+import { Catalog } from "../lead/report"
+import { job as inspect, status } from "../lead/summary"
 import { versionBundle } from "../measure/bundle"
 import { historyPath, readBuilds } from "../measure/history"
 import { verifications, verify } from "../measure/verify"
@@ -23,7 +25,7 @@ const config = { image, commandSeconds: 10, model: "script", thinking: "high" as
 const finish = call("finish", { reason: "Check the result." })
 
 // The two edits each pass alone. Together, 'forced' breaks the other match.
-function fixture(root: string) {
+function fixture(root: string, causes = false) {
   const run = (cmd: string[]) => {
     const result = Bun.spawnSync(cmd, { cwd: root })
     if (result.exitCode) throw new Error(result.stderr.toString())
@@ -34,11 +36,16 @@ from pathlib import Path
 v = Path('src/value.c').read_text().strip()
 other = Path('src/other.c').read_text().strip()
 scores = [100 if v != 'base' else 90, 100 if other == 'right' and v != 'forced' else 90]
+names = ["demo","other"]
+if ${causes ? "True" : "False"}:
+    names += ["sibling", "frame", "extra", "exact"]
+    scores += [100 if v != 'base' else 95, 98.2 if v != 'base' else 98.3,
+               94 if v == 'unlisted' else 95, 99.99 if v == 'lost' else 100]
 if v == 'dependent' and other != 'right': scores[0] = 95
 if Path('build/simulate-bug').exists() and not Path('build/GMSJ01/src').exists(): scores[0] = 80
-print(json.dumps(dict(measures=dict(matched_functions=scores.count(100), total_functions=2,
-    matched_code=sum(scores), total_code=200), units=[dict(name="demo", functions=[
-    dict(name=name, fuzzy_match_percent=n) for name,n in zip(["demo","other"],scores)])])))
+print(json.dumps(dict(measures=dict(matched_functions=scores.count(100), total_functions=len(scores),
+    matched_code=int(sum(scores)), total_code=len(scores)*100), units=[dict(name="demo", functions=[
+    dict(name=name, size=100, fuzzy_match_percent=n) for name,n in zip(names,scores)])])))
 `)
   writeFileSync(resolve(root, "build.ninja"), `rule report
   command = python3 score.py > $out
@@ -51,7 +58,7 @@ default build/GMSJ01/report.json
     mkdir -p src include libs build/GMSJ01/src build/gc-base/build/GMSJ01
     echo base > src/value.c; echo base > src/other.c
     ln -s src/value.c value.txt
-    echo '{}' > objdiff.json
+    echo '{"units":[{"name":"demo","metadata":{"source_path":"src/value.c"}}]}' > objdiff.json
     printf 'build/\\n.ninja_*\\n' > .gitignore
     git add -A; git -c user.name=Test -c user.email=test@example.invalid commit -qm base
     cp -a src include libs value.txt objdiff.json build/gc-base/
@@ -67,6 +74,66 @@ default build/GMSJ01/report.json
     return patch
   }
 }
+
+test.skipIf(!ready)("one cause gains two matches and retains only approved falls through a correction and clean build", async () => {
+  const dir = mkdtempSync("./test-causes-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  const file = resolve(dir, "audit.json"), plan = resolve(dir, "plan.json")
+  try {
+    const patch = fixture(game, true)
+    prepare(j.db, game)
+    const first = j.start({ ...job, symbol: "other", source: "src/other.c" })
+    const passed = { status: "passed" as const, score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" } }
+    j.end(first, "passed", { check: { ...passed, patch: patch("src/other.c", "right") } })
+    writeFileSync(file, "[]")
+    const falls = [{ unit: job.unit, function: "frame", from: 98.3, to: 98.2, bytes: 4 }]
+    const id = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, game, image, undefined, file)
+      const { id } = yield* shared.dispatch(job)
+      const queue = () => j.db.query("SELECT state FROM lead_target ORDER BY id").values().flat()
+      j.db.run(`INSERT INTO lead_target(unit,symbol,source) VALUES
+        ('demo','sibling','src/value.c'),('demo','frame','src/value.c'),('elsewhere','sibling','src/value.c')`)
+      const original = shared.latest()
+      for (const [value, symbol] of [["unlisted", "extra"], ["lost", "exact"]]) {
+        const edit = patch("src/value.c", value)
+        const listed = symbol === "exact" ? [...falls, { ...falls[0], function: symbol, from: 99.99, to: 99.9 }] : falls
+        const refused = yield* shared.integrate({ ...job, job: id, patch: edit }, { ...passed, patch: edit, falls: listed })
+        expect(refused).toMatchObject({ reason: "made others worse", declines: [{ symbol }] })
+        expect(shared.latest()).toBe(original)
+        expect(queue()).toEqual(["waiting", "waiting", "waiting"])
+      }
+      const edit = patch("src/value.c", "right")
+      const candidate = { ...job, job: id, patch: edit }
+      const wrong = yield* Effect.exit(shared.integrate(candidate, { ...passed, patch: edit + "different", falls }))
+      expect(wrong._tag).toBe("Failure")
+      const result = yield* shared.integrate(candidate, { ...passed, patch: edit, falls })
+      expect(result).toMatchObject({ exact: 4, changes: [
+        { symbol: "demo", after: 100 }, { symbol: "sibling", after: 100 }, { symbol: "frame", before: 98.3, after: 98.2 }
+      ] })
+      expect(queue()).toEqual(["done", "waiting", "waiting"])
+      expect(inspect(j.db, id)).toMatchObject({ gained: 2 })
+      j.end(id, "passed", {})
+      return id
+    })))
+    const catalog = new Catalog(j.db, game)
+    expect(status(j.db, catalog).lastHour.scores).toMatchObject({ exact: 2, gained: 3 })
+    expect(catalog.open({ unit: "demo", symbol: "frame" })?.score).toBe(98.2)
+    await Effect.runPromise(verify(j.db, game, image, true))
+    writeFileSync(file, JSON.stringify([{ job: first, verdict: "nudge", why: "Remove the earlier alias" }]))
+    await Effect.runPromise(prepareSwitch(j, game, image, file, plan))
+    expect(JSON.parse(readFileSync(plan, "utf8")).rows).toMatchObject([{ job: id, result: { exact: 3 } }])
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file, plan)))
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image)))
+    await Effect.runPromise(verify(j.db, game, image, true))
+    const final = status(j.db, catalog)
+    expect(final.lastHour.scores).toMatchObject({ gained: 2 })
+    expect(final.latest).toContainEqual(expect.objectContaining({ id, gained: 2 }))
+    expect(inspect(j.db, first)).toMatchObject({ gained: 0 })
+    expect(j.status().find(row => row.id === id)).toMatchObject({ gained: 2 })
+    expect(catalog.open({ unit: "demo", symbol: "frame" })?.score).toBe(98.2)
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
 
 test("a snapshot receives only new commits, changed objects and the prepared report", async () => {
   const root = mkdtempSync("./test-bundle-")

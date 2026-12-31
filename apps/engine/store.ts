@@ -24,6 +24,11 @@ type Event = { at: number; kind: string; data: string; tokens: number }
 const tables: Entry[] = ["lesson", "fact", "link", "follow_up"]
 // A nudge may have no saved check. The latest review also includes audits.
 export const reviewClass = "(SELECT data->>'$.class' FROM event e WHERE e.job=id AND e.kind='review' ORDER BY e.rowid DESC LIMIT 1)"
+// Count the current publication once, even if audits replayed it or later withdrew it.
+export const gained = `coalesce((SELECT (SELECT count(*) FROM json_each(e.data,'$.result.changes')
+    WHERE value->>'$.before'<100 AND value->>'$.after'=100)
+  FROM event e WHERE e.job=id AND e.kind='integration' AND e.data->>'$.result.revision'=result->>'$.check.integrated'
+  ORDER BY e.rowid DESC LIMIT 1),0)`
 
 // A single Bun connection serializes the short writes from all CLI sessions.
 export class Store extends Context.Service<Store, Journal>()("engine/Store") {
@@ -229,7 +234,7 @@ export class Journal {
   }
 
   status() {
-    return this.db.query<{ id: string }, []>(`SELECT id,symbol,source,status,result->>'$.origin' origin,${reviewClass} class,datetime(started/1000,'unixepoch') as started_utc,
+    return this.db.query<{ id: string }, []>(`SELECT id,symbol,source,status,result->>'$.origin' origin,${reviewClass} class,${gained} gained,datetime(started/1000,'unixepoch') as started_utc,
       round((coalesce(ended,unixepoch('subsec')*1000)-started)/1000.0,2) as seconds FROM job
       WHERE ended IS NULL OR rowid IN (SELECT rowid FROM job ORDER BY rowid DESC LIMIT 50)
       ORDER BY ended IS NULL DESC,rowid DESC`).all().map(row => ({ ...row, ...this.usage(row.id) }))

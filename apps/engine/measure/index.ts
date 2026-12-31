@@ -2,16 +2,17 @@ import { Database } from "bun:sqlite"
 import { resolve } from "node:path"
 import { Effect, Exit, Schema, Scope, Semaphore } from "effect"
 import { sandbox, type Sandbox } from "../sandbox"
+import { completeTargets } from "../lead/schema"
 import type { Journal } from "../store"
 import type { Check } from "../tools"
 import { versionBundle } from "./bundle"
-import { anchor, entries, historyPath, outcome, needsProjection, type Entry, type Outcome } from "./history"
+import { anchor, entries, historyPath, outcome, needsProjection, type Entry, type Measurement, type Outcome } from "./history"
 import { verifications } from "./verify"
 import { switched, switchGame } from "./switch"
 
 type Candidate = { job: string; unit: string; symbol: string; patch: string }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
-const target = ({ unit, symbol }: Candidate) => JSON.stringify([unit, symbol])
+const target = ({ unit, symbol }: Pick<Candidate, "unit" | "symbol">) => JSON.stringify([unit, symbol])
 
 // Use the saved check, not a test score, an earlier review, or the job's closing status.
 // A failed write-up can still have a saved patch.
@@ -47,8 +48,9 @@ export function recorder(history: Database, first: string) {
   const jobs = new Set(saved.map(row => row.job))
   const functions = new Set<string>(), hashes = new Set<string>()
 
-  function remember(c: Candidate) {
+  function remember(c: Candidate, result: Measurement) {
     functions.add(target(c))
+    for (const change of result.changes) if (change.after === 100) functions.add(target(change))
     hashes.add(hash(c.patch))
   }
   function append(row: Entry) {
@@ -63,7 +65,7 @@ export function recorder(history: Database, first: string) {
     const row: Entry = { seq: seq + 1, at: Date.now(), job, hash: c ? hash(c.patch) : "", result }
     save?.(row)
     append(row)
-    if (c && "report" in result) remember(c)
+    if (c && "report" in result) remember(c, result)
     return row
   }
   return { saved, record, append, remember, empty: () => seq === 0, seen: (c: Candidate) => jobs.has(c.job),
@@ -160,7 +162,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
       const c = byJob.get(row.job)
       if (!c || hash(c.patch) !== row.hash || (!migrated && (yield* run(box, "restore", c)).reason))
         return yield* Effect.fail(new Error("Cannot restore the measured patch set"))
-      log!.remember(c)
+      log!.remember(c, row.result)
       last = row.result
     }
     if (last !== base && !migrated) {
@@ -228,7 +230,10 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
           const decision = gate.blocked() ? { reason: "verification failed" as const } : built.result
           recorder.record(c, decision, entry => db.transaction(() => {
             journal.event(c.job, "integration", { ...entry, parent: parent.commit })
-            if ("report" in decision) journal.accept(c.job, { ...check, integrated: decision.revision })
+            if ("report" in decision) {
+              journal.accept(c.job, { ...check, integrated: decision.revision })
+              completeTargets(db, decision)
+            }
           })())
           return decision
         }).immediate()

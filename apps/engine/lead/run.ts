@@ -96,7 +96,8 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
       if (!row) return
       const { targetId, budget, note, imported, retryOf, ...target } = row
       if (catalog.open(target)?.source !== target.source) {
-        db.run("UPDATE lead_target SET state='obsolete' WHERE id=?", [targetId])
+        const exact = catalog.targets.get(key(target))?.score === 100
+        db.run("UPDATE lead_target SET state=? WHERE id=?", [exact ? "done" : "obsolete", targetId])
         continue
       }
       db.run("UPDATE lead_target SET state='active' WHERE id=?", [targetId])

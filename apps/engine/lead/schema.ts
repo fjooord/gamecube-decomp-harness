@@ -2,6 +2,15 @@ import { Database } from "bun:sqlite"
 import { Effect } from "effect"
 import { realpathSync } from "node:fs"
 import { started } from "../agent-home"
+import type { Measurement } from "../measure/history"
+
+// Run in the publication transaction. A batch journal may have no queue.
+export function completeTargets(db: Database, result: Measurement) {
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get()) return
+  const done = db.query("UPDATE lead_target SET state='done' WHERE state='waiting' AND unit=? AND symbol=?")
+  for (const change of result.changes)
+    if (change.before < 100 && change.after === 100) done.run(change.unit, change.symbol)
+}
 
 export function sameOwner(owner: number | null, start: string | null) {
   if (!owner || !start) return false

@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { sameOwner } from "./schema"
 import type { Catalog } from "./report"
-import { reviewClass } from "../store"
+import { gained, reviewClass } from "../store"
 
 export function signal(db: Database, catalog: Catalog) {
   catalog.refresh()
@@ -25,6 +25,7 @@ export function status(db: Database, catalog: Catalog, offset = 0) {
       classes: db.query(`SELECT class,count(*) jobs FROM (SELECT ${reviewClass} class FROM job WHERE ended>=?)
         WHERE class IS NOT NULL GROUP BY class ORDER BY class`).all(hour),
       scores: db.query(`SELECT count(*) FILTER(WHERE result->>'$.check.score_after'=100) exact,
+        coalesce(sum(${gained}),0) gained,
         count(*) FILTER(WHERE result->>'$.origin'='search' AND result->>'$.check.integrated' IS NOT NULL) search,
         count(*) FILTER(WHERE result->>'$.check.score_after'<100) partial FROM job
         WHERE ended>=? AND result->>'$.check.status'='passed'`).get(hour),
@@ -37,14 +38,14 @@ export function status(db: Database, catalog: Catalog, offset = 0) {
     stalled: db.query(`SELECT id,symbol,initial,best,coalesce(CASE WHEN best>coalesce(initial,0) THEN improved END,started) since FROM job j JOIN lead_attempt a ON a.job=j.id
       WHERE ended IS NULL AND since<? ORDER BY since LIMIT 10`).all(Date.now() - 180000),
     next: offset + 10 < busy ? offset + 10 : null,
-    running: db.query("SELECT id,symbol FROM job WHERE ended IS NULL ORDER BY started,rowid LIMIT 10 OFFSET ?").all(offset),
-    latest: db.query(`SELECT id,symbol,status,${reviewClass} class FROM job WHERE ended IS NOT NULL ORDER BY ended DESC LIMIT 5`).all()
+    running: db.query(`SELECT id,symbol,${gained} gained FROM job WHERE ended IS NULL ORDER BY started,rowid LIMIT 10 OFFSET ?`).all(offset),
+    latest: db.query(`SELECT id,symbol,status,${reviewClass} class,${gained} gained FROM job WHERE ended IS NOT NULL ORDER BY ended DESC LIMIT 5`).all()
   }
 }
 
 export function job(db: Database, id: string) {
   const row = db.query(`SELECT id,unit,symbol,source,started,ended,status,initial,best,result->>'$.origin' origin,substr(note,1,300) note,
-    ${reviewClass} class,
+    ${reviewClass} class,${gained} gained,
     substr(coalesce(result->>'$.error',result->>'$.reason',result->>'$.stoppedBy',status),1,300) reason,
     CASE WHEN result->>'$.check.status'='passed' THEN result->>'$.check.score_after' END savedScore FROM job j JOIN lead_attempt a ON a.job=j.id WHERE j.id=?`).get(id)
   if (!row) throw new Error("Use an id from status.running or status.latest, or lastJob on a previously tried target.")

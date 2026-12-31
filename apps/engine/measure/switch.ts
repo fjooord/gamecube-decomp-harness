@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite"
 import { resolve } from "node:path"
 import { Effect, Schema } from "effect"
 import { readJson, writeJson } from "../jobs"
-import { upgradeQueue } from "../lead/schema"
+import { completeTargets, upgradeQueue } from "../lead/schema"
 import { consistent, decisionFields, reviewFields, type Verdict } from "../review"
 import { sandbox, type Sandbox } from "../sandbox"
 import type { Journal } from "../store"
@@ -203,6 +203,7 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
           JSON.stringify({ patch: work.patches[i].patch, note, from: row.job }), row.job])
       }
     })
+    for (const row of rows) if ("report" in row.result) completeTargets(db, row.result)
   }).immediate
   yield* Effect.try({ try: () => publish(commit), catch: cause => cause instanceof Error ? cause : new Error(String(cause)) })
   console.log(`Switched to ${latest.exact}/${latest.total}. Integrated ${rows.filter(r => "report" in r.result).length} of ${work.exact.length} exact checks.`)

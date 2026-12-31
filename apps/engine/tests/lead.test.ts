@@ -65,7 +65,7 @@ test("the next report changes the open page and retires already queued matches",
   const fiber = Effect.runFork(runContinuously(db, dir, 1, () => Effect.die("obsolete target started")))
   try {
     await Bun.sleep(100)
-    expect(db.query("SELECT state FROM lead_target").get()).toEqual({ state: "obsolete" })
+    expect(db.query("SELECT state FROM lead_target").get()).toEqual({ state: "done" })
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
 })
 

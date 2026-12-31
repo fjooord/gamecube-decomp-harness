@@ -32,7 +32,7 @@ export function leadTools(db: Database) {
   if (!settings) throw new Error("Start engine run --workers N on this journal first.")
   const catalog = new Catalog(db, settings.game)
   return [
-    tool("status", "See game gains today, capacity, results, faults, stalled jobs and tokens for about the last hour. Use offset to page through active jobs.",
+    tool("status", "See game gains today, capacity, results, faults, stalled jobs and tokens for about the last hour. gained counts newly exact functions per job. Use offset to page through active jobs.",
       T.Object({ offset: page.offset }, strict), a => db.transaction(() => status(db, catalog, a.offset))()),
     tool("open_targets", "List available functions, nearest to 100% first. Filter by tried, file substring or score range and pass next as offset.",
       T.Object({ filter: T.Optional(filter), ...page }, strict),
@@ -56,7 +56,7 @@ export function leadTools(db: Database) {
           throw new Error("Check status and use the id of an active queue job.")
         return { stopping: a.id }
       }),
-    tool("job", "Inspect one job by id for recent ideas, scores, checks, review decisions and the end reason.",
+    tool("job", "Inspect one job by id for recent ideas, scores, newly exact functions (gained), checks, review decisions and the end reason.",
       T.Object({ id: text }, strict), a => job(db, a.id)),
     tool("follow_ups", "Read worker requests, open first. Pass a numeric id as done to close one.",
       T.Object({ done: T.Optional(integer(1)), ...page }, strict), a => followUps(db, a.done, a.offset ?? 0, a.limit ?? 8)),
