@@ -67,6 +67,26 @@ class CombinedBuild(unittest.TestCase):
                 commit.assert_called_once()
             return result
 
+    def test_audit_removal_checks_both_scores_and_does_not_waive_other_failures(self):
+        row = {"unit": "a", "function": "same", "from": 100, "to": 99}
+        fall = dict(row, approved=True, change="frame", bytes=4)
+        request = dict(patch="-old", takeout=dict(rows=[row]))
+        gate = dict(status="rejected", score_after=99, patch="-old", reasons=["only the stack frame supports this edit"],
+                    worse=[], map_errors=[], sizes=[], values=[], falls=[fall])
+        changes = [dict(unit="a", symbol="same", before=100, after=99)]
+        self.assertIsNone(build.audit_refusal(request, gate, changes))
+        self.assertIsNone(build.audit_refusal(request, dict(gate, status="nothing", reasons=[], falls=[]), []))
+        for detail in [dict(worse=[row]), dict(map_errors=["lost symbol"]), dict(sizes=[dict(state="lost")]),
+                       dict(values=[dict(state="lost")]), dict(status="nothing", reasons=["lost original name"]),
+                       dict(reasons=gate["reasons"] + ["wrong value"]), dict(falls=[]), dict(patch="-other"),
+                       dict(falls=[dict(fall, approved=False)]), dict(falls=[dict(fall, change="code")])]:
+            self.assertIsNotNone(build.audit_refusal(request, dict(gate, **detail), changes))
+        for target in [dict(row, to=98.95), dict(row, to=99.05), dict(row, **{"from": 99.95})]:
+            self.assertIsNone(build.audit_losses(dict(rows=[target]), changes, [fall]))
+        for target in [dict(row, to=98.949), dict(row, to=99.051), dict(row, **{"from": 99.949}), dict(row, unit="b")]:
+            self.assertIsNotNone(build.audit_losses(dict(rows=[target]), changes, [fall]))
+        self.assertIsNotNone(build.audit_losses(request["takeout"], changes+[dict(changes[0], unit="b")], [fall]))
+
     def test_only_changed_edits_request_a_second_review(self):
         gate = dict(status="rejected", patch="+old", reasons=["Fall exceeds the owner's limit."])
         for options, reason in [({"allow": {"rows": []}}, "owner gate failed"),

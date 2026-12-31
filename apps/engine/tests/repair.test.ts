@@ -66,6 +66,20 @@ test("one finish runs at most four new extraction checks", async () => {
   expect(tried).toHaveLength(4)
 })
 
+test("the audit import requires a reason, distinct losses and no other exception", () => {
+  const item = { source: "a.cpp", unit: "a", symbol: "f", patch: header, note: "audit" }
+  const loss = { unit: "a", function: "f", from: 100, to: 99 }
+  const audit = { by: "audit", reason: "Remove a forced temporary", rows: [loss] }
+  const accepts = (change: object, other = {}) =>
+    Schema.decodeUnknownOption(imports)([{ ...item, takeout: { ...audit, ...change }, ...other }])._tag === "Some"
+  expect(accepts({})).toBe(true)
+  expect(accepts({ rows: [] })).toBe(true)
+  for (const change of [{ reason: " " }, { by: "worker" }, { rows: [loss, loss] }, { rows: [{ ...loss, to: 100 }] },
+    { rows: [{ ...loss, from: 101 }] }]) expect(accepts(change)).toBe(false)
+  for (const other of [{ support: "claim" }, { repair: true }, { code_right: true }])
+    expect(accepts({}, other)).toBe(false)
+})
+
 test("only a supported import can use a fresh, passed repair check with falls", () => {
   const row = { source: "src/target.cpp", unit: "demo", symbol: "target", patch: header, note: "repair", repair: true }
   const support = "Independent proof."
