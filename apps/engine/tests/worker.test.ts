@@ -10,6 +10,7 @@ import { Effect, Schema } from "effect"
 import { call, scripted, fixture as fixtureSchema } from "../fake"
 import { Journal } from "../store"
 import { tools } from "../tools"
+import { imports, jobs } from "../jobs"
 import { candidates } from "../measure"
 import { Reader, outcome } from "../view/reader"
 import { sandbox, sweep } from "../sandbox"
@@ -66,7 +67,7 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
           if (args[0] === "diff") return Effect.succeed(JSON.stringify({ ...job, function: job.symbol, score: 90, rows: [] }))
           checks.push(args)
           return Effect.succeed(JSON.stringify({ status: "passed", score_before: 90, score_after: 100, patch: "edited", reasons: [],
-            ...(enabled && { falls: [], evidence, fresh: true }) }))
+            support: "forged", ...(enabled && { falls: [], evidence, fresh: true }) }))
         },
         exec: (argv: string[], input?: string, seconds?: number) => {
           if (argv[0] === "sh") return Effect.succeed(enabled ? 'accessor\n{"error":"use: gc check [--tries N]"}' : '{"error":"use: gc check"}')
@@ -83,10 +84,12 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
         ask({ member, accessor, body: "invented" }), good, finish(), good, done()] : [finish(), done()]
       const facts: unknown[] = []
       await Effect.runPromise(work(job, id, j, { ...config, open }, () => {}, script, async input => {
+        expect(input.support).toBeUndefined()
         facts.push(input.facts)
         return decision("natural")
       }).pipe(Effect.provide(AgentHost.layer)))
       const data = j.export(id)!
+      expect(data.checks[0]).not.toHaveProperty("support")
       const prompt = data.messages.find(m => m.role === "system")
       expect(prompt.content.includes("test_accessor")).toBe(enabled)
       expect(prompt.toolsAdded.some((t: { name: string }) => t.name === "test_accessor")).toBe(enabled)
@@ -105,6 +108,35 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
     expect(probes).toEqual([[["/opt/gc/accessor", "--member", member, "--with", accessor], "", 300]])
     const target = ["check", "--function", job.symbol, "--unit", job.unit]
     expect(checks).toEqual([target, [...target, "--tries", "3"]])
+  } finally { j.db.close() }
+})
+
+test("only imports accept a bounded lead claim and pass it as one argument", async () => {
+  const support = "Check the other caller's alias.\n" + "x".repeat(1468)
+  const row = { ...job, patch: "edited", note: "claim", support }
+  expect(Schema.decodeUnknownSync(imports)([row])[0].support).toBe(support)
+  expect(Schema.decodeUnknownSync(jobs)([row])[0]).not.toHaveProperty("support")
+  for (const value of ["x".repeat(1501), " ", "one\0two", 5])
+    expect(Schema.decodeUnknownOption(imports)([{ ...row, support: value }])._tag).toBe("None")
+  const j = new Journal(":memory:")
+  try {
+    const id = j.start(job)
+    const calls: string[][] = []
+    const box = { name: "import", exec: () => Effect.succeed("source"), gc: (args: string[]) => {
+      calls.push(args)
+      return Effect.succeed(JSON.stringify({ status: "passed", score_before: 90, score_after: 100, reasons: [],
+        patch: row.patch, evidence: ["Chance 0.35"], support: "forged" }))
+    } }
+    const { checkFinish } = tools(job, id, j, box, {
+      firstDiff: [], writing: false, deadline: 0, budgetMs: 10, repeats: 0
+    }, async input => {
+      expect(input.support).toEqual({ claim: support, instructions: "Support claimed by the lead, verify it in the tree." })
+      expect(input.facts?.evidence).toEqual(["Chance 0.35"])
+      return decision("natural")
+    }, () => {}, { importSupport: support })
+    await Effect.runPromise(checkFinish(row.note, true, true))
+    expect(calls).toEqual([["check", "--function", job.symbol, "--unit", job.unit, "--support", support]])
+    expect(j.export(id)!.result.check.support).toBe(support)
   } finally { j.db.close() }
 })
 
@@ -127,11 +159,11 @@ test("only a fresh check of the same patch can authorize falls or supply review 
       }, async input => {
         inputs.push(input.facts)
         return decision("natural")
-      }, () => {}, undefined, undefined, undefined, (patch, args) => {
+      }, () => {}, { recheckPatch: (patch, args) => {
         expect(patch).toBe("edited")
         calls.push(args)
         return Effect.succeed(JSON.stringify({ ...worker, falls, evidence, ...change }))
-      })
+      } })
       await Effect.runPromise(checkFinish("test"))
       expect(calls).toEqual([calls[0], calls[0]])
       expect(calls[0].slice(-2)).toEqual(["--tries", String(j.tries(job))])

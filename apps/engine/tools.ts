@@ -113,7 +113,7 @@ type Recheck = (patch: string, args: string[]) => Effect.Effect<string, unknown>
 const decodeCheck = Schema.decodeUnknownEffect(Schema.fromJsonString(check))
 function confirmed(box: Sandbox, args: string[], recheck?: Recheck) {
   return Effect.gen(function* () {
-    const { fresh, integrated, review, ...worker } = yield* decodeCheck(yield* box.gc(args))
+    const { fresh, integrated, review, support, ...worker } = yield* decodeCheck(yield* box.gc(args))
     if (!worker.falls?.length) return worker
     const verified = recheck && (yield* recheck(worker.patch, args).pipe(Effect.flatMap(decodeCheck), Effect.orElseSucceed(() => undefined)))
     if (!verified || verified.patch !== worker.patch) return {
@@ -124,10 +124,17 @@ function confirmed(box: Sandbox, args: string[], recheck?: Recheck) {
   })
 }
 
+type CheckOptions = {
+  shared?: SharedGame
+  refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>
+  facts?: (patch: string) => Effect.Effect<Input["facts"]>
+  recheckPatch?: Recheck
+  importSupport?: string
+}
+
 export function tools(job: Job, id: string, journal: Journal, box: Sandbox, state: Progress,
-  reviewer: Reviewer, unavailable: (down: boolean) => void, shared?: SharedGame,
-  refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>,
-  facts?: (patch: string) => Effect.Effect<Input["facts"]>, recheckPatch?: Recheck) {
+  reviewer: Reviewer, unavailable: (down: boolean) => void, options: CheckOptions = {}) {
+  const { shared, refresh, facts, recheckPatch, importSupport } = options
   const version = () => state.commit ? { commit: state.commit } : {}
   function tool<P extends TSchema>(phase: "coding" | "writing" | "both", name: string,
     description: string, parameters: P, action: (input: Static<P>) => Effect.Effect<unknown, unknown>) {
@@ -181,8 +188,11 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
   const recheck = Symbol("recheck")
   const checkOnce = (reason: string, out_of_ideas: boolean, terminal: boolean, retry: boolean, origin?: "search") => Effect.gen(function* () {
     const tries = state.features?.tries ? ["--tries", String(journal.tries(job))] : []
-    const scored = yield* confirmed(box, ["check", ...target, ...tries], recheckPatch)
-    let result: Check = { ...scored, ...version(), ...(origin && { origin }) }
+    // Imports always have a private engine sandbox. The worker's tool
+    // arguments and the scorer response cannot set the lead's claim.
+    const support = importSupport ? ["--support", importSupport] : []
+    const scored = yield* confirmed(box, ["check", ...target, ...tries, ...support], recheckPatch)
+    let result: Check = { ...scored, ...version(), ...(origin && { origin }), ...(importSupport && { support: importSupport }) }
     state.unchecked = false
     state.refused = false
     journal.event(id, "check", { reason, ...result })
@@ -202,8 +212,9 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const after = yield* box.exec(["cat", "--", job.source])
         const measured = facts && (yield* facts(patch))
         const evidence = result.warnings || result.evidence || result.falls ? { ...measured, ...checkFacts(result) } : measured
-        const input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
+        const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly)
+        if (importSupport) input.support = { claim: importSupport, instructions: "Support claimed by the lead, verify it in the tree." }
         const response = yield* review(input, reviewer, (attempt, ms, outage) => {
           unavailable(outage)
           journal.event(id, "review-retry", { attempt, ms })

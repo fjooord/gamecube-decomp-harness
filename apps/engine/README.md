@@ -320,6 +320,9 @@ The previous build series stays in `before_switch`. Old verification results can
 ## Import outside patches
 
 Supply a JSON array. Each entry has `symbol`, `unit`, `source`, `patch` (a Git diff) and `note` (the claim for review).
+An import can also include `support` with up to 1,500 characters of outside evidence.
+The engine passes it to `gc check --support` in the private import sandbox and saves it with the check.
+The judge must verify the lead's claim in the tree. Workers cannot set this field.
 
 ```sh
 node_modules/.bin/engine import --from patches.json --workers 5

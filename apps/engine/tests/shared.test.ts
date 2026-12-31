@@ -621,6 +621,22 @@ test.skipIf(!ready)("repeat audits withdraw only published nudges and recover a 
     expect(readBuilds(j.db, 0).builds).toHaveLength(1)
     expect(j.db.query("SELECT count(*) n FROM lead_target").get()).toEqual({ n: 0 })
     expect(j.export(first)?.clues).toHaveLength(1)
+    // Reconsider a withdrawal only through a new import and a new review.
+    j.db.run("INSERT INTO lead_target(unit,symbol,source,retry_of) VALUES (?,?,?,?)", [job.unit, job.symbol, job.source, kept])
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, original, image)
+      const { id, snapshot } = yield* shared.dispatch({ ...job, origin: "import" })
+      const support = "Verify the other caller"
+      const imported = { patch: j.export(kept)!.result.check.patch, note: "Check again", support }
+      const result = yield* work(job, id, j, { ...config, shared, ...snapshot, imported }, () => {}, [], async input => {
+        expect(input.support?.claim).toBe(support)
+        return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Verified" }),
+          usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }
+      })
+      expect(result.check).toMatchObject({ integrated: shared.latest(), support })
+      expect(j.export(id)!.checks[0].support).toBe(support)
+      expect(j.db.query("SELECT state FROM lead_target WHERE retry_of=?").get(kept)).toEqual({ state: "done" })
+    })).pipe(Effect.provide(AgentHost.layer)))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
 

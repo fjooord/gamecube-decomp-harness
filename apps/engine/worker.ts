@@ -69,7 +69,7 @@ export type WorkerConfig = SandboxConfig & ModelConfig & {
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
-  imported?: { patch: string; note: string }
+  imported?: { patch: string; note: string; support?: string }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
@@ -170,14 +170,18 @@ export const work = Effect.fn("engine.work")(function* (
       journal.event(id, "review-retry", { attempt, ms })
     }
   })
-  const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable, config.shared,
-    config.shared ? refresh : undefined, patch => base && config.factsTool && config.factsTool !== "false"
+  const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable, {
+    ...(config.shared && { shared: config.shared, refresh }),
+    ...(config.imported?.support && { importSupport: config.imported.support }),
+    recheckPatch: recheck,
+    facts: patch => base && config.factsTool && config.factsTool !== "false"
       ? measureFacts(job, id, journal, config.image, base, config.factsTool, patch, state.commit)
-      : Effect.succeed(undefined), recheck)
+      : Effect.succeed(undefined)
+  })
   journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
   if (config.imported) {
     const { patch, note } = config.imported
-    journal.event(id, "import", { note, patch })
+    journal.event(id, "import", { note, patch, support: config.imported.support })
     const applied = yield* box.exec(["sh", "-ec", "git apply --3way - && git reset -q"], patch).pipe(Effect.result)
     if (applied._tag === "Failure") {
       journal.event(id, "import-error", applied.failure.message)

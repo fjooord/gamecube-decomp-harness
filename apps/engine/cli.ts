@@ -96,8 +96,8 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
         !Number.isSafeInteger(workers) || workers < (file ? 1 : 0) || workers > 128 || positionals.length !== 1)
       return yield* new WorkerError({ message: "engine run [--jobs FILE] | import --from FILE [--workers N] | lead --db FILE | jobs | show ID | export ID | status" })
     const pending: readonly Pending[] | undefined = !file ? undefined : command === "import"
-      ? (yield* Schema.decodeUnknownEffect(imports)(yield* readJson(file))).map(({ patch, note, ...job }) =>
-        ({ ...job, imported: { patch, note, from: basename(file) } }))
+      ? (yield* Schema.decodeUnknownEffect(imports)(yield* readJson(file))).map(({ patch, note, support, ...job }) =>
+        ({ ...job, imported: { patch, note, ...(support && { support }), from: basename(file) } }))
       : yield* Schema.decodeUnknownEffect(jobs)(yield* readJson(file))
     const fake = values.fake !== undefined ? yield* Schema.decodeUnknownEffect(fixture)(yield* readJson(values.fake)) : undefined
     if (command === "import" && pending) {

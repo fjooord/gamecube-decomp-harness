@@ -8,7 +8,10 @@ const job = {
   budget_minutes: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThan(0)))
 }
 export const jobs = Schema.NonEmptyArray(Schema.Struct(job))
-export const imports = Schema.NonEmptyArray(Schema.Struct({ ...job, patch: Schema.NonEmptyString, note: Schema.String }))
+export const imports = Schema.NonEmptyArray(Schema.Struct({
+  ...job, patch: Schema.NonEmptyString, note: Schema.String,
+  support: Schema.optionalKey(Schema.String.check(Schema.isPattern(/\S/), Schema.isPattern(/^[^\0]*$/), Schema.isMaxCodePoints(1500)))
+}))
 
 const functions = Schema.Array(Schema.Struct({
   symbol: Schema.NonEmptyString, unit: Schema.NonEmptyString, score: Schema.Number,
