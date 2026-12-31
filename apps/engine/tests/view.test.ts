@@ -141,6 +141,26 @@ test("continued replies do not reset the last tool or test clock", () => {
   journal.db.close()
 })
 
+test("CLI write-up errors stay visible without losing a saved natural patch", () => {
+  const journal = new Journal(":memory:")
+  const id = journal.start(job)
+  const reader = new Reader(journal.db)
+  journal.event(id, "initial", { score: 95 })
+  journal.event(id, "check", check)
+  journal.event(id, "review", { verdict: "natural" })
+  journal.accept(id, { ...check, review: { verdict: "natural" } })
+  journal.event(id, "write-up", "Matched")
+  const before = reader.read()
+  journal.event(id, "write-up-error", "Write-up timed out.")
+  journal.end(id, "passed", { stoppedBy: "passed" })
+  const after = reader.read(before.cursor, id)
+  expect(after.rows[0]).toMatchObject({
+    status: "passed", reason: "passed · Write-up failed", initial: 95, final: 100, savedNatural: true
+  })
+  expect(after.events.map(e => e.kind)).toEqual(["write-up-error", "closed"])
+  journal.db.close()
+})
+
 test("a test hit, a check, a review and a saved natural patch are distinct facts", () => {
   const journal = new Journal(":memory:")
   const id = journal.start(job)

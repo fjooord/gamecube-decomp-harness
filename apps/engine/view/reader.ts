@@ -179,6 +179,7 @@ export class Reader {
       row.step = "Looking"
     }
     if (kind === "write-up") row.step = "Write-up"
+    if (kind === "write-up-error") row.step = "Write-up failed"
     if (kind === "closed") {
       const record = this.result(job)
       row.status = d.status
@@ -192,6 +193,7 @@ export class Reader {
           record?.reason ??
           ([record?.stoppedBy, ...(record?.check?.reasons ?? [])].filter(Boolean).join(" · ") || d.status)
       ).split("\n")[0] ?? ""
+      if (row.step === "Write-up failed") row.reason += " · Write-up failed"
       this.active.delete(row.place)
     }
   }

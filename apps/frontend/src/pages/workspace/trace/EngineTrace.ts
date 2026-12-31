@@ -85,6 +85,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       case "retry":
       case "review-retry": return row(kind === "retry" ? "Model retry" : "Gate retry", "Attempt " + d.attempt);
       case "write-up": return row("Write-up", text(raw));
+      case "write-up-error": return row("Write-up failed", text(raw, data), "text-down");
       case "error": return row("Error", text(raw, data), "text-down");
       case "closed": return row("Finished · " + job.status, job.reason);
       default: return null;
