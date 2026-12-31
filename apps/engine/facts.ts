@@ -38,7 +38,10 @@ const report = Schema.StructWithRest(Schema.Struct({
 
 export type Report = typeof report.Type
 const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)
-const stack = (x: Record<string, unknown>) => x.without === "stack only" || x.target === "stack only"
+const others = (x: Record<string, unknown>) => Array.isArray(x.others) ? x.others.filter(record) : []
+const stack = (x: Record<string, unknown>) => x.without === "stack only" || x.target === "stack only" ||
+  others(x).some(o => o.without === "stack only")
+const priority = (x: Record<string, unknown>) => x.clearFake ? 0 : x.side || x.dead ? 1 : stack(x) ? 2 : 3
 function editRows(r: Report) {
   return record(r.edits) && Array.isArray(r.edits.rows) ? r.edits.rows.filter(record) : []
 }
@@ -52,17 +55,24 @@ export function byPlace(evidence?: readonly string[]) {
 
 // Inspect the whole report before limiting the rows shown to the judge.
 export function ruleNudge(r: Report, check: Check) {
-  if (check.support || check.repair === true || byPlace(check.evidence)) return
-  const row = editRows(r).find(x => x.clearFake === true)
+  if (!record(r.edits) || r.edits.complete !== true || check.support || check.repair === true || byPlace(check.evidence)) return
+  // Prefer a single measured edit to a group that also undoes unrelated lines.
+  const rows = editRows(r).filter(x => x.complete === true && !x.unmeasuredUsers)
+    .sort((a, b) => Number(!!a.group) - Number(!!b.group))
+  const row = rows.find(x => x.clearFake === true) ?? rows.find(x => x.dead === true && !x.cosmetic)
   if (!row) return
   const made = Array.isArray(row.made) ? row.made.filter(record) : []
   const name = made.find(x => x.map === false && typeof x.form === "string")?.form ?? "this function"
-  const places = Array.isArray(row.places) ? row.places.filter(record) : [row]
+  const places = Array.isArray(row.places) && row.places.length ? row.places.filter(record) : [row]
   const lines = places.map(p => typeof p.file === "string" && Array.isArray(p.lines)
     ? p.file + ":" + [...new Set(p.lines)].join("-") : String(row.text ?? r.source))
+  const affected = others(row)[0]?.function ?? r.symbol
+  const reason = row.dead
+    ? { why: "Removing this edit changes no function.", hint: "This edit changes nothing. Take it out." }
+    : { why: `Without this edit only the stack differs, and nobody but our workers wrote ${name}.`,
+        hint: row.side ? `Take out ${name} in ${affected}. Keep the other edits.` : "Take this edit out. Keep the others." }
   return { verdict: "nudge" as const, class: "trick" as const, by: "rule" as const, lines,
-    why: `Without this edit only the stack differs, and nobody but our workers wrote ${name}.`,
-    hint: "Take this edit out. Keep the others.", usage: emptyUsage(), ms: 0, attempt: 0 }
+    ...reason, usage: emptyUsage(), ms: 0, attempt: 0 }
 }
 
 // Keep the full measurements in the journal. Only this projection is model-facing.
@@ -79,13 +89,19 @@ export function forJudge(r: Report) {
   const warnings = [...locals].slice(0, 12).map(name => `${name} is read once, and without it only the stack differs.`)
   const edits = { complete: measured.complete === true, omitted: Math.max(0, rows.length - 12),
     ...(warnings.length && { warnings }),
-    rows: [...rows.filter(stack), ...rows.filter(x => !stack(x))].slice(0, 12) }
+    rows: rows.sort((a, b) => priority(a) - priority(b)).slice(0, 12) }
   // Never use counts from a worker's tree, even when reading an older journal.
   const forms = r.forms.filter(record).slice(0, 12).map(({ form, added, removed, owner, people, peopleAny, onlyThisRun }) =>
     ({ form, added, removed, owner, people, peopleAny, onlyThisRun }))
   const calls = r.calls.filter(record).slice(0, 8).map(({ candidates, ...call }) => call)
   return { guide: {
       edits: "What goes wrong when only this edit is taken away.",
+      made: "Functions missing from this owner's original source. map means the linker names the function.",
+      others: "Up to 12 affected functions, worst first. othersCount includes those omitted.",
+      side: "The edit lies outside the target or leaves it unchanged. Judge it where it occurs.",
+      dead: "No measured function needs this change. Excludes comments, spacing and renames.",
+      unmeasuredUsers: "Some users of this header were outside the measurement.",
+      oneUseLocal: "A new local read once. This alone proves nothing.",
       people: "Count in code that people finished before this run.",
       onlyThisRun: "Our workers made this form in this run. It gives no independent support."
     },

@@ -123,8 +123,8 @@ Keep databases and exports private. Both contain transcripts and source code.
 
 Workers keep partial gains in the tree and call `finish` for a match, a frame-only partial or when out of ideas.
 Only a passed real check can replace the best patch at `result.check.patch`.
-At 100%, the engine first looks for a measured `clearFake` edit in the full facts report.
-It returns that edit as a trick with `by: "rule"` and records a zero-token nudge before calling any model.
+At 100%, the engine first checks every measured edit in a complete facts report, including changes in other functions.
+It returns a `clearFake` edit or a noncosmetic `dead` edit as a trick with `by: "rule"` and records a zero-token nudge without a model call.
 Supported imports, shared repairs and confirmed by-place proofs always go to the judge.
 A local read once with only a stack difference adds a warning to the judge's edit facts.
 For all cases left to the judge, an independent CLI session reviews the patch and its source context through Token Gateway.
@@ -152,7 +152,7 @@ slot-reporting `gc` binary). The local builder image needs the searcher's Python
 After a 100% check, a one-core offline copy of that job's game version compares the checked patch to its parent.
 The temporary commit exists only in that copy. A `facts` event saves the report and time, or the failed step.
 The reviewer gets a shorter `facts` field with slot alignment, possible callees and other exact edits.
-It shows up to 12 individual edit effects with stack-only results first. The judge sees only pre-run form counts.
+It shows up to 12 edit effects, prioritizing clear fakes, side and dead edits, then stack-only changes. The judge sees only pre-run form counts.
 `onlyThisRun` marks forms without an earlier example. A changed callee carries its origin.
 When a quoted or inspected file changed in this run, the engine lists the functions affected by its published patches.
 These changes cannot independently support another match. The list follows the worker's pinned commit through refreshes and audits.

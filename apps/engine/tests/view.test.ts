@@ -15,10 +15,14 @@ const usage = { input: 20, cacheWrite: 2, cacheRead: 100, output: 10 }
 const check = { status: "passed", score_before: 95, score_after: 100, reasons: [], patch: "+return a+b;" }
 
 test("Agents previews the current gate until a recording supplies the worker's actual prompt", () => {
-  const [preview] = agentPrompts()
+  const [preview, , judge] = agentPrompts()
   expect(preview).toBe(workerPrompt({ accessor: true, tries: true }))
   expect(preview).toContain("at least three wrong places")
   expect(preview).toContain("same place in many functions")
+  expect(preview).toContain("Every such edit is judged like your own.")
+  expect(judge).toContain("Judge every changed line of the patch")
+  expect(judge).not.toContain("Ignore unrelated hunks")
+  expect(judge.split(/\s+/).length).toBeLessThan(300)
   expect(preview).not.toContain("{{")
   expect(agentPrompts(system)[0]).toBe(system)
 })

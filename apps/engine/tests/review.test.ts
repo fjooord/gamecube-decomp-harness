@@ -11,7 +11,7 @@ const job = { symbol: "tick", source: "timer.cpp", unit: "timer" }
 const why = "The value has no consumer."
 const forced = { class: "trick" as const, lines: ["int spare = count;"], why, hint: "Check whether the saved count is ever read." }
 
-const fake = { file: "timer.cpp", lines: [5, 6], without: "stack only", clearFake: true,
+const fake = { file: "timer.cpp", lines: [5, 6], without: "stack only", clearFake: true, complete: true,
   made: [{ form: "Clock::reset", map: true }, { form: "Clock::getTicks", map: false }] }
 const report = (...rows: object[]): Report => ({
   job: "one", symbol: job.symbol, source: job.source, revision: "abc", scoreAfter: 100,
@@ -44,7 +44,7 @@ async function assess(facts?: Report, options: { support?: string; evidence?: st
   } finally { j.db.close() }
 }
 
-test("a clear fake outside the judge's first 12 edits goes straight back to the worker and viewer", async () => {
+test("a clear fake after the first 12 edits goes straight back to the worker and viewer", async () => {
   const facts = report(...Array(12).fill({ without: "stack only" }), fake)
   expect(forJudge(facts).edits.omitted).toBe(1)
   const { answer, requests, data, row } = await assess(facts, { evidence: ["No proof by place."] })
@@ -55,6 +55,32 @@ test("a clear fake outside the judge's first 12 edits goes straight back to the 
   expect(answer).toMatchObject({ status: "clue", ...decision })
   expect(data.clues).toMatchObject([{ ...decision, usage: emptyUsage(), attempt: 0 }])
   expect(row).toMatchObject({ verdict: "nudge", judgeClass: "trick", hint: decision.hint })
+})
+
+test("a sound target cannot hide an invented stack helper in another file", async () => {
+  const side = { ...fake, side: true, complete: true, file: "actor.cpp", target: "nothing changes",
+    without: "other functions", made: [{ form: "MActor::resetFrameRate", map: false }],
+    others: [{ unit: "actor", function: "startAnimation", without: "stack only", score: 99.8 }], othersCount: 1 }
+  const sound = { file: "timer.cpp", without: "instructions", dead: false, clearFake: false }
+  const group = { ...side, group: "repeated", places: [sound, side] }
+  const facts = report(sound, ...Array(12).fill({ without: "stack only" }), group, side)
+  const { answer, requests } = await assess(facts)
+  expect(requests).toHaveLength(0)
+  expect(answer).toMatchObject({ by: "rule", verdict: "nudge", lines: ["actor.cpp:5-6"] })
+  expect(answer.hint).toContain("MActor::resetFrameRate")
+  expect(answer.hint).toContain("startAnimation")
+  const reviewed = await assess(facts, { support: "Check the other units." })
+  expect(reviewed.requests[0].facts?.edits?.rows.slice(0, 2)).toEqual([group, side])
+})
+
+test("an unused edit is refused, while cosmetic and incomplete evidence stay with the judge", async () => {
+  const dead = { file: "timer.cpp", lines: [5, 5], without: "nothing changes", side: true, dead: true, complete: true }
+  const { answer, requests } = await assess(report(dead))
+  expect(requests).toHaveLength(0)
+  expect(answer).toMatchObject({ by: "rule", verdict: "nudge", hint: "This edit changes nothing. Take it out." })
+  for (const facts of [report({ ...dead, cosmetic: true }), report({ ...dead, complete: false }),
+    report({ ...fake, unmeasuredUsers: true }), { ...report(), edits: { complete: false, rows: [fake, dead] } }])
+    expect((await assess(facts)).requests).toHaveLength(1)
 })
 
 test("a supported import goes to the judge even when a row is marked clearFake", async () => {
