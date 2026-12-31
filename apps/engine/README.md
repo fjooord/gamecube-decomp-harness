@@ -118,7 +118,7 @@ Times are Unix milliseconds. Each token total separates new input, cached input 
 Totals include complete replies only. An interrupted stream can consume tokens that the journal cannot count.
 Keep databases and exports private. Both contain transcripts and source code.
 
-Workers keep partial gains in the tree and call `finish` for a match or when out of ideas.
+Workers keep partial gains in the tree and call `finish` for a match, a frame-only partial or when out of ideas.
 Only a passed real check can replace the best patch at `result.check.patch`.
 At 100%, an independent CLI session reviews the patch and its source context through Token Gateway.
 The reviewer sees the original instruction differences, the worker's claim and both versions of the function.
@@ -145,7 +145,8 @@ After three unreadable answers, the engine keeps the patch as `unsure` with reas
 It stays out of combined builds. The journal records each raw answer and its usage as `review-unreadable`.
 The export includes them in `unreadableReviews`. Gateway errors do not count toward the three answers.
 
-If only the stack frame differs, the worker keeps coding and can use `why` to locate the extra space.
+If only the stack frame differs, the worker stops unless independent evidence supports another edit.
+The engine saves the partial with reason `frame-only` when the turn ends. It sends no extra coding request.
 For other partial passes, the worker can continue if more than a third of the budget remains.
 Two consecutive such passes without a new best end coding. A new best resets the count.
 The engine keeps the best accepted patch through lower scores, resets and interruptions. Only a successful shared build counts as a match.

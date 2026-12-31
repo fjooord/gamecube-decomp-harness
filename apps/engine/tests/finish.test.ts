@@ -7,7 +7,7 @@ const passed = (score_after: number) => ({
   status: "passed" as const, score_before: 92, score_after, patch: String(score_after), reasons: []
 })
 
-test("a remaining frame difference still gets a chance late in the budget", () => {
+test("frame-only partials can use evidence in the same turn and stop when exhausted", () => {
   for (const [score, now, stack, stop] of [
     [96, 1999, false, undefined], [96, 2000, false, "passed"],
     [96, 1, true, undefined], [99, 2999, true, undefined], [100, 1, false, "passed"]
@@ -17,6 +17,10 @@ test("a remaining frame difference still gets a chance late in the budget", () =
     expect(state.stop).toBe(stop)
     expect(state.best?.score_after).toBe(score)
   }
+  const state = start()
+  finish(state, passed(99), 1, true, true)
+  expect(state.stop).toBe("frame-only")
+  expect(state.best?.score_after).toBe(99)
 })
 
 test("a new best resets the count, a rejected patch never replaces it", () => {

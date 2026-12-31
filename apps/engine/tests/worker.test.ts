@@ -460,12 +460,20 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(exported.checks.map(c => c.status)).toEqual(["passed", "nothing"])
   })
 
-  test("a stack-only remainder points to why and resumes coding until exact", async () => {
+  test("a frame-only partial ends coding without another request to close the frame", async () => {
     const { result, events } = await run([
-      edit("base", "stack"), finish(), done(), call("why", {}), edit("stack", "right"), finish(), done()
+      edit("base", "stack"), finish(), done(), done()
     ])
-    expect(events("answer")[1].text).toContain("Use why")
-    expect(events("check").map(c => c.score_after)).toEqual([99, 100])
+    expect(events("answer")[1].text).toContain("A getter or a declaration that only closes the frame is a fake match.")
+    expect(events("check").map(c => c.score_after)).toEqual([99])
+    expect(result).toMatchObject({ status: "passed", stoppedBy: "frame-only", check: { score_after: 99 } })
+    expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
+  })
+
+  test("a worker can act on independent evidence before its frame-only turn ends", async () => {
+    const { result } = await run([
+      edit("base", "stack"), finish(), call("read", { path: job.source }), edit("stack", "right"), finish(), done()
+    ])
     expect(result.check?.score_after).toBe(100)
   })
 

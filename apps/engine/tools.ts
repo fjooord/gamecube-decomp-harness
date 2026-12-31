@@ -63,10 +63,11 @@ export function finish(state: Progress, result: Check, now: number, stackOnly: b
     const improved = result.score_after > (state.best?.score_after ?? -1)
     if (improved) state.best = result
     state.repeats = improved ? 0 : state.repeats + 1
-    if (result.score_after < 100 && stackOnly && !exhausted && now < state.deadline) {
+    if (result.score_after < 100 && stackOnly) {
       state.frameLeft = true
+      if (exhausted || now >= state.deadline) state.stop = "frame-only"
       return { ...result, best_score: state.best?.score_after,
-        message: "Only the stack frame differs. Use why to see where the original has more room. You can continue toward 100% without adding a local variable." }
+        message: "Only the stack frame differs. Stop here unless something outside the frame shows the real cause: an instruction, a sibling function, the map. A getter or a declaration that only closes the frame is a fake match." }
     }
     if (result.score_after < 100 && !exhausted && state.deadline - now > state.budgetMs / 3 && state.repeats < 2) {
       return { ...result, best_score: state.best?.score_after,
@@ -196,7 +197,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     // An unsuccessful search is a hint. Only a published result ends the job.
     if (origin && !result.integrated) return result
     let stackOnly = result.stack_only === true
-    if (!out_of_ideas && result.status === "passed" && result.score_after !== 100 && result.stack_only === undefined) {
+    if (result.status === "passed" && result.score_after !== 100 && result.stack_only === undefined) {
       const remaining = yield* box.gc(["diff", ...target, "--rows", "1"]).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ stack_only: Schema.Boolean })))),
         Effect.orElseSucceed(() => ({ stack_only: false }))

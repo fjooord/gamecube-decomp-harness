@@ -161,7 +161,7 @@ export const work = Effect.fn("engine.work")(function* (
     yield* checkFinish(note, true, true)
     if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
     const status = state.clue ? "clue" : state.best ? "passed" : state.check?.status ?? "rejected"
-    return { status, stoppedBy: status, check: state.clue ? undefined : state.best ?? state.check }
+    return { status, stoppedBy: state.frameLeft ? "frame-only" : status, check: state.clue ? undefined : state.best ?? state.check }
   }
   const history = journal.history(job)
   let guidance = ""
@@ -211,7 +211,7 @@ export const work = Effect.fn("engine.work")(function* (
 
   const earlier = journal.earlier(job)
   const initial = `Match ${job.symbol} in ${job.source}.
-Name your idea before testing. Keep partial gains and continue. Finish only when matched or out of ideas. Fix rejected edits and try again.
+Name your idea before testing. Keep partial gains. Finish when matched, out of ideas or left with only an unexplained frame difference. Fix rejected edits and try again.
 First diff: ${JSON.stringify(first)}
 Library: ${JSON.stringify(journal.library(job.symbol))}
 Already tried: ${JSON.stringify(history)}${earlier && earlier.score > first.score
@@ -241,11 +241,14 @@ Already tried: ${JSON.stringify(history)}${earlier && earlier.score > first.scor
       }
       const turn = response.success
       if (state.stop) return
+      // Independent evidence can justify another edit in this turn. Never
+      // resume the worker just to close a frame with no such evidence.
+      if (state.frameLeft && !state.unchecked) { state.stop = "frame-only"; return }
       // A reviewer can finish between deadline checks. Never give a late
       // verdict another coding turn or run the final check a second time.
       if (Date.now() >= state.deadline) { state.stop = "timeout"; return }
       if (turn.full) { state.stop = "context"; return }
-      if (state.best && !state.frameLeft && !state.clue && !state.refused && !state.unchecked) { state.stop = "passed"; return }
+      if (state.best && !state.clue && !state.refused && !state.unchecked) { state.stop = "passed"; return }
       if (text !== initial) {
         yield* checkFinish(turn.text, true, true)
         state.stop ??= state.clue ? "clue" : state.best ? "passed" : "nothing"
@@ -267,6 +270,7 @@ Already tried: ${JSON.stringify(history)}${earlier && earlier.score > first.scor
   state.writing = true
   const clue = state.best?.score_after === 100 ? undefined : state.clue
   const outcome = clue ? `A 100% nudge is a clue only. ${clue.why} ${state.best ? "Best clean patch: " + state.best.score_after + "%." : "No accepted patch."}`
+    : state.stop === "frame-only" && state.best ? `Saved a frame-only partial at ${state.best.score_after}%. Say what evidence is missing.`
     : state.best ? `Final check passed. Best saved patch: ${state.best.score_before}% to ${state.best.score_after}%.`
     : state.stop === "nothing" ? `No gain over ${first.score}%.`
     : `${state.stop === "context" ? "Context" : "Time"} limit reached. No accepted patch. ${state.check?.reasons.join(" ") ?? ""}`
