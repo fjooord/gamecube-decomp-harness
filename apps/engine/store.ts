@@ -170,6 +170,7 @@ export class Journal {
       FROM job j JOIN event e ON e.job=j.id AND e.kind='start'
       WHERE j.symbol=? AND json_extract(e.data,'$.unit')=? AND j.ended IS NOT NULL
         AND json_extract(result,'$.check.status')='passed' AND score < 100 AND length(patch)>0
+        AND result->>'$.check.integrated' IS NULL
       ORDER BY score DESC,j.ended DESC LIMIT 1`).get(symbol, unit)
   }
 

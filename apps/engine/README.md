@@ -123,11 +123,11 @@ Keep databases and exports private. Both contain transcripts and source code.
 
 Workers keep partial gains in the tree and call `finish` for a match, a frame-only partial or when out of ideas.
 Only a passed real check can replace the best patch at `result.check.patch`.
-At 100%, the judge reviews the whole patch. The engine shows edits marked `clearFake` first.
+For exact results and eligible partial results, the judge reviews the whole patch. The engine shows edits marked `clearFake` first.
 The flag warns that removing an invented helper at that site changed only the stack.
 Another use of the same helper can change instructions or registers. The judge decides whether to refuse the patch.
 Older journal entries with `by: "rule"` still identify refusals from the former rule.
-A `dead` edit goes to the judge. For each new function absent from the linker map, `edits.sites` lists where
+For an exact result, a `dead` edit goes to the judge. For each new function absent from the linker map, `edits.sites` lists where
 the edit does nothing and where the same function changes instructions or registers.
 When `helps` is false, removing the edit improves that function. The judge sees this direction even in a summary.
 Those losses give the form no support in `edits.sites`.
@@ -163,8 +163,8 @@ Scripted jobs use a scripted reviewer. The reviewer never sees the worker conver
 
 Set `ENGINE_REVIEW_FACTS` to the folder containing the match evidence kit (`facts.py`, `edits.py`, `source.py` and the
 slot-reporting `gc` binary). The local builder image needs the searcher's Python packages and the matching recorder.
-After a 100% check, a one-core offline copy of that job's game version compares the checked patch to its parent.
-For matches and shared repairs the kit receives every affected unit, function and both scores.
+Before review, a one-core offline copy of that job's game version compares the checked patch to its parent.
+For matches, code-right results and shared repairs the kit receives every affected unit, function and both scores.
 This includes improvements, losses and permitted falls, so the kit can check shared inlines in other units.
 The temporary commit exists only in that copy. A `facts` event saves the report and time, or the failed step.
 The reviewer gets a shorter `facts` field with slot alignment, possible callees and other exact edits.
@@ -195,11 +195,12 @@ After three unreadable answers from the first reader, the engine keeps the patch
 It stays out of combined builds. The journal records each raw answer and its usage as `review-unreadable`.
 The export includes them in `unreadableReviews`. Gateway errors do not count toward the three answers.
 
-If only the stack frame differs, the worker stops unless independent evidence supports another edit.
-The engine saves the partial with reason `frame-only` when the turn ends. It sends no extra coding request.
+If only the stack frame differs, the engine tries [code right](#code-right-stack-open) before extracting a shared repair.
+Publication ends coding. If the check names unsupported edits, remove them and call `finish` again.
+Outside the shared game, the engine saves a frame-only partial when the turn ends. It sends no extra coding request.
 For other partial passes, the worker can continue if more than a third of the budget remains.
 Two consecutive such passes without a new best end coding. A new best resets the count.
-The engine keeps the best accepted patch through lower scores, resets and interruptions. Only a successful shared build counts as a match.
+The engine keeps the best accepted patch through lower scores, resets and interruptions. A match requires 100% in the shared build.
 When the CLI stops without an accepted finish, the engine sends one reminder. A second stop triggers the final check.
 The engine also ends coding at the deadline or 75% of the configured context window.
 The engine checks any remaining unchecked edits once, including at both limits. An exact result still needs review and integration.
@@ -267,11 +268,11 @@ The engine records the starting commit of every job, test and check. The latest 
 A running job keeps its original read-only base until it changes checkout or ends coding.
 When the last worker releases an old version, the engine removes its copy.
 
-After a natural exact review, `finish` waits for its turn to apply the patch to the latest commit in a private builder.
+After a natural review, `finish` waits for its turn to apply the patch to the latest commit in a private builder.
 If a clean merge changes the added or removed lines, the engine checks and reviews the new diff again.
 Ninja builds and links the game. The engine compares all functions and rejects unused files, conflicts, failed builds,
 incomparable reports and missed targets. An exact function can never lose its match.
-An unfinished function may lose points only if the passed check for this patch lists its unit and symbol in `falls`.
+For matches and repairs, an unfinished function may lose points only if the passed check for this patch lists its unit and symbol in `falls`.
 When the worker reports any falls, the engine checks the same patch and try count in a fresh sandbox on its pinned game.
 Only the fresh result supplies the decision, evidence and permitted falls. A different patch or a failed recheck cannot authorize a loss.
 The new score must reach `to - 0.05` or the drop must be at most `from - to + 0.05` points.
@@ -326,9 +327,11 @@ On later restarts, omit `--verdicts` and `--prepared`.
 ### Apply a later review audit
 
 Use the same commands with a fresh backup and the updated verdicts file.
-An audit can withdraw integrated matches. It never revives refused patches or earlier clues.
+An audit can withdraw matches, shared repairs and code-right results. It never revives refused patches or earlier clues.
 The engine replays accepted changes in publication order, including saved matches still in write-up.
 A new nudge becomes a clue. Later patches that no longer fit stay out, with individual refusal reasons in the journal.
+On a different parent, a code-right result must pass the compiler gate and stock stack comparison again.
+Its target must still improve without any loss elsewhere. The journal marks a failed replay as `code-right gate failed`.
 On a different parent, a repair must pass the compiler gate again and keep three independent code gains.
 An earlier gain can disappear when its prerequisite is withdrawn. The same limits on losses still apply.
 The file can include `class`, `evidence` and `hint` in each verdict. Use `supported` or `plausible` with `natural`,
@@ -349,12 +352,36 @@ The engine checks the common prefix and measures later changes. Inspect any refu
 before restarting. A clean check in progress or a blocked game prevents the switch.
 The previous build series stays in `before_switch`. Old verification results cannot cover the new game.
 
+### Code right, stack open
+
+A worker can publish an improvement below 100% when only the stack differs.
+The worker's diff is a hint. A fresh checkout checks the same patch with `gc check`.
+The builder runs `gc diff` from a private folder without the optional compiler port. This selects stock MWCC.
+The score must agree, with no instruction, register or operand difference outside stack locations.
+No other function can lose points, even from a frame change. Other functions may improve.
+
+The facts tool removes each edit alone. Each removal must show a useful instruction or register change in at least one function.
+Stack changes, unchanged code, harmful effects and results for a group alone cannot support an edit.
+An incomplete measurement blocks publication. The engine returns file and line locations for unsupported edits.
+Remove them and submit the revised patch for all checks again.
+The judge gets the whole patch and the usual question, with one warning that a stack argument gives no support here.
+
+The shared build repeats the stock comparison. The journal records `check.code_right` and the build records `codeRight` with the target and its size.
+The dashboard shows **Code right, stack open** under Gains. Its count and bytes cover distinct open targets in the current game.
+The target stays open and the next worker starts with the published source. A later exact result removes it from that count.
+Only functions that actually reach 100% add to the exact total, including other functions finished by the same patch.
+
 ## Import outside patches
 
 Supply a JSON array. Each entry has `symbol`, `unit`, `source`, `patch` (a Git diff) and `note` (the claim for review).
 An import can also include `support` with up to 1,500 characters of outside evidence.
 The engine passes it to `gc check --support` in the private import sandbox and saves it with the check.
 The judge must verify the lead's claim in the tree. Workers cannot set this field.
+
+Add `"code_right": true` to submit a saved patch under [code right](#code-right-stack-open).
+Supply the target source and one patch per entry. Omit `repair`. Untagged partial imports do not enter this path.
+Use `bun cli.ts import --from patches.json --db run.sqlite` from the engine directory.
+For a queued import, read the job's check reasons in the journal. A batch import prints the rejected lines.
 
 Use `"repair": true` for a shared header and its callers that improve the game while the target stays below 100%.
 This import requires `support`. Supply the target's source or an edited header. The engine looks up the target unit in `objdiff.json`.

@@ -71,7 +71,7 @@ export type WorkerConfig = SandboxConfig & ModelConfig & {
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
-  imported?: { patch: string; note: string; support?: string; repair?: boolean; extracted?: boolean; settledJob?: string }
+  imported?: { patch: string; note: string; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; settledJob?: string }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
@@ -159,11 +159,18 @@ export const work = Effect.fn("engine.work")(function* (
       Schema.Struct({ reason: Schema.optionalKey(Schema.String) })))(staged)
     if (reason) return yield* new WorkerError({ message: reason })
   })
-  const recheck = (patch: string, args: string[]) => Effect.gen(function* () {
+  const recheck = (patch: string, args: string[], stock = false) => Effect.gen(function* () {
     if (!base) return yield* new WorkerError({ message: "Missing pinned game" })
     const clean = yield* sandbox({ game: base, image: config.image, commandSeconds: config.commandSeconds })
     yield* stage(clean, patch)
-    return yield* clean.gc(args)
+    const checked = yield* clean.gc(args)
+    if (!stock) return checked
+    const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/measure/build.py").text())
+    const raw = yield* clean.exec(["python3", "-IS", "-c", script],
+      JSON.stringify({ mode: "stock-diff", symbol: job.symbol, unit: job.unit }), 120)
+    const actual = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
+    const result = JSON.parse(checked)
+    return JSON.stringify({ ...result, stack_only: actual.stack_only && actual.score === result.score_after })
   }).pipe(Effect.scoped)
   const clean: Reviewer = async () => ({
     text: JSON.stringify({ verdict: "natural", lines: [], why: "Scripted clean match." }),
@@ -206,6 +213,8 @@ export const work = Effect.fn("engine.work")(function* (
     ...(config.shared && { shared: config.shared, refresh }),
     ...(config.imported?.support && { importSupport: config.imported.support }),
     ...(config.imported?.repair && { repair: true }),
+    ...(config.shared && (!config.imported || config.imported.code_right) &&
+      { codeRight: config.imported ? "import" as const : "auto" as const }),
     ...(!config.imported && config.shared && { tryRepair }),
     recheckPatch: recheck,
     facts: check => base && config.factsTool && config.factsTool !== "false"
@@ -217,8 +226,8 @@ export const work = Effect.fn("engine.work")(function* (
   const held = { status: "held", stoppedBy: "held", check: undefined }
   if (config.imported) {
     const { patch, note } = config.imported
-    journal.event(id, "import", { note, patch, support: config.imported.support, repair: config.imported.repair })
-    const applied = yield* (config.imported.repair ? stage(box, patch)
+    journal.event(id, "import", { note, patch, support: config.imported.support, repair: config.imported.repair, code_right: config.imported.code_right })
+    const applied = yield* (config.imported.repair || config.imported.code_right ? stage(box, patch)
       : box.exec(["sh", "-ec", "git apply --3way - && git reset -q"], patch)).pipe(Effect.result)
     if (applied._tag === "Failure") {
       journal.event(id, "import-error", applied.failure.message)
@@ -343,8 +352,9 @@ Already tried: ${JSON.stringify(history)}${earlier && earlier.score > first.scor
   // Force-remove the container and its copy before any library writes.
   yield* Scope.close(codingScope, Exit.void)
   state.writing = true
-  const clue = state.best?.score_after === 100 ? undefined : state.clue
-  const outcome = clue ? `A 100% nudge is a clue only. ${clue.why} ${state.best ? "Best clean patch: " + state.best.score_after + "%." : "No accepted patch."}`
+  const clue = state.best?.integrated || state.best?.score_after === 100 ? undefined : state.clue
+  const outcome = state.best?.code_right && state.best.integrated ? "Code right, stack open. The shared game now contains this patch."
+    : clue ? `A nudge is a clue only. ${clue.why} ${state.best ? "Best clean patch: " + state.best.score_after + "%." : "No accepted patch."}`
     : state.stop === "frame-only" && state.best ? `Saved a frame-only partial at ${state.best.score_after}%. Say what evidence is missing.`
     : state.best ? `Final check passed. Best saved patch: ${state.best.score_before}% to ${state.best.score_after}%.`
     : state.stop === "nothing" ? `No gain over ${first.score}%.`

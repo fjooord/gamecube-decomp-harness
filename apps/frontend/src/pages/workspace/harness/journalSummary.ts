@@ -57,6 +57,22 @@ export const nearer = (c: Change) => c.after > c.before && c.after < 100;
 export const sharedRepair = (m: Measurement) => m.repair === true;
 export const publishedRepairs = (s: Snapshot) => new Set(s.builds.flatMap(b =>
   "report" in b.result && sharedRepair(b.result) ? [b.job] : []));
+export const codeRightLabel = "Code right, stack open";
+export function codeRightResults(s: Snapshot) {
+  const jobs = new Set<string>(), open = new Map<string, number>();
+  const target = (c: { unit: string; symbol: string }) => JSON.stringify([c.unit, c.symbol]);
+  // A later publication may finish the target as a side effect. Count each
+  // open target once in the current game, independent of the time filter.
+  for (const { job, result } of s.builds) {
+    if (!("report" in result)) continue;
+    if (result.codeRight) {
+      jobs.add(job);
+      open.set(target(result.codeRight), result.codeRight.bytes);
+    }
+    for (const change of result.changes) if (finished(change)) open.delete(target(change));
+  }
+  return { jobs, count: open.size, bytes: [...open.values()].reduce((sum, n) => sum + n, 0) };
+}
 export const activeWorker = (row: Item) => row.ended === null && !row.repairOf;
 
 /** The current build series already replaces superseded publications. Match
@@ -72,7 +88,7 @@ export function confirmedChanges(s: Snapshot, found: (...fields: string[]) => bo
     const changes = result.changes.filter(c => c.before !== c.after);
     const repair = sharedRepair(result);
     const visible = changes.filter(c => found(c.symbol, c.unit, id, job?.symbol ?? "",
-      job ? originLabel(job) : "", job?.judgeClass ?? "", judgeLabel(job?.judgeClass), repair ? "shared repair" : ""));
+      job ? originLabel(job) : "", job?.judgeClass ?? "", judgeLabel(job?.judgeClass), repair ? "shared repair" : result.codeRight ? codeRightLabel : ""));
     if (!visible.length) continue;
     const isTarget = (c: Change) => c.unit === job?.unit && c.symbol === job.symbol;
     if (repair) {

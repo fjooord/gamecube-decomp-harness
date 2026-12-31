@@ -33,7 +33,7 @@ export const reviewPair = Effect.fn("engine.reviewPair")(function* (
   // Only the final review owns the combined usage. If the process dies
   // before that event, Journal.end converts this checkpoint into a hold.
   journal.event(id, "review-pending", { function: input.function, patch: input.patch,
-    commit: check.commit, repair: check.repair, support: check.support, first })
+    commit: check.commit, code_right: check.code_right, repair: check.repair, support: check.support, first })
   const result = yield* review(input, secondReader, (attempt, ms) =>
     journal.event(id, "review-retry", { model: secondModel, attempt, ms }), unreadable, 2).pipe(Effect.result)
   const second = result._tag === "Success" ? result.success : undefined
@@ -42,5 +42,5 @@ export const reviewPair = Effect.fn("engine.reviewPair")(function* (
   const pair = { first, second, usage, ms: first.ms + (second?.ms ?? 0) }
   if (second?.verdict === "natural") return { ...first, ...pair }
   return { ...pair, verdict: "held" as const, lines: [], why: second?.why ?? "no second reading",
-    support: check.support, repair: check.repair }
+    support: check.support, code_right: check.code_right, repair: check.repair }
 })

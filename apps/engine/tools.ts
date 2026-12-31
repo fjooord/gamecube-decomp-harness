@@ -1,4 +1,4 @@
-import { byPlace, checkFacts, forJudge, missing, type Report } from "./facts"
+import { byPlace, checkFacts, forJudge, missing, unsupportedEdits, type Report } from "./facts"
 import { Value } from "typebox/value"
 import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
@@ -81,6 +81,11 @@ export function finish(state: Progress, result: Check, now: number, stackOnly: b
     return result
   }
   if (result.status === "passed" && result.score_after !== null) {
+    if (result.integrated && result.code_right) {
+      state.best = result
+      state.stop = "passed"
+      return { ...result, message: "Code right, stack open. The patch entered the shared game." }
+    }
     const improved = result.score_after > (state.best?.score_after ?? -1)
     if (improved) state.best = result
     state.repeats = improved ? 0 : state.repeats + 1
@@ -109,18 +114,30 @@ print("Updated", path)`
 
 // MCP callbacks share one runtime. Pass turn cancellation through to sandbox exec.
 export const callbacks = ManagedRuntime.make(Layer.empty)
-type Recheck = (patch: string, args: string[]) => Effect.Effect<string, unknown>
+type Recheck = (patch: string, args: string[], stock?: boolean) => Effect.Effect<string, unknown>
 
 // A worker can replace its own scorer. Recheck both falls and by-place
 // claims against the exact patch in isolation.
 const decodeCheck = Schema.decodeUnknownEffect(Schema.fromJsonString(check))
-function confirmed(box: Sandbox, args: string[], recheck?: Recheck, privateRepair = false, force = false) {
+function confirmed(box: Sandbox, args: string[], target: string[], recheck?: Recheck, privateRepair = false,
+  force = false, codeRight?: CheckOptions["codeRight"]) {
   return Effect.gen(function* () {
-    const { fresh, integrated, review, support, repair, origin, ...worker } = yield* decodeCheck(yield* box.gc(args))
+    const { fresh, integrated, review, support, repair, code_right, origin, ...scored } = yield* decodeCheck(yield* box.gc(args))
+    const worker = { ...scored, stack_only: scored.stack_only }
     // Extraction and repair imports already run the isolated checker on the staged patch.
     if (privateRepair) return { check: { ...worker, fresh: true } }
-    if (!force && !worker.falls?.length && !byPlace(worker.evidence)) return { check: worker }
-    const verified = recheck && (yield* recheck(worker.patch, args).pipe(Effect.flatMap(decodeCheck), Effect.orElseSucceed(() => undefined)))
+    // A worker diff is only a hint. Rebuild the exact text and compare with
+    // stock MWCC in a fresh engine box before accepting a partial result.
+    if (worker.status === "passed" && worker.score_after !== 100 && worker.stack_only === undefined) {
+      const remaining = yield* box.gc(["diff", ...target, "--rows", "1"]).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ stack_only: Schema.Boolean })))),
+        Effect.orElseSucceed(() => ({ stack_only: false })))
+      worker.stack_only = remaining.stack_only
+    }
+    const stock = worker.status === "passed" && worker.score_after !== 100 &&
+      (codeRight === "import" || (codeRight === "auto" && worker.stack_only === true))
+    if (!stock && !force && !worker.falls?.length && !byPlace(worker.evidence)) return { check: worker }
+    const verified = recheck && (yield* recheck(worker.patch, args, stock).pipe(Effect.flatMap(decodeCheck), Effect.orElseSucceed(() => undefined)))
     if (!verified || verified.patch !== worker.patch) return { check: {
       status: "rejected" as const, score_before: null, score_after: null, patch: worker.patch,
       reasons: ["Could not confirm this patch in a clean checkout."]
@@ -128,7 +145,18 @@ function confirmed(box: Sandbox, args: string[], recheck?: Recheck, privateRepai
     const differences = differentFalls(worker.falls, verified.falls ?? [])
     if (differences.length) return { mismatch: true, check: { ...verified, fresh: true, status: "rejected" as const,
       reasons: [...verified.reasons, "The clean check disagrees on the falls of " + differences.join(", ") + "."] } }
-    return { check: { ...verified, fresh: true } }
+    if (stock && verified.status === "passed") {
+      const { score_before, score_after } = verified
+      const reasons = []
+      if (score_before === null || score_after === null || score_after <= score_before || score_after >= 100)
+        reasons.push("Code right requires a gain below 100%.")
+      if (verified.stack_only !== true) reasons.push("Stock MWCC did not confirm that only the stack differs.")
+      if (verified.falls?.length || !Array.isArray(verified.worse) || verified.worse.length)
+        reasons.push("Code right cannot lower any other score, even by a frame change.")
+      return { check: { ...verified, fresh: true, ...(reasons.length
+        ? { status: "rejected" as const, reasons } : { code_right: true }) } }
+    }
+    return { check: { ...verified, fresh: true, ...(!stock && worker.stack_only === true && { stack_only: true }) } }
   })
 }
 
@@ -141,6 +169,7 @@ type CheckOptions = {
   recheckPatch?: Recheck
   importSupport?: string
   repair?: boolean
+  codeRight?: "auto" | "import"
   tryRepair?: (patch: string, reason: string) => Effect.Effect<{ job: string; rest: string } | undefined, unknown>
 }
 
@@ -209,7 +238,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     // arguments and the scorer response cannot set the lead's claim.
     const support = importSupport ? ["--support", importSupport] : []
     const { check: scored, mismatch } = yield* confirmed(box, ["check", ...target, ...tries, ...support],
-      recheckPatch, options.repair, !retry)
+      target, recheckPatch, options.repair, !retry, origin ? undefined : options.codeRight)
     let result: Check = { ...scored, ...version(), ...(origin && { origin }), ...(importSupport && { support: importSupport }) }
     state.unchecked = false
     state.refused = false
@@ -234,7 +263,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       state.check = result
       return result
     }
-    if (!origin && !options.repair && options.tryRepair && refresh && result.score_after !== 100 &&
+    if (!origin && !options.repair && !result.code_right && options.tryRepair && refresh && result.score_after !== 100 &&
         codeGains(result.better).length && result.patch) {
       const saved = yield* options.tryRepair(result.patch, reason)
       if (state.stop === "repair-held") return "Coding is over."
@@ -246,7 +275,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           message: "The shared repair entered the game. Continue on the new base with the remaining edits." }
       }
     }
-    if (result.status === "passed" && result.score_after !== null && (result.score_after === 100 || proof)) {
+    if (result.status === "passed" && result.score_after !== null && (result.score_after === 100 || proof || result.code_right === true)) {
       const patch = result.patch
       const notices = result.warnings && { warnings: result.warnings }
       // A repeat of the same clue cannot turn into a match by asking again.
@@ -262,6 +291,16 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const after = yield* box.exec(["cat", "--", job.source])
         const measurement = facts && (yield* facts(result))
         const report = measurement && "scoreAfter" in measurement ? measurement : undefined
+        if (result.code_right) {
+          const reasons = unsupportedEdits(report)
+          if (reasons.length) {
+            state.refused = true
+            state.frameLeft = false
+            state.check = { ...result, status: "rejected", reasons }
+            journal.event(id, "check", { reason, ...state.check })
+            return state.check
+          }
+        }
         if (proof && !report) {
           state.stop = "review-error"
           state.reviewerError = missingRepairFacts
@@ -273,6 +312,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly)
         if (importSupport) input.support = { claim: importSupport, instructions: "Support claimed by the lead, verify it in the tree." }
+        if (result.code_right) input.codeRight = "This result is not exact. A stack argument gives no support here."
         if (proof) input.repair = { description: "Shared repair below 100%. Judge the whole patch by the same strict rules.",
           functions: countGains(proof), scoreAfter: result.score_after }
         const prior = summarize(shared?.origin(state.commit, job.source, JSON.stringify(input)),
@@ -329,17 +369,9 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     }
     // An unsuccessful search is a hint. Only a published result ends the job.
     if (origin && !result.integrated) return result
-    let stackOnly = result.stack_only === true
-    if (result.status === "passed" && result.score_after !== 100 && result.stack_only === undefined) {
-      const remaining = yield* box.gc(["diff", ...target, "--rows", "1"]).pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ stack_only: Schema.Boolean })))),
-        Effect.orElseSucceed(() => ({ stack_only: false }))
-      )
-      stackOnly = remaining.stack_only
-    }
-    const answer = finish(state, result, Date.now(), stackOnly, out_of_ideas)
+    const answer = finish(state, result, Date.now(), result.stack_only === true, out_of_ideas)
     if (state.best === result) journal.accept(id, result)
-    if (state.clue && out_of_ideas && result.score_after !== 100) {
+    if (!result.integrated && state.clue && out_of_ideas && result.score_after !== 100) {
       state.stop = "clue"
       return { ...result, message: "Coding is over. The clue and any clean gain are saved." }
     }

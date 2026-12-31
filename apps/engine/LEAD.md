@@ -61,6 +61,14 @@ For the lead thread, use this stdio MCP configuration. Replace `engine-host` and
 4. Call `wait` with the latest `cursor`, `low` set to half the worker count, and `minutes` within the client timeout. Recheck status on return. If eligible work runs out, drain with `set_workers` at zero.
 5. Inspect faults and stalled jobs with `job`. A retry can pause all new starts. Use `stop_job` only for a specific blocked job. Use `remove_targets` for waiting work.
 
+### Code right, stack open
+
+A result that fixes the code can enter the shared game below 100%. Its target stays in `open_targets`.
+`status.lastHour.scores.codeRight` counts these publications. The dashboard counts distinct targets still open and their bytes.
+To try again, use `add_targets` with a new note about the remaining stack difference.
+The next worker starts from the published text. Only new exact functions count in `gained`.
+Use [code-right imports](README.md#code-right-stack-open) to check a saved patch. Remove unsupported edits and submit the new diff.
+
 ### When there are fewer files than workers
 
 Read `status.per_file`. It starts at 1. Use `set_workers` with `{"workers":64,"per_file":2}` to allow two workers per file.

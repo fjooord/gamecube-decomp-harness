@@ -28,6 +28,7 @@ export function status(db: Database, catalog: Catalog, offset = 0) {
       scores: db.query(`SELECT count(*) FILTER(WHERE result->>'$.check.score_after'=100) exact,
         coalesce(sum(${gained}),0) gained,
         count(*) FILTER(WHERE result->>'$.origin'='search' AND result->>'$.check.integrated' IS NOT NULL) search,
+        count(*) FILTER(WHERE result->>'$.check.code_right'=1 AND result->>'$.check.integrated' IS NOT NULL) codeRight,
         count(*) FILTER(WHERE result->>'$.check.repair'=1 AND result->>'$.check.integrated' IS NOT NULL) repairs,
         count(*) FILTER(WHERE result->>'$.check.score_after'<100 AND result->>'$.check.integrated' IS NULL) partial FROM job
         WHERE ended>=? AND result->>'$.check.status'='passed'`).get(hour),

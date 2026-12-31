@@ -10,7 +10,7 @@ import { EngineTrace } from "../trace/EngineTrace";
 import { EngineProgressPanel } from "./subphases/run/components/progress-panel";
 import { EngineWorkTables } from "./subphases/run/components/work-tables";
 import { TabButton } from "./subphases/run/components/work-tables/WorkTables";
-import { activity, buildQueue, codePercent, correctionLabel, finished, finishedLabel, formatScore, gateLabel,
+import { activity, buildQueue, codePercent, codeRightLabel, codeRightResults, correctionLabel, finished, finishedLabel, formatScore, gateLabel,
   lastHour, nearer, originLabel, publishedRepairs, repairLabel, reviewGroups, reviewLabels, sharedRepair, signed, stamp, summary, uniqueTargets, verificationLabel,
   withdrawalReason, type Snapshot } from "./journalSummary";
 
@@ -113,7 +113,8 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
             h.td.key("exact").children(num(result.exact)),
             h.td.key("code").children(codePercent(result).toFixed(3) + "%"),
             h.td.key("changes").class("whitespace-normal break-words").children(h.details.children(
-              h.summary.class("cursor-pointer").children(sharedRepair(result) ? repairLabel(result.changes.filter(nearer).length)
+              h.summary.class("cursor-pointer").children(result.codeRight ? codeRightLabel
+                : sharedRepair(result) ? repairLabel(result.changes.filter(nearer).length)
                 : result.changes.some(finished) ? finishedLabel(result.changes.filter(finished).length)
                 : num(result.changes.length) + " changed"),
               result.changes.map((c, i) => h.div.key(String(i)).class(c.after < c.before ? "text-down" : "text-up")
@@ -129,7 +130,8 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
 function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, text: string, search: View.Content<M>,
   reviews?: { selected: typeof ReviewFilter.Type; select: (key: typeof ReviewFilter.Type) => M }) {
   const repairs = publishedRepairs(s);
-  const origin = (r: Snapshot["rows"][number]) => repairs.has(r.id)
+  const { jobs } = codeRightResults(s);
+  const origin = (r: Snapshot["rows"][number]) => jobs.has(r.id) ? codeRightLabel + " · " + originLabel(r) : repairs.has(r.id)
     ? "Shared repair · " + (r.repairOf ? "Worker" : originLabel(r)) : originLabel(r);
   const gate = (r: Snapshot["rows"][number]) => {
     const label = gateLabel(r) || r.verdict || (r.exact ? "No verdict" : "–");
@@ -167,7 +169,7 @@ function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, text: string, search:
       )),
       h.tbody.children(rows.map(r => h.tr.key(r.id).class("row-rhythm-1").children(
         h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).attr("title", r.symbol).class("text-fg underline").children(r.symbol),
-          r.importFile || r.recheckOf || r.repairOf || r.searchSolved || repairs.has(r.id)
+          r.importFile || r.recheckOf || r.repairOf || r.searchSolved || repairs.has(r.id) || jobs.has(r.id)
             ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(origin(r)) : null),
         h.td.children(num(r.tests)), h.td.children(formatScore(r.best)), h.td.children(formatScore(r.final)),
         h.td.class("whitespace-normal wrap-anywhere").children(gate(r)),
@@ -202,6 +204,7 @@ export const JournalPage = definition.make({
     const href = (id: string) => "/harness/run/attempt/" + encodeURIComponent(id) + "?range=" + journal.range;
     const open = (section: WorkspaceSection, history = false) => Message.Open({ section, history });
     const { measured, below100, active, finished, saved, checked, held, models } = summary(s);
+    const codeRight = codeRightResults(s);
     const repairs = measured?.points.filter(b => sharedRepair(b.result)).length;
     const metric = measured?.latest.result;
     const { pending, reasons } = buildQueue(s);
@@ -231,6 +234,8 @@ export const JournalPage = definition.make({
           (s.recorded || (s.correction && measured.latest.seq <= s.correction.through) ? "Run time " : "Measured ") + stamp(measured.latest.at)) : null,
         measured && s.now - measured.latest.at > 3_600_000 ? h.span.class("text-warn").children("Over an hour old") : null,
         below100 !== null ? h.span.children(below100.toLocaleString() + " below 100% (includes stack-only differences)") : null,
+        codeRight.count ? h.span.class("text-soft").children(codeRightLabel + " · " + num(codeRight.count) +
+          (codeRight.count === 1 ? " function · " : " functions · ") + num(codeRight.bytes) + " bytes") : null,
         repairs ? h.button.attr("type", "button").class("text-soft hover:underline")
           .on("click", open("harness", true)).children(num(repairs) + (repairs === 1 ? " shared repair" : " shared repairs")) : null,
         h.span.class(held ? "text-warn" : "text-dim").children(num(held) + " held"),

@@ -12,7 +12,7 @@ import { verifications } from "./verify"
 import { switched, switchGame } from "./switch"
 import { RunChanges } from "./origin"
 
-type Candidate = { job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[]; recheck?: string[] }
+type Candidate = { job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[]; codeRight?: 1 | null; recheck?: string[] }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
 const target = ({ unit, symbol }: Pick<Candidate, "unit" | "symbol">) => JSON.stringify([unit, symbol])
 
@@ -20,12 +20,14 @@ const target = ({ unit, symbol }: Pick<Candidate, "unit" | "symbol">) => JSON.st
 // A failed write-up can still have a saved patch.
 export function candidates(db: Database, after = 0) {
   return db.query<Candidate, [number, number]>(`
-    SELECT j.id job, json_extract(e.data,'$.unit') unit, j.symbol, json_extract(j.result,'$.check.patch') patch
+    SELECT j.id job, json_extract(e.data,'$.unit') unit, j.symbol, json_extract(j.result,'$.check.patch') patch,
+      j.result->>'$.check.code_right' codeRight
     FROM job j JOIN event e ON e.job=j.id AND e.kind='start'
     WHERE (? = 0 OR j.id IN (SELECT job FROM event WHERE rowid > ? AND kind='closed'))
       AND j.ended IS NOT NULL AND json_extract(j.result,'$.check.status')='passed'
       AND (json_extract(j.result,'$.check.score_after')=100 OR
-        (j.result->>'$.check.fresh'=1 AND j.result->>'$.check.repair'=1 AND j.result->>'$.check.integrated' IS NOT NULL))
+        (j.result->>'$.check.fresh'=1 AND (j.result->>'$.check.repair'=1 OR codeRight=1)
+         AND j.result->>'$.check.integrated' IS NOT NULL))
       AND json_extract(j.result,'$.check.review.verdict')='natural'
       AND length(json_extract(j.result,'$.check.patch'))>0
     ORDER BY j.ended,j.rowid`).all(after, after)
@@ -54,7 +56,7 @@ export function recorder(history: Database, first: string) {
 
   function remember(c: Candidate, result: Measurement) {
     changes.remember(c.patch, result)
-    if (!result.repair) functions.add(target(c))
+    if (!result.repair && !result.codeRight) functions.add(target(c))
     for (const change of result.changes) if (change.after === 100) functions.add(target(change))
     hashes.add(hash(c.patch))
   }
@@ -165,7 +167,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     for (const row of log?.saved.slice(1) ?? []) {
       if (!("report" in row.result)) continue
       const c = byJob.get(row.job)
-      if (!c || hash(c.patch) !== row.hash || (!migrated && (yield* run(box, "restore", c)).reason))
+      if (!c || !!c.codeRight !== !!row.result.codeRight || hash(c.patch) !== row.hash || (!migrated && (yield* run(box, "restore", c)).reason))
         return yield* Effect.fail(new Error("Cannot restore the measured patch set"))
       log!.remember(c, row.result)
       last = row.result
@@ -212,10 +214,14 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
   const integrate = (c: Candidate, check: Check, tries: string[] = []) => writer.withPermit(Effect.gen(function* () {
     const review = check.review
     const repair = check.repair === true && check.fresh === true ? repairProof(check) : undefined
-    if (check.status !== "passed" || (check.repair ? !repair : check.score_after !== 100) || check.patch !== c.patch ||
+    const codeRight = check.code_right === true && check.fresh === true && check.stack_only === true &&
+      !check.repair && check.score_before !== null && check.score_after !== null &&
+      check.score_before < check.score_after && check.score_after < 100 && !check.falls?.length
+    if (check.status !== "passed" || (check.code_right ? !codeRight : check.repair ? !repair : check.score_after !== 100) ||
+        check.patch !== c.patch ||
         (check.falls?.length && check.fresh !== true) || !review ||
         typeof review !== "object" || !("verdict" in review) || review.verdict !== "natural")
-      return yield* Effect.fail(new Error("Integration requires a naturally reviewed match or shared repair"))
+      return yield* Effect.fail(new Error("Integration requires a naturally reviewed match, code-right result or shared repair"))
     if (broken || !log || !checks) return yield* Effect.fail(new Error("Restart the engine to recover the combined history"))
     const gate = checks, recorder = log
     const next = yield* Scope.fork(owner)
@@ -227,7 +233,8 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
           const box = yield* sandbox({ game: current.game, image, commandSeconds: 300 }, next)
           const { job, unit, symbol, patch } = c
           const candidate: Candidate = { job, unit, symbol, patch, ...(repair && { repair }) }
-          if (repair && check.commit !== current.commit)
+          if (codeRight) candidate.codeRight = 1
+          if ((repair || codeRight) && check.commit !== current.commit)
             candidate.recheck = typeof check.support === "string" ? ["--support", check.support] : tries
           return { result: yield* build(box, "add", candidate, check.falls), dir: box.dir }
         }))
