@@ -49,7 +49,8 @@ function retrySwitched(db: Database, catalog: Catalog, requeueNudges: boolean) {
         (e.data->>'$.audit'=1 OR (reason IN ('conflict','made others worse') AND
           EXISTS (SELECT 1 FROM event WHERE job=j.id AND kind='closed' AND rowid<e.rowid)))))
       AND NOT EXISTS (SELECT 1 FROM job later JOIN lead_attempt b ON b.job=later.id
-        WHERE later.symbol=j.symbol AND b.unit=a.unit AND later.started>=e.at
+        WHERE later.symbol=j.symbol AND b.unit=a.unit
+          AND EXISTS (SELECT 1 FROM event s WHERE s.job=later.id AND s.kind='start' AND s.rowid>e.rowid)
           AND (NOT audit OR NOT EXISTS (SELECT 1 FROM lead_target t WHERE t.job=later.id AND t.imported IS NOT NULL)))
     ORDER BY e.rowid DESC`).all(change.seq)
   const seen = new Set<string>()
