@@ -42,6 +42,8 @@ SUPPORT = "include/Enemy/PathNode.hpp:50 in 15ffa7ee reads the field itself"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
 GATE, READS = "src/Map/MapEventDolpic.cpp", "\tstream >> unused;\n\tstream >> mMarioStartAngle;\n"
 JPA, LENGTHS = "libs/JSystem/src/JParticle/JPAMath.cpp", "JPAGetSVecElement(MtxPtr, JGeometry::TVec3<f32>&) { }"
+NPC, SET_FLAG = "include/NPC/NpcBase.hpp", "\tvoid onUnk1D8(u32 flag) { unk1D8 |= flag; }\n"
+KEEP = "EnumNpcStopMotionBlendOnOff blend)\n\t{\n\t\tmKind    = anm;\n\t\tmBlendOn = blend != NPC_STOP_MOTION_BLEND_OFF;\n"
 LONG, LONG_END = "JPAGetRMtx", "VecElement__FPA4_fPA4_fRQ29JGeometry8TVec3<f>RQ29JGeometry8TVec3<f>"
 ALLOW, WANDER = "/tmp/allow.json", "execute__19TNerveRHGraphWanderCFP24TSpineBase<10TLiveActor>"
 git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
@@ -203,6 +205,12 @@ CASES = {
         call_the_length_function,
         lambda a: a["status"] == "passed" and [(p["exact"], p["moves"]) for p in a["frame_parts"]] == [([LONG + "ST" + LONG_END], 1)] and any(f.startswith(LONG + "TVec") for f in a["frame_parts"][0]["same_edit_proved_in"]),
         ["--function", LONG + "TVecElement__FPA4_fPA4_fRQ29JGeometry8TVec3<f>"],
+    ),
+    "one new name in two methods of a header: code needs one, and the other one only moves frames": (
+        lambda: (edit(NPC, KEEP, KEEP.replace("blend)", "value)").replace("blend != NPC_STOP_MOTION_BLEND_OFF", "value")), edit(NPC, SET_FLAG, "\tvoid onUnk1D8(u32 flag)\n\t{\n\t\tint value = flag;\n\t\tunk1D8 |= value;\n\t}\n")),
+        lambda a: a["status"] == "passed" and [(p["exact"], p["moves"]) for p in a["frame_parts"]] == [([], 2)] and "unk1D8" in a["frame_parts"][0]["hunk"] and "mBlendOn" not in a["frame_parts"][0]["hunk"]
+        and sorted(p["effect"] for p in a["parts"]) == ["code", "frame"],
+        ["--function", "requestNpcAnm___8TBaseNPCF14EnumNpcAnmKind27EnumNpcStopMotionBlendOnOff", "--parts"],
     ),
     "a change that only moves a frame, alone: refused, and measured all the same": (
         lambda: edit(GATE, READS, "\tstream >> unused >> mMarioStartAngle;\n"),
