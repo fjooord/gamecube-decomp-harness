@@ -491,3 +491,20 @@ test "registers that differ with no value in a wrong one" {
     assert first_exchange(code([0x7C7EFA14]), code([0x7C7EF214])) is .None
     assert wrong_text(0, 2) == "another register in 2 instructions"
 }
+
+test "a pointer to a local matrix is kept by a cast and not by more uses" {
+    let more = "N @9 param 7 mtx turn__FPA4_ff\nH 7 1 1 pasted __opPA4_f__Q29JGeometry13SMatrix34C<f>Fv 5\nD 20 48 turned\nD 80 48 plain\nD 140 12 off\n"
+    let .Some(r) = read_record(RECORD.replace("E 2 sum", "${more}E 2 sum"), "sum__Fii") else { fail Failed { why: "no record" } }
+    let lines = "\n\n\n\n\n\nturn(turned, z);".lines()
+    // The class has the operator, so that is where the cast goes. A `Mtx` has none, and the pointer takes the cast.
+    let of_class = edit_of_name(lines, r, "@9 = turned")
+    assert of_class.contains("The variable `mtx`")
+    assert of_class.contains("the conversion operator of `JGeometry::SMatrix34C<f>`")
+    let of_array = edit_of_name(lines, r, "p = plain")
+    assert of_array.contains("`p = (MtxPtr)&plain`")
+    assert !of_array.contains("SMatrix34C")
+    // No cast was seen to help for a small object.
+    assert !edit_of_name(lines, r, "v = off").contains("cast")
+    assert only_a_name("p = plain")
+    assert !only_a_name("p = (this + 88)")
+}

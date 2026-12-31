@@ -198,3 +198,41 @@ How strict is the rule "no getter on the own object" in this game? Counted in al
     the 242 are in 140 functions and call 69 getters. 65 are `TLiveActor::getMActor()`, 17 `getActorKeeper()`, 16 `JPAFieldManager::getFieldPool()`
     methods read the fields that have such a getter 1,827 times raw on the own object
     18 of the 140 functions do both for the same field. 18 of the 69 getters are for a field that no method reads raw, with 51 of the 242 calls
+
+The same answer on a small and a large machine. 583 different states of live workers where the code differs, from 760 calls. Before is `main` with
+a limit on the time of the search, after has a limit on its work. A machine is a container with this number of CPUs, 512 MB with 1 CPU:
+
+  Answers that differ between 1 and 4 CPUs
+    before  26 of 583, that is 33 of the 760 calls: 4 proofs that only 4 CPUs find, 16 with another choice, 6 with other words
+    after    0 of 583
+  Answers that differ between 1 and 2 CPUs, on 195 of these states
+    before   8
+    after    0
+  Proofs                              1 CPU     4 CPUs
+    before                            233       237
+    after                             238       238
+    after against before with 4 CPUs: 2 won, 1 lost. That is one state of `gameLoop__12TApplicationFv`
+    after against before with 1 CPU: 5 won, 0 lost
+  ms per call, median, 90%, most
+    before  1 CPU                     1323      2666      4254
+    after   1 CPU                     1291      3461      5862
+    before  4 CPUs                     822      2725      4429
+    after   4 CPUs                     689      1679      3346
+  164 of the 583 answers say that the search stopped early. The version before did not say it, but it stopped early too
+  With half a CPU for each container, 146 states: median 2.12 s, 90% 5.00 s, most 6.71 s. There the limit of 4.5 seconds is reached, and 3 answers
+  differ from those with 1 CPU. One of them loses its proof
+  The most memory of a container, with 4 copies at once: 60 MB
+  148 hidden cases with a finished text, 1 CPU: the same choice, value and proof in all, 38 proofs. 10 say now that the search stopped early
+
+A variable that only stands for the address of a local matrix. The 10 states of live workers with such a step, from 4 functions, each with the
+source changed by a script and asked again. "Helps" means that the step is gone and fewer instructions differ:
+  a cast where the variable is set, `p = (MtxPtr)&m;`                          helps in 7 of 7
+  a new variable with that cast, for an object of a class                      helps in 3 of 3
+  a class with a cast in its conversion operator, of `mMtx` or of `this`       helps in 10 of 10
+  a class with `return mMtx;` in place of a `Mtx` and its variable             helps in 0 of 6, more instructions differ
+  a cast in the argument of the pasted function                                helps in 0 of 3
+In 3 finished functions, HauntLegCallback, PakkunSeedCallback and TobiPukuRollCallback, all code is right with a cast in the operator. With
+`return mMtx;` or `return &mMtx[0];` 44, 57 and 45 instructions differ. With `Mtx m; MtxPtr p = m;` 24, 14 and 15 stand in another order.
+Before and after on the same 583 states and 592 hidden cases, with 1 CPU for each container: 238 and 168 proofs, before and after. The hint is new
+in 13 states and 1 hidden case. In 47 and 45 only the words about an accessor are new. In 2 states of one function, `perform` of `TPolarCamera`,
+other parts differ, because the run after shared a busy machine and reached the limit of 4.5 seconds. Asked again side by side, both are the same
