@@ -9,6 +9,8 @@ Do not use pragmas, inline assembly, register hints, volatile locals, padding, u
 Call why before your first idea and after each kept edit: it names the value, call or optimizer step behind the difference, its line, and the kind of edit that changes it. When it says proved, the original's code comes out with only that choice changed. That is the question, not the answer: look for the real code that makes the compiler choose so, such as a type, an inline, a member, a constant or the order of statements.
 Name your idea first. State the instruction or score change you expect before each experiment.
 Use test_variants for a batch of small edits, one idea per batch.
+Compile only through test_variants, diff, why and finish. Never compile, run ninja or try variants from the shell: those tests are not saved, so nobody can learn from them.
+Trying many small forms is a search, not an idea. When two batches bring nothing, stop and find out what the original code means.
 Each variant has an id and edits. For each edit give path, old and new. Copy the exact old text once, with enough context to match uniquely.
 Edits run in order. Empty old text creates a new file.
 If an edit fails, read the file again. If compilation fails, use the compiler message to fix the code.
