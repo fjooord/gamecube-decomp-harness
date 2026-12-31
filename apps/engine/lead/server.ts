@@ -43,9 +43,10 @@ export function leadTools(db: Database) {
       a => add(db, catalog, a)),
     tool("remove_targets", "Remove waiting functions by name. Use stop_job for running work.",
       T.Object({ names }, strict), a => remove(db, a.names)),
-    tool("set_workers", "Change capacity from 0 to 128. Zero drains active jobs and keeps waiting targets.",
-      T.Object({ workers: integer(0, 128) }, strict), a => {
-        db.run("UPDATE lead_settings SET workers=?", [a.workers])
+    tool("set_workers", "Change capacity from 0 to 128. Zero drains active jobs. Optionally set per_file to 1, 2 or 3. Free files go first. Lower limits let active jobs finish.",
+      T.Object({ workers: integer(0, 128), per_file: T.Optional(integer(1, 3)) }, strict), a => {
+        if (a.per_file === undefined) db.run("UPDATE lead_settings SET workers=?", [a.workers])
+        else db.run("UPDATE lead_settings SET workers=?,per_file=?", [a.workers, a.per_file])
         return a
       }),
     tool("stop_job", "Ask the engine to interrupt one active job by id and keep any saved check.",

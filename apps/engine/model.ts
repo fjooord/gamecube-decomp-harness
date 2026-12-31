@@ -4,6 +4,8 @@ export type ModelConfig = {
   contextWindow: number
 }
 
+export const contextFor = (model: string) => model === "claude-opus-5-6" ? 1_000_000 : 272_000
+
 // A cut stream has no response to act on. Only a permanent request error or a
 // deliberate abort should stop retries. Both clients use the same rule.
 export function retryable(message: string) {

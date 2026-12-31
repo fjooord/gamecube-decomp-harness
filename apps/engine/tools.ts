@@ -1,11 +1,13 @@
+import { checkFacts } from "./facts"
 import { Value } from "typebox/value"
 import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
 import { Effect, Layer, ManagedRuntime, Schema } from "effect"
 import { targetArgs, type Job } from "./queue"
-import { review, reviewInput, type Input, type Reviewer, type Verdict } from "./review"
+import { decisionFields, review, reviewInput, type Input, type Reviewer, type Verdict } from "./review"
 import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
+import type { SharedGame } from "./measure"
 
 const text = T.String({ minLength: 1 })
 const subject = T.Union([T.Object({ target_stable_key: text }), T.Object({ entity_locator: text })])
@@ -40,19 +42,21 @@ const results = Schema.Struct({
 })
 const check = Schema.StructWithRest(Schema.Struct({
   status: Schema.Literals(["nothing", "passed", "rejected"]), reasons: Schema.Array(Schema.String),
+  warnings: Schema.optionalKey(Schema.Array(Schema.String)), evidence: Schema.optionalKey(Schema.Array(Schema.String)),
   score_before: Schema.NullOr(Schema.Number), score_after: Schema.NullOr(Schema.Number), patch: Schema.String
 }), extra)
 export type Check = typeof check.Type
 export type Progress = {
-  readonly firstDiff: Input["firstDiff"]
-  writing: boolean; unchecked?: boolean; check?: Check; best?: Check; stop?: string
+  firstDiff: Input["firstDiff"]; stackOnly?: boolean | undefined; commit?: string; refused?: boolean
+  writing: boolean; unchecked?: boolean; frameLeft?: boolean; check?: Check; best?: Check; stop?: string
   reviewing?: boolean; clue?: Verdict & { patch: string }; reviewerError?: string
   budgetMs: number; deadline: number; repeats: number
 }
 
 // Only a real accepted check can replace the patch delivered to the lead.
-export function finish(state: Progress, result: Check, now: number, stackOnly: boolean) {
+export function finish(state: Progress, result: Check, now: number, stackOnly: boolean, exhausted = false) {
   state.check = result
+  state.frameLeft = false
   if (result.status === "rejected") {
     state.repeats = 0
     return result
@@ -61,7 +65,13 @@ export function finish(state: Progress, result: Check, now: number, stackOnly: b
     const improved = result.score_after > (state.best?.score_after ?? -1)
     if (improved) state.best = result
     state.repeats = improved ? 0 : state.repeats + 1
-    if (result.score_after < 100 && !stackOnly && state.deadline - now > state.budgetMs / 3 && state.repeats < 2) {
+    if (result.score_after < 100 && stackOnly) {
+      state.frameLeft = true
+      if (exhausted || now >= state.deadline) state.stop = "frame-only"
+      return { ...result, best_score: state.best?.score_after,
+        message: "Only the stack frame differs. Stop here unless something outside the frame shows the real cause: an instruction, a sibling function, the map. A getter or a declaration that only closes the frame is a fake match." }
+    }
+    if (result.score_after < 100 && !exhausted && state.deadline - now > state.budgetMs / 3 && state.repeats < 2) {
       return { ...result, best_score: state.best?.score_after,
         message: "Your best accepted patch is saved. You can continue working toward 100%." }
     }
@@ -81,7 +91,10 @@ print("Updated", path)`
 // MCP callbacks share one runtime. Pass turn cancellation through to sandbox exec.
 export const callbacks = ManagedRuntime.make(Layer.empty)
 export function tools(job: Job, id: string, journal: Journal, box: Sandbox, state: Progress,
-  reviewer: Reviewer, unavailable: (down: boolean) => void) {
+  reviewer: Reviewer, unavailable: (down: boolean) => void, shared?: SharedGame,
+  refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>,
+  facts?: (patch: string) => Effect.Effect<Input["facts"]>) {
+  const version = () => state.commit ? { commit: state.commit } : {}
   function tool<P extends TSchema>(phase: "coding" | "writing" | "both", name: string,
     description: string, parameters: P, action: (input: Static<P>) => Effect.Effect<unknown, unknown>) {
     return {
@@ -109,30 +122,36 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     if (parsed.results.length !== patches.size || new Set(parsed.results.map(r => r.id)).size !== patches.size ||
       parsed.results.some(r => !patches.has(r.id))) return "The scorer returned unexpected variant IDs."
     return { results: parsed.results.map(({ patch, ...r }) => ({
-      ...r, variant: r.id, id: journal.test(id, idea, args.expect, patch, { ...r, edits: patches.get(r.id)! })
+      ...r, variant: r.id, id: journal.test(id, idea, args.expect, patch, { ...r, ...version(), edits: patches.get(r.id)! })
     })) }
   })
 
   const clues = new Map<string, Verdict>()
-  const checkFinish = (reason: string, out_of_ideas = false) => Effect.gen(function* () {
+  const recheck = Symbol("recheck")
+  const checkOnce = (reason: string, out_of_ideas: boolean, terminal: boolean, retry: boolean, origin?: "search") => Effect.gen(function* () {
     const raw = yield* box.gc(["check", ...target])
-    let result = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw)
+    let result: Check = { ...yield* Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw), ...version(), ...(origin && { origin }) }
     state.unchecked = false
+    state.refused = false
     journal.event(id, "check", { reason, ...result })
     if (result.status === "passed" && result.score_after === 100) {
       const patch = result.patch
+      const notices = result.warnings && { warnings: result.warnings }
       // A repeat of the same clue cannot turn into a match by asking again.
       const previous = clues.get(patch)
       if (previous) {
         state.clue = { ...previous, patch }
         state.stop = "clue"
-        return { status: "clue", ...state.clue, message: "This is the same clue. Coding is over." }
+        return { status: "clue", ...state.clue, ...notices, message: "This is the same clue. Coding is over." }
       }
       state.reviewing = true
       try {
         const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
         const after = yield* box.exec(["cat", "--", job.source])
-        const input = reviewInput(job, patch, reason, before, after, state.firstDiff)
+        const measured = facts && (yield* facts(patch))
+        const evidence = result.warnings || result.evidence ? { ...measured, ...checkFacts(result) } : measured
+        const input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
+          journal.exactTests(id, state.commit), state.stackOnly)
         const response = yield* review(input, reviewer, (attempt, ms, outage) => {
           unavailable(outage)
           journal.event(id, "review-retry", { attempt, ms })
@@ -145,38 +164,71 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           return state.reviewerError
         }
         const decision = response.success
-        journal.event(id, "review", { function: job.symbol, patch, ...decision })
+        journal.event(id, "review", { function: job.symbol, patch, ...version(), ...(origin && { origin }), ...decision })
         const { verdict, lines, why } = decision
+        const details = { ...decisionFields(decision), lines }
         if (verdict === "nudge") {
-          clues.set(patch, { verdict, lines, why })
-          state.clue = { verdict, lines, why, patch }
+          clues.set(patch, details)
+          state.clue = { ...details, patch }
           if (out_of_ideas) state.stop = "clue"
-          return { status: "clue", verdict, lines, why, message: state.stop ? "Clue saved. Coding is over." :
+          return { status: "clue", ...details, ...notices, message: state.stop ? "Clue saved. Coding is over." :
             "Clue saved. The rest matches. Remove the forced lines and run why. Find the type, inline, member, order or constant that makes the same compiler choice." }
         }
-        result = { ...result, review: { verdict, lines, why } }
+        if (origin && verdict === "unsure") return { status: "unsure", why }
+        result = { ...result, review: details }
+        if (shared && verdict === "natural") {
+          const began = Date.now()
+          const merged = yield* shared.integrate({ job: id, unit: job.unit, symbol: job.symbol, patch }, result)
+          if ("reason" in merged) {
+            state.refused = true
+            state.check = { ...result, status: "rejected", reasons: [merged.reason] }
+            if (merged.reason === "verification failed") {
+              state.stop = "rejected"
+              return { status: "rejected", ...merged, ...notices, message: "A clean build failed. Integration is paused. The patch is saved for inspection." }
+            }
+            const changed = merged.reason === "review changed patch" && retry
+            const moved = refresh && (!terminal || changed) ? yield* refresh(patch) : undefined
+            if (moved) box = moved.box
+            state.deadline += Date.now() - began
+            if (changed && moved?.clean) return recheck
+            return { status: "rejected", ...merged, ...notices, ...version(), applied: moved?.applied,
+              message: "Shared build refused the patch. Inspect the new checkout, fix it and try again." }
+          }
+          result = { ...result, integrated: merged.revision }
+        }
       } finally {
         state.reviewing = false
         unavailable(false)
       }
     }
-    const answer = finish(state, result, Date.now(), result.stack_only === true)
+    // An unsuccessful search is a hint. Only a published result ends the job.
+    if (origin && !result.integrated) return result
+    let stackOnly = result.stack_only === true
+    if (result.status === "passed" && result.score_after !== 100 && result.stack_only === undefined) {
+      const remaining = yield* box.gc(["diff", ...target, "--rows", "1"]).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ stack_only: Schema.Boolean })))),
+        Effect.orElseSucceed(() => ({ stack_only: false }))
+      )
+      stackOnly = remaining.stack_only
+    }
+    const answer = finish(state, result, Date.now(), stackOnly, out_of_ideas)
     if (state.best === result) journal.accept(id, result)
     if (state.clue && out_of_ideas && result.score_after !== 100) {
       state.stop = "clue"
       return { ...result, message: "Coding is over. The clue and any clean gain are saved." }
     }
-    if (!state.stop && result.status === "passed" && result.stack_only === undefined) {
-      const remaining = yield* box.gc(["diff", ...target, "--rows", "1"]).pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ stack_only: Schema.Boolean })))),
-        Effect.orElseSucceed(() => ({ stack_only: false }))
-      )
-      if (remaining.stack_only) {
-        state.stop = "passed"
-        return result
-      }
-    }
     return answer
+  })
+
+  // A clean merge may absorb part of a patch. Check and review the actual
+  // remaining diff on the new base before asking for admission again.
+  const checkFinish = (reason: string, out_of_ideas = false, terminal = false, origin?: "search") => Effect.gen(function* () {
+    let retry = true
+    for (;;) {
+      const answer = yield* checkOnce(reason, out_of_ideas, terminal, retry, origin)
+      if (answer !== recheck) return answer
+      retry = false
+    }
   })
 
   const customTools = [
@@ -189,8 +241,12 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       ({ pattern, path = "." }) => box.exec(["rg", "-n", "--", pattern, path])),
     tool("coding", "glob", "List files by glob.", T.Object({ pattern: text }),
       ({ pattern }) => box.exec(["rg", "--files", "-g", pattern])),
-    tool("coding", "bash", "Run a shell command in /work.", T.Object({ command: text }),
-      ({ command }) => box.exec(["bash", "-c", command])),
+    // A shell script can compile hundreds of variants that no journal, viewer or later worker sees.
+    // The low priority keeps the tools of the other workers fast.
+    tool("coding", "bash", "Read files and search the game. Stops after 20 seconds. Do not compile here: test_variants saves each test, the shell does not.",
+      T.Object({ command: text }), ({ command }) => box.exec(["bash", "-c", command], "", 20).pipe(
+        Effect.catchIf(error => (error.cause as { code?: number } | undefined)?.code === 124, () =>
+          Effect.succeed("Stopped after 20 seconds. Read less at once, or use test_variants to compile.")))),
     tool("coding", "diff", "Compare this function with its target.", T.Object({ rows: T.Optional(T.Integer({ minimum: 1 })) }),
       ({ rows = 24 }) => box.gc(["diff", ...target, "--rows", String(rows)])),
     tool("coding", "draft", "Decompile the original and your current file, and show the lines where they say something different.", T.Object({}),

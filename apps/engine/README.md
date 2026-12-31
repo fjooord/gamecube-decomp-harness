@@ -19,10 +19,11 @@ apps/engine/image/build.sh
 apps/engine/image/prepare-game.sh "$PWD/game" 15ffa7ee5fa9a29f19189bc630e52a0c7d056ae4 "$ORIG"
 ```
 
-Each job gets a private clone under `runtime/gc-engine`.
-Podman mounts it at `/work` and mounts the original `build/gc-base` read-only.
-Keep the old prepared game until its last job ends. Change `ENGINE_GAME` for new batches.
-Each container has four CPUs, 2 GiB of RAM, no network and no gateway key.
+Daytona workers start from a private image and install the changes to their assigned revision.
+Local Podman workers use private clones under `runtime/gc-engine`.
+Both expose the checkout at `/work` and mount `build/gc-base` read-only.
+Keep the original prepared game for the lifetime of its journal. The engine uses it to recover accepted commits.
+Workers have 512 MiB of RAM, no network and no gateway key. A separate local builder gets four CPUs and 2 GiB.
 Ctrl-C closes all active jobs. After a crash, the next run removes stale containers and copies.
 
 ## CLI isolation
@@ -62,7 +63,8 @@ Run `bun apps/engine/tests/bench-cli.ts` on Linux to measure process counts, mem
 
 ## Choose jobs and run a batch
 
-The selector reads open functions in order, skips stack-only and exact matches, and keeps one function per source.
+The selector reads open functions in order, skips exact matches, and keeps one function per source.
+Functions with only a stack frame difference count as open until the score reaches 100%.
 [gc/proof/open.py](gc/proof/open.py) writes the list of open functions of a prepared game with their classes.
 It resolves missing source paths from the prepared game's `objdiff.json`.
 A jobs file is a JSON array. Each job needs `symbol`, `unit` and repository-relative `source`.
@@ -79,13 +81,27 @@ For the 100-container benchmark, run `bun apps/engine/tests/bench.ts`.
 **Omitting `--fake` sends requests to Token Gateway.** This example runs one function at Sunshine revision `15ffa7ee`.
 
 ```sh
-node_modules/.bin/engine run --jobs apps/engine/examples/one.json --workers 1
+bun apps/engine/launch.ts run --jobs apps/engine/examples/one.json --workers 1
 ```
 
 The next free slot takes the oldest job whose file is free. A gateway outage pauses new starts during retries.
 The worker gets back the time from its first retry until the next complete reply. The write-up limit stays fixed.
 The start event records the prepared game commit when `build/gc-base/revision` exists.
 Each completion prints one line. The final line reports outcomes, wall time and token totals.
+
+## Search before starting a worker
+
+By default, the engine runs `/opt/gc/search` in the worker sandbox before opening a model conversation.
+Set `ENGINE_SEARCH=false` to skip it. Imports already have a patch and skip this step.
+The job records the elapsed time and result in a `search` event. A later attempt on the same target
+reuses that result while the source file contents stay the same.
+
+A search can report `matched` when the stack frame still differs. Only a score of 100% qualifies.
+The engine applies the candidate and requires the usual compiler check, natural verdict and shared build.
+Only a successful integration counts toward `engine status` and the viewer's search total.
+The reviewer still uses a model. No worker conversation is needed for that job.
+Otherwise the worker gets the search notes, candidate score, patch and any review objection in its first message.
+The patch stays out of the worker's checkout.
 
 ## Read a job
 
@@ -102,16 +118,33 @@ Times are Unix milliseconds. Each token total separates new input, cached input 
 Totals include complete replies only. An interrupted stream can consume tokens that the journal cannot count.
 Keep databases and exports private. Both contain transcripts and source code.
 
-Workers keep partial gains in the tree and call `finish` for a match or when out of ideas.
+Workers keep partial gains in the tree and call `finish` for a match, a frame-only partial or when out of ideas.
 Only a passed real check can replace the best patch at `result.check.patch`.
 At 100%, an independent CLI session reviews the patch and its source context through Token Gateway.
-The reviewer sees the original instruction differences, the worker's claim and both versions of the function.
-It can inspect the finished game source read-only. Each attempt allows up to six model calls and 90 seconds.
-The reviewer runs Opus 5.6 at medium effort by default. The optional Astra reviewer uses low effort.
+The reviewer sees the initial instruction differences, stack-only status, worker claim and both versions of the function.
+It gets up to eight distinct sets of changed lines from exact tests on the same job and revision.
+Each test may start on a different intermediate tree. Changes over 1,200 characters are omitted in full.
+`exactTestsOmitted` counts distinct changes left out. The evidence kit also counts skipped examples over 400 characters or beyond three per group.
+When the scorer supplies `warnings` and `evidence`, each list in the judge's `facts` keeps up to 12 complete messages within 2,400 characters.
+`warningsOmitted` and `evidenceOmitted` count any messages left out. The worker receives all warnings even on a clue.
+It can inspect the finished game source read-only. Each attempt allows up to 20 inspections, 20 model calls and five minutes.
+By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-astra` for Astra at high effort.
+Both workers use a separate Opus 5.6 session at high effort for review.
+`ENGINE_REVIEWER_MODEL` overrides the reviewer choice.
 Each review records the CLI version, model, effort, time, tokens and verdict.
+The judge gives a class and states the evidence in its reason. Supported and plausible both mean natural.
+A trick is a nudge. Its forced lines and required hint go to the worker. The lead can see the classes in `status` and the evidence in `job`.
 Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
 
-A natural verdict accepts the match. An unsure verdict accepts it and records a reason for the lead.
+Set `ENGINE_REVIEW_FACTS` to the folder containing the match evidence kit (`facts.py`, `edits.py`, `source.py` and the
+slot-reporting `gc` binary). The local builder image needs the searcher's Python packages and the matching recorder.
+After a 100% check, a one-core offline copy of that job's game version compares the checked patch to its parent.
+The temporary commit exists only in that copy. A `facts` event saves the report and time, or the failed step.
+The reviewer gets a shorter `facts` field with slot alignment, counts of source forms, possible callees and other exact edits.
+A name and argument count can select the wrong overload. A matching alternative need not be good source.
+A missing kit, timeout or invalid result leaves out its measurements. Scorer facts still reach review. Set `ENGINE_REVIEW_FACTS=false` to skip the kit.
+
+A natural verdict submits the match to the shared game. An unsure verdict saves the patch for the lead and skips integration.
 A nudge saves the patch and forced lines as a clue. The worker can keep coding in the same session.
 If it cannot find a natural match, the job ends as `clue` and retains its best clean partial patch, if any.
 The export distinguishes raw compiler `checks`, source `reviews`, and `clues`. Later workers receive clues in their initial history.
@@ -125,25 +158,35 @@ After three unreadable answers, the engine keeps the patch as `unsure` with reas
 It stays out of combined builds. The journal records each raw answer and its usage as `review-unreadable`.
 The export includes them in `unreadableReviews`. Gateway errors do not count toward the three answers.
 
-After an early partial pass, the worker can continue if more than a third of the budget remains and the difference goes beyond the stack.
+If only the stack frame differs, the worker stops unless independent evidence supports another edit.
+The engine saves the partial with reason `frame-only` when the turn ends. It sends no extra coding request.
+For other partial passes, the worker can continue if more than a third of the budget remains.
 Two consecutive such passes without a new best end coding. A new best resets the count.
-The engine keeps the best accepted patch through lower scores, resets and interruptions. It never merges the patch.
+The engine keeps the best accepted patch through lower scores, resets and interruptions. Only a successful shared build counts as a match.
 When the CLI stops without an accepted finish, the engine sends one reminder. A second stop triggers the final check.
 The engine also ends coding at the deadline or 75% of the configured context window.
+The engine checks any remaining unchecked edits once, including at both limits. An exact result still needs review and integration.
 The remaining context leaves room for write-up without depending on the CLI's automatic compaction.
+A worker sees the best earlier checked partial patch for its target if it beats the starting score. The worker decides whether to apply it.
 The engine removes the container and game copy before it resumes the same conversation for write-up.
 Write-up has five minutes. A timeout or failure records `write-up-error` and leaves the coding outcome intact.
 Astra uses the fast service tier.
-Each command has a 120-second limit.
+Commands normally have a 120-second limit. The low-priority Bash tool stops after 20 seconds.
+The sandbox kills and reaps background jobs before returning. If a process limit prevents the final check,
+the engine restarts that container with the same edits and retries the check once.
+Use `test_variants` for experiments so each test reaches the journal.
 
 | Setting | Default |
 | --- | --- |
 | `ENGINE_GAME` | `./game` |
 | `ENGINE_IMAGE` | `gc-worker` |
-| `ENGINE_MODEL` | `gpt-6.3-astra` |
+| `ENGINE_MODEL` | `claude-opus-5-6` |
 | `ENGINE_REVIEWER_MODEL` | `claude-opus-5-6` |
+| `ENGINE_REVIEW_FACTS` | `./facts-tool` (directory, or `false` to disable) |
+| `ENGINE_SEARCH` | `true` |
+| `ENGINE_SANDBOX` | `daytona` for live workers, `podman` for scripted runs through the local CLI |
 | `ENGINE_THINKING` | `high` |
-| `ENGINE_CONTEXT` | 272000 tokens |
+| `ENGINE_CONTEXT` | 1000000 tokens for Opus 5.6, 272000 for Astra |
 | `ENGINE_DB` | `engine.sqlite` for live jobs, `fake.sqlite` for scripted jobs |
 
 ## Watch workers in the dashboard
@@ -163,6 +206,11 @@ the private messages, source code and diffs in a trace. Use `--snapshot` for a
 backup to freeze the worker clock at its last event. If you replace the backup
 with a new file, the next poll opens it and resets the viewer's history.
 
+To mark full-build counts as provisional, set `ENGINE_JUDGE_PENDING_FILE` to a
+marker file path when starting the viewer. Create the marker while the final
+judge checks matches. Move it aside when the review finishes. The label follows
+the file on the next poll without restarting the viewer or changing the journal.
+
 Harness shows the open jobs, the saved results and the changes in combined builds.
 A worker stays active until its closing event. The quiet filter includes three
 minutes without an event or three minutes without a tool while replies continue.
@@ -175,40 +223,140 @@ Tokens use message time. Today starts at local midnight. Open jobs remain visibl
 A test can reach 100% more than once. A compiler check can pass and still yield a
 nudge or an uncertain review. Only the build report moves the chart.
 
-## Measure combined progress
+## Shared game
 
-On a Linux engine host, point `ENGINE_GAME` at the clean prepared Sunshine game
-and `ENGINE_IMAGE` at the installed worker image. Start after the first job starts.
+Each journal has one writer. Reads and the dashboard stay available. Start a new journal to change the upstream revision.
+The engine records the starting commit of every job, test and check. The latest accepted commit becomes the base of the next job.
+A running job keeps its original read-only base until it changes checkout or ends coding.
+When the last worker releases an old version, the engine removes its copy.
+
+After a natural exact review, `finish` waits for its turn to apply the patch to the latest commit in a private builder.
+If a clean merge changes the added or removed lines, the engine checks and reviews the new diff again.
+Ninja builds and links the game. The engine compares all functions and rejects unused files, conflicts, failed builds,
+incomparable reports, missed targets and any drop in another score. A refusal leaves the latest version intact.
+The worker receives the reason and a fresh checkout with its changes applied where possible. It keeps its remaining coding time.
+A successful build updates the baseline sources, objects and report. The engine refreshes the similarity index at most once per ten minutes.
+
+For a worker on another machine, the pinned checkout offers a lazy `bundle` effect shared by workers on that revision.
+It returns `bytes` and an `install` command. Run the command with those bytes on standard input in a fresh, writable copy
+of the original prepared snapshot. Keep the snapshot's file timestamps. Check that the printed commit matches the pinned
+commit before making `build/gc-base` read-only and starting the worker. Discard the copy if installation fails.
+The archive carries the Git commits and changed objects, report, Ninja state and hint files. The next check can relink
+the game without recompiling the original sources. Local Podman, imports and verification do not need this transfer.
+
+Keep the journal and its `.builds.sqlite` history together. The writer uses an adjacent `.writer.sqlite` lock.
+Restart replays successful commits in order and checks the final revision and report digest.
+The journal saves the decision and accepted patch together. Startup repairs a missing trailing history entry after a crash.
+The dashboard reads the same build sequence as before. Each row records one attempt, so a job can appear more than once.
+Pass `--from open.json` to the first batch to record the optional initial target count.
+
+## Switch a persistent journal to the shared game
+
+Use this once for a journal that ran with a separate measurement process.
+Set `ENGINE_GAME` and `ENGINE_IMAGE` to the new prepared game and image.
+The starting revision and baseline report must match the old game.
+Supply a JSON array of review corrections in `verdicts.json`. Each entry has `job`, `verdict` and `why`.
+Use `natural`, `nudge` or `unsure`. Use `[]` to keep every existing verdict.
+
+While the old engine runs, take a snapshot and build a plan from its natural exact matches.
 
 ```sh
-bun apps/engine/cli.ts measure --db engine.sqlite --follow
+sqlite3 -readonly run.sqlite '.backup snapshot.sqlite'
+node_modules/.bin/engine prepare-switch --db snapshot.sqlite --verdicts verdicts.json --out plan.json
 ```
 
-Omit `--follow` for a single pass. The optional `--from open.json` verifies the
-input scores against the original report and records the initial non-stack target
-count. This is a historical selector input, separate from the report denominator.
+Stop the old engine and its measurement process. Back up the journal and build history together.
+Start the new engine on the original journal. This example keeps workers paused until the lead raises the count.
 
-The collector reads the journal without writing to it. It creates a private
-`engine.sqlite.builds.sqlite` beside it. Keep these files together. Use one
-collector per journal. On restart it rebuilds the baseline in a disposable copy,
-reapplies the previously measured patches and checks the last report digest.
+```sh
+bun apps/engine/launch.ts run --db run.sqlite --verdicts verdicts.json --prepared plan.json --workers 0
+```
 
-A closed job qualifies only with a saved, passed 100% check and a natural review
-on that check. A failed write-up can leave a valid saved check. Every changed
-file must be a source or header that Ninja lists as a build input or a valid
-compiler dependency. Renames and deletions are refused. Repeated successful
-unit/symbol pairs and identical patches are skipped. A conflict, failed build,
-missing or incomparable report, missed target, or any drop in a function score leaves
-the last measurement intact. History records refusals and lists each function
-that lost ground. A new job can retry a refused patch.
+The engine verifies the shared prefix of the plan, then builds the remaining patches in completion order.
+It queues changed diffs for a fresh check and review. It gives each conflict or score regression one new attempt
+with the earlier patch as text, leaving the checkout clean. It skips solved, reserved and already retried targets.
+On later restarts, omit `--verdicts` and `--prepared`.
 
-Each step applies one more qualifying patch in the same private game copy, runs
-the default Ninja build and regenerates the whole GMSJ01 objdiff report. Exact
-counts functions scored at 100%. Matched code divides matched code bytes by total
-code bytes. Neither metric is a fuzzy average, a count of selected jobs or proof
-of a byte-identical game image. The report includes collateral changes. The chart also shows any decline
-in previously recorded measurements. Measurements reflect the combined copy at build time, independent of the
-worker timestamps and the upstream repository.
+### Apply a later review audit
+
+Use the same commands with a fresh backup and the updated verdicts file.
+An audit can withdraw integrated matches. It never revives refused patches or earlier clues.
+The engine replays accepted changes in publication order, including saved matches still in write-up.
+A new nudge becomes a clue. Later patches that no longer fit stay out, with individual refusal reasons in the journal.
+The file can include `class`, `evidence` and `hint` in each verdict. Use `supported` or `plausible` with `natural`,
+and `trick` with `nudge`. Only a nudge can have a hint.
+
+Audit retries are off by default. Add `--requeue-nudges` to this run or a later persistent restart
+to queue withdrawn nudges and dependent refusals once. Workers receive the reason, any hint and the old patch
+as text. Already solved, reserved or retried targets stay out of the queue.
+
+To reduce downtime, refresh the plan while the engine runs. Use a new backup and a new output path.
+
+```sh
+node_modules/.bin/engine prepare-switch --db newer.sqlite --verdicts audit.json --prepared plan.json --out newer.json
+```
+
+Pass `--prepared newer.json` with `--verdicts audit.json` at restart.
+The engine checks the common prefix and measures later changes. Inspect any refusals in the plan
+before restarting. A clean check in progress or a blocked game prevents the switch.
+The previous build series stays in `before_switch`. Old verification results cannot cover the new game.
+
+## Import outside patches
+
+Supply a JSON array. Each entry has `symbol`, `unit`, `source`, `patch` (a Git diff) and `note` (the claim for review).
+
+```sh
+node_modules/.bin/engine import --from patches.json --workers 5
+```
+
+Every entry becomes a job with its source filename and note. It runs the real check, review and shared build without a worker conversation.
+With a persistent engine on the same journal, the command queues the file and returns. Its worker count and review mode apply.
+Use the same `--fake` setting. Up to four online imports can run together.
+They share the lead's `per_file` limit with workers. It defaults to 1 and can go up to 3 through `set_workers`.
+The persistent queue uses free files first, then the least busy files. Batch mode keeps one worker per file.
+Distinct patches for the same function wait for each other. The queue skips pending duplicates and targets that already match.
+A nudge saves a clue. An unsure verdict saves a patch for inspection. A rejected import ends with the reason in its journal.
+Only the reviewer contacts Token Gateway. For an offline test, use a separate journal and `--fake apps/engine/tests/nothing.json`.
+This replaces review with a scripted natural verdict. Never mix that test journal with a live run.
+
+To replay the 47 accepted patches of the first recording in random order, set `ENGINE_GAME` and `ENGINE_IMAGE`.
+Use a copy of the recording and a new output path. The test uses 20 scripted CLI workers and the real compiler.
+
+```sh
+bun apps/engine/tests/replay-matches.ts recording.db proof.db
+```
+
+To measure concurrent matches in the same file, use up to 128 distinct targets in the import format.
+Choose fewer than 20 files with several matches each. Use the same ordered input and prepared game for each limit.
+
+```sh
+bun apps/engine/tests/replay-files.ts matches.json two.sqlite 2
+bun apps/engine/tests/replay-files.ts matches.json three.sqlite 3
+```
+
+These tests use the persistent queue with 20 slots, scripted CLIs and the real shared build.
+`missed` counts saved patches that did not apply before checking. `submitted` counts jobs that reached integration.
+`stale` counts first submissions after another job for that source file published a match on a newer revision.
+`collisions` counts refusals among those first submissions. The list of all refusals includes any rechecks.
+
+## Verify the shared game
+
+```sh
+node_modules/.bin/engine verify --db engine.sqlite
+```
+
+The command pins the last published version and reconstructs it in a disposable sandbox.
+It removes `build/GMSJ01` there, runs `ninja -j 6`, and compares every function score and the code totals
+with the recorded history. Workers and integrations can continue while it builds.
+
+The engine runs this check automatically after a new match, at most once per hour.
+It checks for new matches every 30 seconds and once at the end of a batch.
+The `verification` table in `.builds.sqlite` stores the build number, revision, start time, duration and result.
+A failed clean build or a score difference blocks new matches immediately.
+An incomplete check retries after 30 seconds. Three consecutive incomplete checks block integration across restarts.
+Inspect the recorded differences,
+correct the cause and run `engine verify` again. Only an explicit successful check at the same or a later
+version clears the block. Existing accepted patches stay in the history.
 
 ## Replay a recording
 

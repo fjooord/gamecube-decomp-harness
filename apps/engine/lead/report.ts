@@ -26,7 +26,8 @@ export class Catalog {
   private points: Array<{ at: number; result: Measurement }> = []
   readonly refused: Entry[] = []
   private seq = 0
-  constructor(private db: Database, game: string) {
+  private generation: number | undefined
+  constructor(private db: Database, private game: string) {
     const raw = readFileSync(resolve(game, "build/gc-base/report.json"))
     const { units, measures: m } = Schema.decodeUnknownSync(Schema.fromJsonString(whole))(raw.toString())
     const index = Schema.decodeUnknownSync(Schema.fromJsonString(project))(readFileSync(resolve(game, "objdiff.json"), "utf8"))
@@ -47,9 +48,17 @@ export class Catalog {
 
   refresh() {
     if (!anchor(this.db)) return
-    const { state, builds } = readBuilds(this.db, this.seq)
+    const { state, builds, generation } = readBuilds(this.db, this.seq)
     if (state === "unavailable" || (this.seq && state === "missing"))
       throw new Error("Check the journal's .builds.sqlite file and retry.")
+    if (this.seq && generation !== this.generation) {
+      // A lead can stay connected while the engine rebuilds a shorter series.
+      const fresh = new Catalog(this.db, this.game)
+      fresh.refresh()
+      Object.assign(this, fresh)
+      return
+    }
+    this.generation = generation
     for (const row of builds) {
       const m = row.result
       if (row.seq !== this.seq + 1) throw new Error("Restore the missing build history and reconnect.")

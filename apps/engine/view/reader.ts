@@ -8,6 +8,11 @@ export type Item = {
   model?: string
   thinking?: string
   note?: string
+  importFile?: string
+  recheckOf?: string
+  searchSolved?: boolean
+  commit?: string
+  integration?: { seq: number; reason?: string }
   wait?: "box" | "gateway"
   started: number
   ended: number | null
@@ -28,6 +33,8 @@ export type Item = {
   status: string
   reason: string
   verdict: string
+  judgeClass?: "supported" | "plausible" | "trick"
+  hint?: string
   exact: boolean
   savedNatural: boolean
   afterRun: boolean
@@ -35,26 +42,48 @@ export type Item = {
 }
 export type Entry = { seq: number; at: number; kind: string; data: string }
 type Usage = { at: number; input: number; cached: number; output: number }
-type Target = { id: number; unit: string; symbol: string; note: string | null; state: string; job: string | null }
+type Target = { id: number; unit: string; symbol: string; note: string | null; state: string; job: string | null; importFile: string | null }
+type Batch = { origin: string; total: number; waiting: number; active: number; done: number; obsolete: number; removed: number }
+
+// switchGame uses the import queue to recheck a changed patch. Its source
+// is the rejected job, not a file. Resolve the actual decision, not an ID pattern.
+function importOrigin(rows: ReadonlyMap<string, Item>, source: string): { importFile?: string; recheckOf?: string } {
+  return rows.get(source)?.integration?.reason === "review changed patch"
+    ? { recheckOf: source } : { importFile: source || "Unknown file" }
+}
 
 // The lead can change capacity and add or remove work without any worker
 // events. Read bounded slices in one snapshot, even on an empty poll.
-function readLead(db: Database) {
+function readLead(db: Database, rows: ReadonlyMap<string, Item>) {
   if (!db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get()) return
   return db.transaction(() => {
-    const settings = db.query<{ workers: number; waiting: number }, []>(`SELECT workers,
+    const limit = db.query("SELECT 1 FROM pragma_table_info('lead_settings') WHERE name='per_file'").get()
+    const settings = db.query<{ workers: number; waiting: number; perFile?: number }, []>(`SELECT workers,
+      ${limit ? "per_file AS perFile," : ""}
       (SELECT count(*) FROM lead_target WHERE state='waiting') waiting FROM lead_settings`).get()
     if (!settings) return
-    const columns = "SELECT id,unit,symbol,note,state,job FROM lead_target"
+    // Older queues predate imports. Never send the patch in the imported column.
+    const hasImports = db.query("SELECT 1 FROM pragma_table_info('lead_target') WHERE name='imported'").get()
+    const batches = hasImports ? db.query<Batch, []>(`SELECT imported->>'$.from' AS origin, count(*) total,
+      sum(state='waiting') waiting, sum(state='active') active, sum(state='done') done,
+      sum(state='obsolete') obsolete, sum(state='removed') removed
+      FROM lead_target WHERE imported IS NOT NULL GROUP BY origin ORDER BY min(id)`).all()
+      .map(({ origin, ...counts }) => ({ ...counts, ...importOrigin(rows, origin) })) : []
+    const waitingImports = batches.reduce((n, b) => n + (b.importFile ? b.waiting : 0), 0)
+    const file = hasImports ? "json_extract(imported,'$.from')" : "NULL"
+    const columns = `SELECT id,unit,symbol,note,state,job,${file} importFile FROM lead_target`
+    const targets = (order: string) => db.query<Target, []>(columns + order).all()
+      .map(({ importFile, ...t }) => ({ ...t, ...(importFile && importOrigin(rows, importFile)) }))
     return {
-      ...settings,
-      latest: db.query<Target, []>(columns + " ORDER BY id DESC LIMIT 20").all(),
-      queued: db.query<Target, []>(columns + " WHERE state='waiting' ORDER BY id LIMIT 20").all()
+      ...settings, waitingImports, batches,
+      latest: targets(" ORDER BY id DESC LIMIT 20"),
+      queued: targets(" WHERE state='waiting' ORDER BY id LIMIT 20")
     }
   })()
 }
 
 export function outcome(row: Item) {
+  if (row.status === "withdrawn") return "Withdrawn"
   if (row.status === "failed" || row.status === "interrupted") return "Failed"
   if (row.status === "clue" || (row.final === 100 && row.verdict === "nudge")) return "Clue"
   if (row.status !== "passed") return "Nothing"
@@ -74,6 +103,7 @@ export class Reader {
   private waiting: number | null = null
   private gate = false
   private recorded = 0
+  private correction?: { at: number; through: number; nudges: number; unsure: number; withdrawn?: number; generation?: number }
   private inferred = false
   private replay: boolean
   private generation = 0
@@ -99,7 +129,7 @@ export class Reader {
 
   private refresh() {
     const query = this.db.query<Entry & { job: string }, [number]>(`
-      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable')
+      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version','search','switch')
         THEN data ELSE 'null' END data FROM event WHERE rowid>? ORDER BY rowid LIMIT 500`)
     for (;;) {
       const batch = query.all(this.cursor)
@@ -114,6 +144,11 @@ export class Reader {
 
   private apply({ job, at, kind, data, seq }: Entry & { job: string }) {
     const d = JSON.parse(data)
+    if (kind === "switch") {
+      // A switch replaces the entire build series, reusing sequence numbers.
+      this.instance = crypto.randomUUID()
+      this.correction = { at, through: 1, nudges: 0, unsure: 0, ...(d?.previous && { generation: seq }) }
+    }
     if (kind === "start") {
       if (d.afterRun === true) this.recorded++
       let place = d.place ?? 1
@@ -128,6 +163,8 @@ export class Reader {
         symbol: d.symbol,
         source: d.source,
         ...(d.note && { note: d.note }),
+        ...(d.origin === "import" && importOrigin(this.rows, d.from)),
+        ...(d.commit && { commit: d.commit }),
         started: at,
         ended: null,
         place,
@@ -225,22 +262,64 @@ export class Reader {
     }
     if (kind === "review") {
       row.verdict = d.verdict
-      row.step = "Final check"
+      row.judgeClass = d.class ?? undefined
+      row.hint = d.hint || undefined
+      row.step = row.commit && d.verdict === "natural" ? "Shared build" : "Final check"
+      if (d.correction && this.correction) {
+        if (d.verdict !== "natural") {
+          delete row.integration
+          delete row.searchSolved
+        }
+        if (d.withdrawn) {
+          this.correction.withdrawn = (this.correction.withdrawn ?? 0) + 1
+          row.status = "withdrawn"
+          // Retain the compiler check as history, not as a saved result.
+          row.final = null
+        } else if (d.verdict === "nudge" && row.status !== "withdrawn") {
+          this.correction.nudges++
+          row.status = "clue"
+        }
+        if (d.verdict === "unsure") this.correction.unsure++
+        row.savedNatural = d.verdict === "natural" && row.final === 100 && !!d.patch
+        row.reason = d.why
+      }
+    }
+    if (kind === "integration") {
+      // Only rebuilt jobs have already closed when this event arrives.
+      if (this.correction && row.ended !== null) this.correction.through = d.seq
+      row.integration = { seq: d.seq, ...(d.result.reason && { reason: d.result.reason }) }
+      if (d.audit && d.result.reason) {
+        row.status = "rejected"
+        row.reason = d.result.reason
+        delete row.searchSolved
+      }
+      row.step = d.result.reason ? "Build refused" : "Integrated"
+    }
+    if (kind === "version") row.commit = d.commit
+    if (kind === "search") {
+      row.step = d.solved ? "Search solved" : "Looking"
+      if (d.solved && row.integration && !row.integration.reason) row.searchSolved = true
     }
     if (kind === "answer" && d.name === "finish") {
       const check = this.result(job)?.check
       if (check?.status === "passed") row.final = check.score_after
-      row.step = "Looking"
+      if (!row.integration) row.step = "Looking"
     }
     if (kind === "write-up") row.step = "Write-up"
     if (kind === "write-up-error") row.step = "Write-up failed"
     if (kind === "closed") {
       const record = this.result(job)
+      if (record?.origin === "search" || record?.check?.origin === "search" && record.check.integrated)
+        row.searchSolved = true
       row.status = d.status
       row.ended = at
       row.final = record?.check?.status === "passed" ? record.check.score_after : null
       row.savedNatural = row.final === 100 && record?.check?.review?.verdict === "natural" && !!record.check.patch
       row.verdict = record?.check?.review?.verdict ?? row.verdict
+      if (record?.check?.review) {
+        row.judgeClass = record.check.review.class ?? undefined
+        row.hint = record.check.review.hint || undefined
+      }
       this.gate ||= !!row.verdict
       row.reason = String(
         record?.error ??
@@ -280,11 +359,14 @@ export class Reader {
       this.active.clear()
       this.gate = this.inferred = false
       this.recorded = 0
+      delete this.correction
       this.waiting = null
       this.cursor = this.places = this.last = after = 0
     }
+    const instance = this.instance
     this.refresh()
-    const lead = !this.snapshot && !this.replay ? readLead(this.db) : undefined
+    if (this.instance !== instance) after = 0
+    const lead = !this.snapshot && !this.replay ? readLead(this.db, this.rows) : undefined
     const now = replay?.clock ?? (this.snapshot && this.last ? this.last : Date.now())
     const first = this.rows.values().next().value?.started ?? now
     const since =
@@ -323,6 +405,7 @@ export class Reader {
       // A trace or an incremental response can omit other running jobs.
       activeCount: this.active.size,
       places: this.places,
+      ...(this.correction && { correction: { ...this.correction } }),
       ...(lead && { lead }),
       waiting: lead?.waiting ?? this.waiting,
       inferred: this.inferred,
@@ -336,6 +419,7 @@ export class Reader {
   }
 }
 export type Snapshot = ReturnType<Reader["read"]> & ReturnType<typeof import("../measure/history").readBuilds> & {
+  judgePending?: boolean
   prompts?: string[]
   library?: Record<string, unknown>[]
 }

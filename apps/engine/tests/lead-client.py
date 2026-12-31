@@ -95,13 +95,13 @@ def bench(lead):
         print(name, "median ms", round(statistics.median(times), 2), "max", round(max(times), 2))
 
 
-def integration(path):
+def integration(path, per_file=1):
     import concurrent.futures
     import os
     import sqlite3
     from pathlib import Path
 
-    assert not Path(path).exists() and os.environ["ENGINE_IMAGE"] == "lead-queue-test"
+    assert not Path(path).exists() and os.environ["ENGINE_IMAGE"].split(":", 1)[0] == "lead-queue-test"
     cli = ["bun", "apps/engine/cli.ts"]
     command = cli + ["lead", "--db", path]
 
@@ -138,7 +138,8 @@ def integration(path):
             assert [f.result()["added"] for f in futures] == [5, 5]
         assert scalar("SELECT count(distinct symbol) FROM lead_target") == 10
         assert a.call("status")["busy"] == 0
-        a.call("set_workers", workers=2)
+        assert a.call("status")["per_file"] == 1
+        a.call("set_workers", workers=2, per_file=per_file)
         until(lambda: scalar("SELECT count(*) FROM job WHERE ended IS NULL") == 2)
         b.call("set_workers", workers=4)
         until(lambda: scalar("SELECT count(*) FROM job WHERE ended IS NULL") == 4)
@@ -160,17 +161,22 @@ def integration(path):
         proc = engine()
         until(lambda: scalar("SELECT count(*) FROM job WHERE status='interrupted'") == 2)
         assert a.call("status")["workers"] == 1
+        assert b.call("status")["per_file"] == per_file
         until(lambda: scalar("SELECT count(*) FROM job WHERE status='nothing' AND started>(SELECT max(started) FROM job WHERE status='interrupted')"))
         b.call("set_workers", workers=4)
         until(lambda: scalar("SELECT count(*) FROM lead_target WHERE state='done'") == 20)
         assert scalar("SELECT count(*) FROM job WHERE status='nothing'") == 19
         assert scalar("SELECT count(*) FROM job") == 21
-        assert scalar("SELECT count(*) FROM job a JOIN job b ON a.source=b.source AND a.rowid<b.rowid WHERE a.ended>b.started") == 0
+        peak = scalar("""SELECT max(n) FROM (SELECT count(*) n FROM job a JOIN job b
+                         ON a.source=b.source AND b.started<=a.started AND b.ended>a.started GROUP BY a.id)""")
+        assert peak == per_file, (peak, per_file)
+        assert scalar("""SELECT count(*) FROM job a JOIN job b ON a.source=b.source AND a.symbol=b.symbol
+                         AND a.rowid<b.rowid WHERE a.ended>b.started""") == 0
         assert scalar("SELECT count(*) FROM event WHERE kind='message' AND data LIKE '%leadNote%'") >= 10
         assert scalar("SELECT count(*) FROM event WHERE kind='start' AND json_extract(data,'$.budget_minutes')=2") == 10
         assert scalar("SELECT count(*) FROM event WHERE kind='start' AND (data->>'$.place' > data->>'$.places' OR data->>'$.waiting'<0)") == 0
         assert scalar("PRAGMA integrity_check") == "ok"
-        print("SIGKILL, resume, serial siblings, viewer slots, notes, budgets and integrity passed", flush=True)
+        print("SIGKILL, resume, viewer slots, notes, budgets and integrity passed, peak per file", peak, flush=True)
     finally:
         for lead in leads:
             lead.close()
@@ -180,7 +186,7 @@ def integration(path):
 
 if __name__ == "__main__":
     if sys.argv[1] == "integration":
-        integration(sys.argv[2])
+        integration(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 1)
         sys.exit(0)
     client = Lead(sys.argv[2:])
     try:

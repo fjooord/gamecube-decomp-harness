@@ -22,6 +22,8 @@ function errorKind(test: { error_kind?: string | null; error?: string }) {
 type Row = Job & { id: string; status: string; started: number; ended: number | null }
 type Event = { at: number; kind: string; data: string; tokens: number }
 const tables: Entry[] = ["lesson", "fact", "link", "follow_up"]
+// A nudge may have no saved check. The latest review also includes audits.
+export const reviewClass = "(SELECT data->>'$.class' FROM event e WHERE e.job=id AND e.kind='review' ORDER BY e.rowid DESC LIMIT 1)"
 
 // A single Bun connection serializes the short writes from all CLI sessions.
 export class Store extends Context.Service<Store, Journal>()("engine/Store") {
@@ -52,12 +54,13 @@ export class Journal {
         job TEXT REFERENCES job, at INTEGER, kind TEXT, data TEXT, tokens INTEGER
       );
       CREATE INDEX IF NOT EXISTS events ON event(job);
+      CREATE INDEX IF NOT EXISTS searches ON event(job) WHERE kind='search';
       CREATE INDEX IF NOT EXISTS tests ON test(job);`)
     for (const table of tables) db.run(`CREATE TABLE IF NOT EXISTS ${table} (
       job TEXT REFERENCES job, at INTEGER, data TEXT)`)
   }
 
-  start(job: Job & { place?: number; places?: number; waiting?: number; commit?: string }) {
+  start(job: Job & { place?: number; places?: number; waiting?: number; commit?: string; origin?: string; from?: string; note?: string }) {
     const id = crypto.randomUUID()
     this.db.transaction(() => {
       this.db.run("INSERT INTO job VALUES (?,?,?,?,NULL,'running',NULL,?)",
@@ -75,7 +78,8 @@ export class Journal {
   }
 
   accept(id: string, check: object) {
-    this.db.run("UPDATE job SET result=? WHERE id=?", [JSON.stringify({ check }), id])
+    const search = "origin" in check && check.origin === "search" && "integrated" in check && !!check.integrated
+    this.db.run("UPDATE job SET result=? WHERE id=?", [JSON.stringify({ check, ...(search && { origin: "search" }) }), id])
   }
 
   end(id: string, status: string, result: object) {
@@ -101,6 +105,13 @@ export class Journal {
     return id
   }
 
+  exactTests(job: string, commit?: string) {
+    return this.db.query<{ patch: string }, [string, string | null]>(`
+      SELECT patch FROM test WHERE job=? AND score=100 AND length(patch)>0
+        AND result->>'$.commit' IS ? AND result->>'$.decided_by' = 'real'
+      GROUP BY patch ORDER BY max(rowid) DESC`).all(job, commit ?? null).map(r => r.patch)
+  }
+
   patch(job: string, id: string) {
     return this.db.query<{ patch: string | null }, [string, string]>("SELECT patch FROM test WHERE job=? AND id=?").get(job, id)?.patch
   }
@@ -110,13 +121,39 @@ export class Journal {
       FROM test WHERE job=? AND id=? AND score IS NOT NULL`).get(job, id)?.edits
   }
 
-  history({ symbol, source, note }: Job) {
+  history({ symbol, source, note, retryOf }: Job) {
     const tests = this.db.query(`SELECT idea, expect, score, test.id FROM test JOIN job ON job.id=test.job
       WHERE symbol=? AND source=? ORDER BY test.rowid DESC LIMIT 40`).all(symbol, source)
     const clues = this.db.query<{ data: string }, [string, string]>(`SELECT data FROM event JOIN job ON job.id=event.job
       WHERE symbol=? AND source=? AND kind='review' AND json_extract(data,'$.verdict')='nudge'
       ORDER BY event.rowid DESC LIMIT 5`).all(symbol, source)
-    return [...(note ? [{ leadNote: note }] : []), ...tests, ...clues.map(row => ({ clue: JSON.parse(row.data) }))]
+    const retry = retryOf && this.db.query<{ patch: string }, [string, string]>(
+      "SELECT result->>'$.check.patch' patch FROM job WHERE id=? AND symbol=?").get(retryOf, symbol)
+    return [...(note ? [{ leadNote: note }] : []), ...(retry ? [{ unappliedPatch: retry.patch }] : []),
+      ...tests, ...clues.map(row => ({ clue: JSON.parse(row.data) }))]
+  }
+
+  earlier({ symbol, unit }: Job) {
+    return this.db.query<{ score: number; patch: string }, [string, string]>(`
+      SELECT json_extract(result,'$.check.score_after') score, json_extract(result,'$.check.patch') patch
+      FROM job j JOIN event e ON e.job=j.id AND e.kind='start'
+      WHERE j.symbol=? AND json_extract(e.data,'$.unit')=? AND j.ended IS NOT NULL
+        AND json_extract(result,'$.check.status')='passed' AND score < 100 AND length(patch)>0
+      ORDER BY score DESC,j.ended DESC LIMIT 1`).get(symbol, unit)
+  }
+
+  previousSearch({ symbol, unit, source }: Job, file: string) {
+    return this.db.query<{ job: string; text: string; reason: string; patch: string | null; score: number | null },
+      [string, string, string, string]>(`
+      SELECT job,data->>'$.text' text,data->>'$.reason' reason,data->>'$.patch' patch,data->>'$.score' score
+      FROM event e JOIN job j ON j.id=e.job
+      WHERE e.kind='search' AND j.symbol=? AND j.source=? AND data->>'$.unit'=? AND data->>'$.file'=?
+        AND data->>'$.text' IS NOT NULL ORDER BY e.rowid DESC LIMIT 1`).get(symbol, source, unit, file)
+  }
+
+  searchCount() {
+    return this.db.query<{ n: number }, []>(`SELECT count(*) n FROM job
+      WHERE result->>'$.origin'='search' AND result->>'$.check.integrated' IS NOT NULL`).get()!.n
   }
 
   save(job: string, table: Entry, data: object) {
@@ -178,19 +215,20 @@ export class Journal {
     }
     const result = JSON.parse(row.result ?? "null")
     return {
-      job: { ...events("start")[0], id, source: row.source, symbol: row.symbol, status: row.status,
+      job: { ...events("start")[0], ...(result?.origin && { origin: result.origin }), id, source: row.source, symbol: row.symbol, status: row.status,
         started: row.started, ended: row.ended, ms: (row.ended ?? Date.now()) - row.started,
         model: events("model")[0], reviewer: events("reviewer")[0] },
       tokens: this.usage(id), result, ideas: [...ideas.values()], tests, checks: events("check"),
-      reviews: events("review"), clues: events("review").filter(r => r.verdict === "nudge"),
+      facts: events("facts"), reviews: events("review"), clues: events("review").filter(r => r.verdict === "nudge"),
       unreadableReviews: events("review-unreadable"),
+      integrations: events("integration"), versions: events("version"), imports: events("import"), searches: events("search"),
       lessons: events("saved").filter(s => s.id.startsWith("lesson-")).map(s => ({ at: s.at, id: s.id, ...s.data })),
       messages: events("message"), calls: events("call"), answers: events("answer")
     }
   }
 
   status() {
-    return this.db.query<{ id: string }, []>(`SELECT id,symbol,source,status,datetime(started/1000,'unixepoch') as started_utc,
+    return this.db.query<{ id: string }, []>(`SELECT id,symbol,source,status,result->>'$.origin' origin,${reviewClass} class,datetime(started/1000,'unixepoch') as started_utc,
       round((coalesce(ended,unixepoch('subsec')*1000)-started)/1000.0,2) as seconds FROM job
       WHERE ended IS NULL OR rowid IN (SELECT rowid FROM job ORDER BY rowid DESC LIMIT 50)
       ORDER BY ended IS NULL DESC,rowid DESC`).all().map(row => ({ ...row, ...this.usage(row.id) }))
@@ -206,6 +244,7 @@ export class Journal {
       const data = JSON.parse(row.data)
       const log = (text: string) => lines.push(`${time(row.at)}  ${text}`)
       switch (row.kind) {
+        case "search": log(`Search  ${data.status}  ${data.ms}ms  ${data.solved ? "integrated" : data.reason ?? ""}`); break
         case "test":
           if (data.idea !== idea || data.expect !== expected) {
             idea = data.idea
@@ -223,6 +262,7 @@ export class Journal {
           break
         case "review":
           log(`Review  ${data.verdict}  ${data.ms}ms  ${data.why}  ${data.lines.join(" ")}`)
+          if (data.class) log([data.class, data.evidence, data.hint].filter(Boolean).join("  "))
           break
         case "call": log(`→ ${data.toolName} ${data.args?.reason ?? data.args?.test_id ?? ""}`); break
         case "answer": {

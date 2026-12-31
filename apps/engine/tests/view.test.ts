@@ -7,7 +7,7 @@ import { Journal } from "../store"
 import { recorder } from "../measure"
 import { historyPath, readBuilds } from "../measure/history"
 import { Reader, outcome } from "../view/reader"
-import { viewerJournal } from "../view/server"
+import { judgePending, viewerJournal } from "../view/server"
 
 const job = { unit: "unit", symbol: "add", source: "src/add.c", place: 1, places: 2, waiting: 3 }
 const usage = { input: 20, cacheWrite: 2, cacheRead: 100, output: 10 }
@@ -128,6 +128,126 @@ test("the worker model comes from its model event, independently of the gate rev
   journal.event(id, "reviewer", { model: "other" })
   expect(reader.read(before.cursor).rows[0]).toMatchObject({ model: "claude-opus-5-6", thinking: "high" })
   journal.db.close()
+})
+
+test("a perfect search hint is not a search solve if a worker had to finish it", () => {
+  const journal = new Journal(":memory:")
+  const reader = new Reader(journal.db)
+  const assisted = journal.start(job)
+  journal.event(assisted, "search", { status: "matched", solved: false, score: 100 })
+  journal.event(assisted, "model", { model: "worker" })
+  journal.event(assisted, "integration", { seq: 2, result: { report: "one" } })
+  journal.end(assisted, "passed", { check })
+  const solved = journal.start(job)
+  journal.event(solved, "integration", { seq: 3, result: { report: "two" } })
+  journal.event(solved, "search", { status: "matched", solved: true, score: 100 })
+  journal.end(solved, "passed", { check: { ...check, origin: "search", integrated: "two" }, origin: "search" })
+  expect(reader.read().rows.map(r => !!r.searchSolved)).toEqual([false, true])
+  journal.db.close()
+})
+
+test("a switch replaces both cursors, corrects old natural verdicts and separates later imports", () => {
+  const journal = new Journal(":memory:")
+  const reader = new Reader(journal.db)
+  const old = journal.start(job)
+  const kept = journal.start({ ...job, symbol: "kept" })
+  for (const id of [old, kept]) journal.end(id, "passed", { check: { ...check, review: { verdict: "natural" } } })
+  const before = reader.read()
+  journal.event(old, "switch", {})
+  journal.event(old, "review", { correction: true, verdict: "nudge", why: "Forced layout", patch: "private" })
+  journal.event(kept, "integration", { seq: 2, result: { report: "old" } })
+  const imported = journal.start({ ...job, origin: "import", from: "batch.json", commit: "first" })
+  journal.event(imported, "integration", { seq: 3, result: { reason: "target missed" } })
+  const next = reader.read(before.cursor)
+  expect(next.instance).not.toBe(before.instance)
+  expect(next.correction).toMatchObject({ through: 2, nudges: 1 })
+  expect(next.rows).toHaveLength(3)
+  expect(next.rows[0]).toMatchObject({ savedNatural: false, status: "clue", reason: "Forced layout" })
+  expect(next.rows[2]).toMatchObject({ importFile: "batch.json", integration: { reason: "target missed" } })
+  journal.event(imported, "integration", { seq: 4, result: { report: "second" } })
+  const accepted = reader.read(next.cursor, imported)
+  expect(accepted.rows[0].integration).toEqual({ seq: 4 })
+  expect(accepted.correction?.through).toBe(2)
+  journal.db.close()
+})
+
+test("a withdrawal replaces a saved result but preserves the compiler check and judge explanation", () => {
+  const j = new Journal(":memory:")
+  const reader = new Reader(j.db)
+  const id = j.start(job)
+  j.event(id, "check", check)
+  j.event(id, "facts", { report: { state: "measured", forms: ["private"] } })
+  const review = { verdict: "natural", class: "supported", why: "Matches the surrounding types" }
+  j.event(id, "review", review)
+  j.event(id, "integration", { seq: 3, result: { report: "first" } })
+  j.end(id, "passed", { check: { ...check, review } })
+  const before = reader.read()
+  expect(before.rows[0]).toMatchObject({ judgeClass: "supported", savedNatural: true })
+  expect(JSON.stringify(before)).not.toContain("private")
+  j.event(id, "switch", { previous: 1 })
+  j.event(id, "review", { correction: true, withdrawn: true, verdict: "nudge", why: "Unused alias" })
+  const after = reader.read(before.cursor)
+  expect(after.correction?.withdrawn).toBe(1)
+  const row = after.rows[0]
+  expect(row).toMatchObject({ status: "withdrawn", exact: true, savedNatural: false, final: null, reason: "Unused alias" })
+  expect(row.judgeClass).toBeUndefined()
+  expect(row.integration).toBeUndefined()
+  expect(outcome(row)).toBe("Withdrawn")
+  // Later metadata alone need not cause a new switch.
+  j.event(id, "review", { correction: true, verdict: "nudge", class: "trick", why: "Unused alias", hint: "Check the getter" })
+  const detail = new Reader(j.db).read(0, id)
+  expect(detail.rows[0]).toMatchObject({ status: "withdrawn", judgeClass: "trick", hint: "Check the getter" })
+  expect(detail.events.some(e => e.kind === "facts")).toBe(true)
+  j.db.close()
+})
+
+test("the pending marker is independent of the journal and can change between polls", () => {
+  const dir = mkdtempSync(join(tmpdir(), "judge-"))
+  try {
+    const path = join(dir, "pending")
+    expect(judgePending(path)).toBe(false)
+    writeFileSync(path, "")
+    expect(judgePending(path)).toBe(true)
+    renameSync(path, join(dir, "done"))
+    expect(judgePending(path)).toBe(false)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("rechecks of changed patches are separate from file imports in the queue, activity and traces", () => {
+  const journal = new Journal(":memory:")
+  const db = journal.db
+  db.run(`CREATE TABLE lead_settings(workers INTEGER);
+    INSERT INTO lead_settings VALUES(4);
+    CREATE TABLE lead_target(id INTEGER PRIMARY KEY, unit TEXT, symbol TEXT, note TEXT, state TEXT, job TEXT);`)
+  const reader = new Reader(db)
+  expect(reader.read().lead?.batches).toEqual([])
+  expect(reader.read().lead?.perFile).toBeUndefined()
+  db.run("ALTER TABLE lead_settings ADD COLUMN per_file INTEGER DEFAULT 3")
+  expect(reader.read().lead?.perFile).toBe(3)
+  const original = journal.start(job)
+  journal.end(original, "passed", { check })
+  journal.event(original, "switch", {})
+  journal.event(original, "integration", { seq: 2, result: { reason: "review changed patch" } })
+  db.run("ALTER TABLE lead_target ADD COLUMN imported TEXT")
+  const file = crypto.randomUUID()
+  for (const [from, state] of [[original, "waiting"], [file, "waiting"], [file, "obsolete"]])
+    db.run("INSERT INTO lead_target(unit,symbol,state,imported) VALUES(?,?,?,?)",
+      [job.unit, job.symbol, state, JSON.stringify({ from, patch: "PRIVATE" })])
+  const pending = reader.read()
+  expect(pending.lead?.waitingImports).toBe(1)
+  expect(pending.lead?.batches).toMatchObject([
+    { recheckOf: original, total: 1, waiting: 1 },
+    { importFile: file, total: 2, waiting: 1, obsolete: 1 }
+  ])
+  expect(pending.lead?.queued[0].recheckOf).toBe(original)
+  expect(JSON.stringify(pending.lead)).not.toContain("PRIVATE")
+  const recheck = journal.start({ ...job, origin: "import", from: original })
+  const imported = journal.start({ ...job, origin: "import", from: file })
+  const trace = reader.read(pending.cursor, recheck)
+  expect(trace.rows[0].recheckOf).toBe(original)
+  expect(trace.rows[0].importFile).toBeUndefined()
+  expect(reader.read(0, imported).rows[0].importFile).toBe(file)
+  db.close()
 })
 
 test("the worker total includes concurrent owners using the same place, even on a trace", () => {

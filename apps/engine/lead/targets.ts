@@ -95,9 +95,9 @@ export function add(db: Database, catalog: Catalog, args: {
 export function remove(db: Database, names: Names) {
   return db.transaction(() => {
     const rows = db.query<{ id: number; unit: string; symbol: string }, []>(
-      "SELECT id,unit,symbol FROM lead_target WHERE state='waiting'").all()
+      "SELECT min(id) id,unit,symbol FROM lead_target WHERE state='waiting' GROUP BY unit,symbol").all()
     const selected = resolveNames(rows, names)
-    for (const row of selected) db.run("UPDATE lead_target SET state='removed' WHERE id=?", [row.id])
+    for (const row of selected) db.run("UPDATE lead_target SET state='removed' WHERE state='waiting' AND unit=? AND symbol=?", [row.unit, row.symbol])
     return { removed: selected.length, skipped: names.length - selected.length }
   }).immediate()
 }

@@ -3,7 +3,8 @@ import { Effect, Fiber, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
-import { awayFromTools, buildQueue, lastHour, summary, uniqueTargets } from "@/pages/workspace/harness/journalSummary";
+import { awayFromTools, buildQueue, correctionLabel, judgeLabel, lastHour, originLabel, summary, uniqueTargets, verificationLabel } from "@/pages/workspace/harness/journalSummary";
+import { measurementSummary } from "@/pages/workspace/trace/EngineTrace";
 import { journalKey, journalStatus, journalStream, mergeJournal, type JournalState } from "./journal";
 
 // The reader's database is server-only. Use recorded response shapes in browser tests.
@@ -20,9 +21,51 @@ const blank = (): Snapshot => ({
 });
 
 describe("the dashboard journal", () => {
+  it("labels only recorded judge classes and summarizes measured alternatives separately from placements", () => {
+    expect(["supported", "plausible", "trick", "natural", undefined].map(judgeLabel))
+      .toEqual(["proven", "looks real", "fake", "", ""]);
+    expect(measurementSummary({ alternatives: { tried: 12, exact: [] }, relocations: { tried: 0, exact: [] } }))
+      .toBe("0 of 12 alternative edits matched");
+    expect(measurementSummary({ alternatives: { tried: 3, exact: [{}] }, relocations: { tried: 1, exact: [] } }))
+      .toBe("1 of 3 alternative edits matched · 0 of 1 relocation matched");
+    expect(measurementSummary({ state: "cannot tell" })).toBe("cannot tell");
+  });
+
+  it("counts every function below 100% in the latest full report, independent of targets and jobs", () => {
+    const s = blank();
+    expect(summary(s).below100).toBeNull();
+    const base = { report: "base", changes: [], exact: 7, total: 10, matchedBytes: 70, codeBytes: 100 };
+    s.builds.push({ seq: 1, at: 1, job: "", hash: "", result: { ...base, targets: 1 } });
+    s.rows.push(item("one", 2), item("retry", 3));
+    expect(summary(s).below100).toBe(3);
+    s.builds.push({ seq: 2, at: 4, job: "one", hash: "", result: { ...base, exact: 8 } },
+      { seq: 3, at: 5, job: "retry", hash: "", result: { reason: "duplicate" } });
+    expect(summary({ ...s, since: 6 }).below100).toBe(2);
+    s.builds.push({ seq: 4, at: 7, job: "later", hash: "", result: { ...base, exact: 6 } });
+    expect(summary(s).below100).toBe(4);
+  });
+
   it("shows current lead capacity independently of historical places and the chart period", () => {
-    const s = { ...blank(), activeCount: 90, lead: { workers: 100, waiting: 40, latest: [], queued: [] } };
-    expect(journalStatus({ key: "", range: "all", snapshot: s, offline: false }).label).toBe("LIVE · 90/100 busy · 40 waiting");
+    const s = { ...blank(), activeCount: 90, lead: { workers: 100, waiting: 40, waitingImports: 0, batches: [], latest: [], queued: [] } };
+    const label = () => journalStatus({ key: "", range: "all", snapshot: s, offline: false }).label;
+    expect(label()).toBe("LIVE · 90/100 busy · 40 waiting");
+    s.lead.workers = 20;
+    expect(label()).toBe("LIVE · 90 active · limit 20 · 40 waiting");
+    s.lead.workers = 0;
+    expect(label()).toBe("DRAINING · 90 active · 40 waiting");
+    s.activeCount = 0;
+    expect(label()).toBe("PAUSED · 0 active · 40 waiting");
+  });
+
+  it("shows which build passed a clean check and when that result no longer covers the latest build", () => {
+    const recent = [{ id: 1, status: "verified" as const, build: 7, at: 100, ms: 900, differences: 0, manual: 0, revision: "a" }];
+    const verification = { blockedAt: 0, covered: 7, failures: 0, recent };
+    const s = { ...blank(), verification };
+    expect(verificationLabel(s, 7)).toContain("Clean build #7 · verified");
+    expect(verificationLabel(s, 8)).toContain("Newer builds unverified");
+    verification.blockedAt = 6;
+    expect(verificationLabel(s, 7)).toContain("Integration stopped at #6");
+    expect(verificationLabel(blank())).toBe("");
   });
 
   it("measures signed net functions over a full hour and keeps retry jobs out of the rate", () => {
@@ -39,6 +82,29 @@ describe("the dashboard journal", () => {
     expect(lastHour(s).rate).toBe(-1);
     expect(lastHour({ ...s, state: "unavailable" }).rate).toBeNull();
     expect(lastHour({ ...s, builds: s.builds.slice(1) }).rate).toBeNull();
+  });
+
+  it("attributes signed changes to accepted imports, separately from workers and the correction", () => {
+    const s = { ...blank(), now: 4_000_000, beforeCorrection: 64,
+      correction: { at: 330_000, through: 1, nudges: 14, unsure: 0 } };
+    s.rows.push(item("worker", 510_000), { ...item("file", 720_000), importFile: "input.json" },
+      { ...item("search", 810_000), searchSolved: true });
+    const report = (seq: number, at: number, job: string, exact: number) => ({
+      seq, at, job, hash: "", result: { exact, total: 100, matchedBytes: 10, codeBytes: 20, report: "test", changes: [] },
+    });
+    s.builds.push(report(1, 300_000, "", 50), report(2, 500_000, "worker", 51),
+      { seq: 3, at: 600_000, job: "file", hash: "", result: { reason: "conflict" } },
+      report(4, 700_000, "file", 54), report(5, 710_000, "file", 53));
+    s.builds.push(report(6, 800_000, "search", 55));
+    expect(lastHour(s)).toMatchObject({ rate: 5, fromImports: 2, imports: 1, fromSearch: 2, searches: 1, unknown: 0 });
+    expect(s.rows.map(originLabel)).toEqual(["Worker", "Import · input.json", "Search"]);
+    s.rows.push({ ...item("again", 900_000), recheckOf: "worker" });
+    s.builds.push(report(7, 901_000, "again", 57));
+    expect(originLabel(s.rows[3]!)).toBe("Patch recheck");
+    expect(lastHour(s)).toMatchObject({ rate: 7, fromImports: 2, imports: 1, fromRechecks: 2, rechecks: 1, fromSearch: 2 });
+    expect(correctionLabel(s)).toContain("64 → 50 exact");
+    expect(correctionLabel(s)).toContain("14 marked as nudges");
+    expect(correctionLabel({ ...s, correction: { ...s.correction, withdrawn: 3 } })).toContain("3 withdrawn");
   });
 
   it("labels the journal source independently of the selected trace and earlier recorded jobs", () => {
@@ -155,6 +221,7 @@ describe("the dashboard journal", () => {
   it("separates waiting matches from refusals, duplicates and unavailable history", () => {
     const s = blank();
     s.rows.push(item("a", 2), item("retry", 3), item("lost", 5), item("copy", 6));
+    s.rows.push({ ...item("earlier", 1), symbol: "omitted by next audit", integration: { seq: 2, reason: "conflict" } });
     s.builds.push(
       { seq: 2, at: 5, job: "lost", hash: "", result: { reason: "made others worse",
         declines: [{ unit: "one", symbol: "other", before: 96, after: 90 }] } },

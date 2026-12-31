@@ -27,6 +27,20 @@ function project(db: Database, name: string, when: string, sql: string) {
     BEGIN ${insert("event WHERE rowid=NEW.rowid")}; END`)
 }
 
+export function upgradeQueue(db: Database) {
+  // Imports may queue several patches for one function. Only one may run,
+  // including when that function also has a normal target or an audit retry.
+  db.run(`DROP INDEX IF EXISTS lead_file;
+    CREATE UNIQUE INDEX IF NOT EXISTS lead_active ON lead_target(unit,symbol) WHERE state='active'`)
+  if (!db.query("SELECT 1 FROM pragma_table_info('lead_target') WHERE name='imported'").get())
+    db.run("ALTER TABLE lead_target ADD COLUMN imported TEXT")
+  if (!db.query("SELECT 1 FROM pragma_table_info('lead_target') WHERE name='retry_of'").get())
+    db.run("ALTER TABLE lead_target ADD COLUMN retry_of TEXT")
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name='lead_pending' AND sql LIKE '%imported IS NULL%'").get())
+    db.run(`DROP INDEX IF EXISTS lead_pending;
+      CREATE UNIQUE INDEX lead_pending ON lead_target(unit,symbol) WHERE state IN ('waiting','active') AND imported IS NULL`)
+}
+
 export function prepare(db: Database, game: string) {
   db.transaction(() => {
     db.run(`CREATE TABLE IF NOT EXISTS lead_settings (
@@ -34,19 +48,25 @@ export function prepare(db: Database, game: string) {
     )`)
     if (!db.query("SELECT 1 FROM pragma_table_info('lead_settings') WHERE name='owner_start'").get())
       db.run("ALTER TABLE lead_settings ADD COLUMN owner_start TEXT")
+    if (!db.query("SELECT 1 FROM pragma_table_info('lead_settings') WHERE name='scripted'").get())
+      db.run("ALTER TABLE lead_settings ADD COLUMN scripted INTEGER NOT NULL DEFAULT 0")
+    if (!db.query("SELECT 1 FROM pragma_table_info('lead_settings') WHERE name='per_file'").get())
+      db.run("ALTER TABLE lead_settings ADD COLUMN per_file INTEGER NOT NULL DEFAULT 1 CHECK(per_file BETWEEN 1 AND 3)")
     const settings = db.query<{ game: string }, []>("SELECT game FROM lead_settings").get()
     if (settings) {
       if (game !== settings.game) throw new Error("Use the original ENGINE_GAME for this journal.")
+      upgradeQueue(db)
       return
     }
     db.run("INSERT INTO lead_settings(id,workers,game) VALUES(1,0,?)", [game])
     db.run(`
       CREATE TABLE lead_target (
         id INTEGER PRIMARY KEY, unit TEXT NOT NULL, symbol TEXT NOT NULL, source TEXT NOT NULL,
-        note TEXT, budget REAL, state TEXT NOT NULL DEFAULT 'waiting', job TEXT, stop INTEGER DEFAULT 0
+        note TEXT, budget REAL, state TEXT NOT NULL DEFAULT 'waiting', job TEXT, stop INTEGER DEFAULT 0, imported TEXT,
+        retry_of TEXT
       );
-      CREATE UNIQUE INDEX lead_pending ON lead_target(unit,symbol) WHERE state IN ('waiting','active');
-      CREATE UNIQUE INDEX lead_file ON lead_target(source) WHERE state='active';
+      CREATE UNIQUE INDEX lead_pending ON lead_target(unit,symbol) WHERE state IN ('waiting','active') AND imported IS NULL;
+      CREATE UNIQUE INDEX lead_active ON lead_target(unit,symbol) WHERE state='active';
       CREATE INDEX lead_queue ON lead_target(state);
       CREATE TABLE lead_done (id INTEGER PRIMARY KEY, at INTEGER NOT NULL);
       CREATE TABLE lead_attempt (job TEXT PRIMARY KEY, unit TEXT, note TEXT, initial REAL,

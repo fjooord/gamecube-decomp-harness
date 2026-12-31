@@ -1,9 +1,12 @@
 """Run inside the engine sandbox. Only aggregate measurements leave the copy."""
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import time
 
 report = Path("build/GMSJ01/report.json")
 previous = Path("/tmp/engine-previous.json")
@@ -44,6 +47,12 @@ def changed_files(*revisions):
     return set(raw.split("\0")) - {""}
 
 
+def edits(patch):
+    # Include filenames, signs, order, whitespace and missing final newlines.
+    # A new parent can move a hunk or change context without changing the edit.
+    return [line for line in patch.split("\n") if line.startswith(("+", "-", "\\ "))]
+
+
 def apply(patch):
     if run("git", "apply", "--3way", "-", patch=patch).returncode:
         return "conflict", set()
@@ -52,7 +61,72 @@ def apply(patch):
                             p.endswith((".h", ".hpp", ".c", ".cpp", ".cp", ".inc")) and
                             Path(p).is_file() and not Path(p).is_symlink() for p in paths):
         return "invalid patch", set()
+    merged = subprocess.check_output(["git", "diff", "--cached", "--no-renames"], text=True)
+    if edits(merged) != edits(patch):
+        return "review changed patch", set()
     return None, paths
+
+
+def commit(request):
+    # Replay uses the same job start time, parent, tree and message. This
+    # reproduces even the commit IDs after loss of the entire working copy.
+    stamp = f"@{request['started'] // 1000} +0000"
+    os.environ.update(GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp,
+                      GIT_AUTHOR_NAME="Engine", GIT_COMMITTER_NAME="Engine",
+                      GIT_AUTHOR_EMAIL="engine@example.invalid", GIT_COMMITTER_EMAIL="engine@example.invalid")
+    git("commit", "-qm", f"Match {request['symbol']} in {request['unit']}")
+
+
+def prepare():
+    # Same inputs as prepare-game.sh. Never update a published version.
+    base = Path("build/gc-base")
+    for path in ("src", "libs", "include", "build/GMSJ01/src"):
+        shutil.rmtree(base / path)
+        subprocess.run(["cp", "-a", "--reflink=always", path, base / path], check=True)
+    for path in (Path("objdiff.json"), report):
+        shutil.copy2(path, base / path.name)
+    revision = git("rev-parse", "HEAD")
+    (base / "revision").write_text(revision + "\n")
+    index = base / "like.pickle"
+    if not index.exists() or not (base / "inlines.tsv").exists() or time.time() - index.stat().st_mtime >= 600:
+        subprocess.run(["python3", "/opt/gc/like.py", "build"], check=True, stdout=sys.stderr)
+    return revision
+
+
+def compare_clean(expected, actual):
+    return [dict(unit=key[0], symbol=key[1], before=expected.get(key), after=actual.get(key))
+            for key in sorted(expected.keys() | actual.keys()) if expected.get(key) != actual.get(key)]
+
+
+def clean(request):
+    # Reconstruct the pinned source tree independently of the running engine.
+    # Read expected scores from the baseline and the recorded deltas, never
+    # from a second incremental build which could hide the same error.
+    expected, _ = read(Path("build/gc-base/report.json"))
+    if git("rev-parse", "HEAD") != request["baseline"] or git("status", "--porcelain"):
+        raise ValueError("Wrong prepared game")
+    for item in request["patches"]:
+        if hashlib.sha256(item["patch"].encode()).hexdigest() != item["hash"] or apply(item["patch"])[0]:
+            raise ValueError("Cannot restore the measured patch set")
+        commit(item)
+        for change in item["changes"]:
+            key = change["unit"], change["symbol"]
+            if expected[key] != change["before"]:
+                raise ValueError("Inconsistent score history")
+            expected[key] = change["after"]
+    revision = git("rev-parse", "HEAD")
+    if request.get("revision") and revision != request["revision"]:
+        raise ValueError("Unexpected commit after replay")
+    shutil.rmtree("build/GMSJ01")
+    if run("ninja", "-j", "6").returncode:
+        return dict(revision=revision, equal=False, error="clean build failed", differences=[])
+    try:
+        actual, totals = read(report)
+    except (OSError, KeyError, ValueError, TypeError):
+        return dict(revision=revision, equal=False, error="invalid clean report", differences=[])
+    differences = compare_clean(expected, actual)
+    same = all(totals[k] == request["totals"][k] for k in ("exact", "total", "matchedBytes", "codeBytes"))
+    return dict(revision=revision, equal=same and not differences, differences=differences, totals=totals)
 
 
 def used_by_build(paths):
@@ -79,18 +153,20 @@ def used_by_build(paths):
 
 def measure(request):
     mode = request["mode"]
+    if mode == "clean":
+        return clean(request)
     if mode == "start":
         git("update-index", "-q", "--refresh")
         revision = git("rev-parse", "HEAD")
         if revision != Path("build/gc-base/revision").read_text().strip() or git("status", "--porcelain"):
             raise RuntimeError("Use a clean prepared game")
         previous.write_bytes(Path("build/gc-base/report.json").read_bytes())
-    elif mode in ("add", "restore"):
+    elif mode in ("add", "restore", "replay"):
         reason, paths = apply(request["patch"])
         if reason:
             return dict(reason=reason)
         if mode == "restore":
-            git("commit", "-qm", "Restore measured patch")
+            commit(request)
             return {}
     before, base = read(previous)
     # Never accept a report left by a failed or skipped build.
@@ -100,7 +176,7 @@ def measure(request):
     # Restore replays the accepted commits first, then rebuilds the whole set once.
     if mode == "verify":
         paths = changed_files(Path("build/gc-base/revision").read_text().strip(), "HEAD")
-    if mode in ("add", "verify") and not used_by_build(paths):
+    if mode in ("add", "verify", "replay") and not used_by_build(paths):
         return dict(reason="unused file")
     try:
         after, result = read(report)
@@ -120,26 +196,56 @@ def measure(request):
             if len(keys) != len(targets) or any(
                     before.get((t["unit"], t["symbol"])) != t["score"] for t in targets):
                 raise ValueError("Target list does not match the prepared report")
-            result["targets"] = sum(t["score"] < 100 and not t.get("stack_only")
-                                    and t.get("cls") != "stack_only" for t in targets)
+            result["targets"] = sum(t["score"] < 100 for t in targets)
     result["changes"] = [dict(unit=u, symbol=f, before=v, after=after[u, f])
                          for (u, f), v in before.items() if v != after[u, f]]
-    if mode == "add":
+    if mode in ("add", "replay"):
         declines = [c for c in result["changes"] if c["after"] < c["before"]]
         if declines:
             return dict(reason="made others worse", declines=declines)
         if after.get((request["unit"], request["symbol"])) != 100:
             return dict(reason="target missed")
-        git("commit", "-qm", "Measure natural match")
+        commit(request)
+        if mode == "replay":
+            result["revision"] = git("rev-parse", "HEAD")
+    if mode in ("add", "verify"):
+        result["revision"] = prepare()
     previous.write_bytes(report.read_bytes())
     return result
 
 
+def replay(patches, prefix):
+    # A private checkout has no readers during the switch. Keep the previous
+    # accepted report in this container and prepare the worker base only once.
+    results = list(prefix)
+    seen = set()
+    last = None
+    for item, result in zip(patches, prefix):
+        if "report" in result:
+            if measure(dict(item, mode="restore")):
+                raise ValueError("Cannot restore the prepared matches")
+            seen.add((item["unit"], item["symbol"]))
+            last = result
+    if last:
+        rebuilt = measure(dict(mode="prefix"))
+        if rebuilt.get("report") != last["report"] or git("rev-parse", "HEAD") != last["revision"]:
+            raise ValueError("Prepared matches did not reproduce their measured game")
+    for item in patches[len(prefix):]:
+        target = item["unit"], item["symbol"]
+        result = dict(reason="duplicate") if target in seen else measure(dict(item, mode="replay"))
+        if "reason" in result:
+            git("reset", "--hard", "-q", "HEAD")
+        else:
+            seen.add(target)
+        results.append(result)
+    return results
+
+
 if __name__ == "__main__":
     if Path.cwd() != Path("/work") or not Path("build/gc-base/revision").is_file():
-        sys.exit("Only run via engine measure in a disposable engine sandbox")
+        sys.exit("Only run in a disposable engine builder")
     body = json.load(sys.stdin)
-    answer = measure(body)
-    if "reason" in answer and body["mode"] in ("add", "restore"):
-        git("reset", "--hard", "-q", "HEAD")
+    if body["mode"] == "add":
+        previous.write_bytes(Path("build/gc-base/report.json").read_bytes())
+    answer = replay(body["patches"], body["prefix"]) if body["mode"] == "switch" else measure(body)
     print(json.dumps(answer))

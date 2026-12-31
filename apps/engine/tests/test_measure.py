@@ -23,6 +23,15 @@ def report(first, second):
 
 
 class CombinedBuild(unittest.TestCase):
+    def test_clean_comparison_includes_declines_gains_and_missing_functions(self):
+        self.assertEqual(build.compare_clean({("a", "f"): 100}, {("a", "f"): 100}), [])
+        self.assertEqual(build.compare_clean({("a", "f"): 100, ("b", "f"): 80, ("c", "g"): 100},
+                                             {("a", "f"): 80, ("b", "f"): 100, ("d", "g"): 100}), [
+            dict(unit="a", symbol="f", before=100, after=80),
+            dict(unit="b", symbol="f", before=80, after=100),
+            dict(unit="c", symbol="g", before=100, after=None),
+            dict(unit="d", symbol="g", before=None, after=100)])
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -41,14 +50,15 @@ class CombinedBuild(unittest.TestCase):
             if output is not None:
                 self.report.write_text(output)
             return build.subprocess.CompletedProcess(args, exit_code)
-        with (patch.object(build, "run", ninja), patch.object(build, "git") as git,
+        with (patch.object(build, "run", ninja), patch.object(build, "commit") as commit,
+              patch.object(build, "prepare", return_value="revision"),
               patch.object(build, "apply", return_value=(None, {"src/a.cpp"})),
               patch.object(build, "used_by_build", return_value=True)):
             result = build.measure({"mode": "add", "patch": "example", "unit": "a", "symbol": "same"})
             if "reason" in result:
-                git.assert_not_called()
+                commit.assert_not_called()
             else:
-                git.assert_called_once_with("commit", "-qm", "Measure natural match")
+                commit.assert_called_once()
             return result
 
     def test_refusals_never_advance_the_baseline(self):
@@ -135,9 +145,8 @@ class PatchBoundary(unittest.TestCase):
         Path("src/a.c").write_text("changed\n")
         Path("include/new.h").write_text("header\n")
         diff = self.candidate()
-        with patch.dict(os.environ, {"GIT_COMMITTER_NAME": "Test", "GIT_AUTHOR_NAME": "Test",
-                                    "GIT_COMMITTER_EMAIL": "test@example.com", "GIT_AUTHOR_EMAIL": "test@example.com"}):
-            result = build.measure({"mode": "add", "unit": "a", "symbol": "same", "patch": diff})
+        with patch.dict(os.environ), patch.object(build, "prepare", return_value="revision"):
+            result = build.measure({"mode": "add", "unit": "a", "symbol": "same", "patch": diff, "started": 1700000000000})
         self.assertEqual(result["exact"], 2)
         self.assertEqual(build.git("rev-list", "--count", "HEAD"), "2")
 

@@ -1,14 +1,17 @@
 import { Cause, Data, Effect, Exit, Schema, Scope } from "effect"
 import { conversation } from "./agent"
+import { measureFacts } from "./facts"
 import type { Script } from "./fake"
 import type { Block, Reply } from "./gateway"
 import { AgentHost, type Tool } from "./mcp"
 import type { ModelConfig } from "./model"
 import { system, writeUp } from "./prompt"
+import { search } from "./search"
 import { targetArgs, type Job } from "./queue"
-import { defaultReviewer, diffRows, inspection, question, reviewerEffort, type Reviewer } from "./review"
+import { defaultReviewer, diffRows, reviewPrompt, reviewerEffort, type Reviewer } from "./review"
 import { cliReviewer } from "./review-cli"
-import { sandbox, type SandboxConfig } from "./sandbox"
+import { sandbox, type Sandbox, type SandboxConfig, type SandboxError } from "./sandbox"
+import type { SharedGame } from "./measure"
 import type { Journal } from "./store"
 import { tools, type Progress } from "./tools"
 
@@ -17,7 +20,7 @@ export class WorkerError extends Data.TaggedError("WorkerError")<{ message: stri
 function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool[]) {
   const pending: Array<Extract<Block, { type: "toolCall" }>> = []
   journal.event(id, "system", system)
-  journal.event(id, "model", { model: config.model, thinking: config.thinking })
+  journal.event(id, "model", { model: config.model, thinking: config.thinking, contextWindow: config.contextWindow })
   journal.event(id, "message", { role: "system", content: system, timestamp: Date.now(),
     sections: { preamble: system, cwd: "/work" },
     toolsAdded: tools.map(({ name, description, inputSchema }) => ({ name, description, parameters: inputSchema })) })
@@ -60,9 +63,16 @@ function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool
   }
 }
 
-export type WorkerConfig = SandboxConfig & ModelConfig & { reviewerModel?: string; writeUpMs?: number }
+export type WorkerConfig = SandboxConfig & ModelConfig & {
+  search?: boolean
+  factsTool?: string
+  open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
+  reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
+  releaseVersion?: Effect.Effect<void>
+  imported?: { patch: string; note: string }
+}
 const diff = Schema.StructWithRest(Schema.Struct({
-  function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows
+  function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
 }), [Schema.Record(Schema.String, Schema.Unknown)])
 
 export const work = Effect.fn("engine.work")(function* (
@@ -71,16 +81,54 @@ export const work = Effect.fn("engine.work")(function* (
 ) {
   const host = yield* AgentHost
   const codingScope = yield* Scope.fork(yield* Effect.scope)
-  const box = yield* sandbox(config).pipe(Scope.provide(codingScope))
+  let active = yield* Scope.fork(codingScope)
+  if (config.releaseVersion) yield* Scope.addFinalizer(active, config.releaseVersion)
+  const open = (version: Pick<SandboxConfig, "game" | "bundle">) =>
+    config.open && !config.imported ? config.open(version.game ?? "", version.bundle)
+      : sandbox({ ...config, ...version, profile: config.imported ? "build" : "worker" })
+  let base = config.game
+  let box = yield* open(config).pipe(Scope.provide(active))
   journal.event(id, "container", { name: box.name })
   const raw = yield* box.gc(["diff", ...targetArgs(job)])
-  const first = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
+  let first = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
   if (first.unit !== job.unit || first.source !== job.source || first.function !== job.symbol)
     return yield* new WorkerError({ message: `Wrong target. Scorer found ${first.function} in ${first.source}.` })
 
   journal.event(id, "initial", { score: first.score })
   const budgetMs = (job.budget_minutes ?? 30) * 60000
-  const state: Progress = { firstDiff: first.rows, writing: false, deadline: 0, budgetMs, repeats: 0 }
+  const state: Progress = { firstDiff: first.rows, stackOnly: first.stack_only, writing: false, deadline: 0, budgetMs, repeats: 0,
+    ...(config.commit && { commit: config.commit }) }
+  const refresh = (patch: string) => Effect.gen(function* () {
+    // The checked patch is already in memory. Release the box before asking
+    // for another so a full pool can always make progress.
+    yield* Scope.close(active, Exit.void)
+    active = yield* Scope.fork(codingScope)
+    const next = yield* config.shared!.checkout.pipe(Scope.provide(active))
+    const replacement = yield* open(next).pipe(Scope.provide(active))
+    const raw = yield* replacement.gc(["diff", ...targetArgs(job)])
+    const original = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
+    // A failed three-way merge leaves conflict markers. Where Git cannot
+    // merge at all, retain applicable hunks and .rej files for the worker.
+    const applied = yield* replacement.exec(["sh", "-c", `
+      p=$(mktemp); trap 'rm -f "$p"' EXIT; cat > "$p"
+      if git apply --3way "$p" 2>&1; then
+        echo applied
+      else
+        if git diff --quiet && git diff --cached --quiet; then git apply --reject "$p" 2>&1; fi
+      fi
+      git reset -q
+    `], patch)
+    base = next.game
+    box = replacement
+    first = original
+    state.firstDiff = original.rows
+    state.stackOnly = original.stack_only
+    state.commit = next.commit
+    state.unchecked = true
+    journal.event(id, "container", { name: replacement.name })
+    journal.event(id, "version", { commit: next.commit, score: original.score })
+    return { box: replacement, applied: applied.slice(0, 3000), clean: applied.endsWith("applied\n") }
+  })
   // Repeated retries belong to the same outage until the first complete reply.
   let waitingSince: number | undefined
   function unavailable(down: boolean) {
@@ -97,20 +145,52 @@ export const work = Effect.fn("engine.work")(function* (
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   })) : cliReviewer({
     model: reviewModel, effort: reviewerEffort(reviewModel), host,
-    prompt: question + "\n" + inspection, tools: () => customTools,
+    prompt: reviewPrompt, tools: () => customTools,
     reply: () => unavailable(false),
     retry(attempt, ms) {
       unavailable(true)
       journal.event(id, "review-retry", { attempt, ms })
     }
   })
-  const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable)
+  const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable, config.shared,
+    config.shared ? refresh : undefined, patch => base && config.factsTool && config.factsTool !== "false"
+      ? measureFacts(job, id, journal, config.image, base, config.factsTool, patch, state.commit)
+      : Effect.succeed(undefined))
+  journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
+  if (config.imported) {
+    const { patch, note } = config.imported
+    journal.event(id, "import", { note, patch })
+    const applied = yield* box.exec(["sh", "-ec", "git apply --3way - && git reset -q"], patch).pipe(Effect.result)
+    if (applied._tag === "Failure") {
+      journal.event(id, "import-error", applied.failure.message)
+      return { status: "rejected", stoppedBy: "conflict", check: undefined }
+    }
+    yield* checkFinish(note, true, true)
+    if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
+    const status = state.clue ? "clue" : state.best ? "passed" : state.check?.status ?? "rejected"
+    return { status, stoppedBy: state.frameLeft ? "frame-only" : status, check: state.clue ? undefined : state.best ?? state.check }
+  }
+  const history = journal.history(job)
+  let guidance = ""
+  if (config.search !== false && config.shared && first.score < 100) {
+    guidance = yield* search(job, id, journal, () => box, config.commit, claim => Effect.gen(function* () {
+      const response = yield* checkFinish(claim, false, true, "search")
+      const reason = typeof response === "string" ? response :
+        "why" in response && typeof response.why === "string" ? "Reviewer: " + response.why +
+          ("hint" in response && response.hint ? "\nHint: " + response.hint : "") :
+        "reason" in response && typeof response.reason === "string" ? "Shared game: " + response.reason :
+        "reasons" in response && Array.isArray(response.reasons) ? response.reasons.join(" ") : ""
+      return { solved: !!state.best?.integrated, reason }
+    }))
+    if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
+    if (state.best?.integrated) return { status: "passed", stoppedBy: "search", origin: "search", check: state.best }
+    if (state.stop) return { status: state.stop, stoppedBy: state.stop, check: state.check }
+  }
   const session = yield* Effect.acquireRelease(Effect.tryPromise({
     try: () => conversation(host, { ...config, prompt: system, ...(script && { script }) }),
     catch: cause => new WorkerError({ message: "Cannot open CLI session", cause })
   }), session => Effect.promise(session.close))
   const log = observe(journal, id, config, customTools)
-  journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
   const prompt = (text: string) => Effect.gen(function* () {
     log.user(text)
     // Effect interrupts the wait immediately. Join the aborted child and all
@@ -136,11 +216,13 @@ export const work = Effect.fn("engine.work")(function* (
     })))
   })
 
+  const earlier = journal.earlier(job)
   const initial = `Match ${job.symbol} in ${job.source}.
-Name your idea before testing. Keep partial gains and continue. Finish only when matched or out of ideas. Fix rejected edits and try again.
+Name your idea before testing. Keep partial gains. Finish when matched, out of ideas or left with only an unexplained frame difference. Fix rejected edits and try again.
 First diff: ${JSON.stringify(first)}
 Library: ${JSON.stringify(journal.library(job.symbol))}
-Already tried: ${JSON.stringify(journal.history(job))}`
+Already tried: ${JSON.stringify(history)}${earlier && earlier.score > first.score
+    ? "\nBest earlier patch, " + earlier.score + "%, not applied:\n" + earlier.patch : ""}${guidance ? "\n" + guidance : ""}`
   state.deadline = Date.now() + budgetMs
   // A check that reached 100% before the deadline gets a verdict even during an outage.
   const deadline = Effect.gen(function* () {
@@ -159,25 +241,34 @@ Already tried: ${JSON.stringify(journal.history(job))}`
         // A CLI can die after editing the checkout but before calling finish.
         // Use the same real check and reviewer. Never promote a search score.
         journal.event(id, "error", response.failure.message)
-        if (state.unchecked) yield* checkFinish("CLI stopped after editing.", true)
+        if (state.unchecked) yield* checkFinish("CLI stopped after editing.", true, true)
         if (!state.best && !state.clue && !state.stop) return yield* response.failure
         state.stop ??= state.clue ? "clue" : "passed"
         return
       }
       const turn = response.success
       if (state.stop) return
+      // Independent evidence can justify another edit in this turn. Never
+      // resume the worker just to close a frame with no such evidence.
+      if (state.frameLeft && !state.unchecked) { state.stop = "frame-only"; return }
       // A reviewer can finish between deadline checks. Never give a late
       // verdict another coding turn or run the final check a second time.
       if (Date.now() >= state.deadline) { state.stop = "timeout"; return }
       if (turn.full) { state.stop = "context"; return }
-      if (state.best && !state.clue) { state.stop = "passed"; return }
+      if (state.best && !state.clue && !state.refused && !state.unchecked) { state.stop = "passed"; return }
       if (text !== initial) {
-        yield* checkFinish(turn.text, true)
+        yield* checkFinish(turn.text, true, true)
         state.stop ??= state.clue ? "clue" : state.best ? "passed" : "nothing"
       }
     }
   })
   yield* Effect.raceFirst(coding, deadline)
+  if (state.unchecked && (state.stop === "timeout" || state.stop === "context")) {
+    const stop = state.stop
+    delete state.stop // Allow the reviewer to inspect the checkout during the final check.
+    yield* checkFinish("Coding limit reached after editing.", true, true)
+    state.stop = stop
+  }
   if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
   if (!state.stop) return yield* new WorkerError({ message: "Coding ended without a finish." })
   // Ending podman exec on the host can leave its guest command running.
@@ -186,6 +277,7 @@ Already tried: ${JSON.stringify(journal.history(job))}`
   state.writing = true
   const clue = state.best?.score_after === 100 ? undefined : state.clue
   const outcome = clue ? `A 100% nudge is a clue only. ${clue.why} ${state.best ? "Best clean patch: " + state.best.score_after + "%." : "No accepted patch."}`
+    : state.stop === "frame-only" && state.best ? `Saved a frame-only partial at ${state.best.score_after}%. Say what evidence is missing.`
     : state.best ? `Final check passed. Best saved patch: ${state.best.score_before}% to ${state.best.score_after}%.`
     : state.stop === "nothing" ? `No gain over ${first.score}%.`
     : `${state.stop === "context" ? "Context" : "Time"} limit reached. No accepted patch. ${state.check?.reasons.join(" ") ?? ""}`

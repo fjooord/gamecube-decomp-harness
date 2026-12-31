@@ -2,11 +2,13 @@ import { Effect, Schema } from "effect"
 import type { Job } from "./queue"
 
 export const sourcePath = Schema.String.check(Schema.isPattern(/^(?!\/)(?!.*(?:^|\/)\.{1,2}\/)(?!.*\/\/).+\S$/))
-export const jobs = Schema.NonEmptyArray(Schema.Struct({
+const job = {
   source: sourcePath,
   symbol: Schema.NonEmptyString, unit: Schema.NonEmptyString,
   budget_minutes: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThan(0)))
-}))
+}
+export const jobs = Schema.NonEmptyArray(Schema.Struct(job))
+export const imports = Schema.NonEmptyArray(Schema.Struct({ ...job, patch: Schema.NonEmptyString, note: Schema.String }))
 
 const functions = Schema.Array(Schema.Struct({
   symbol: Schema.NonEmptyString, unit: Schema.NonEmptyString, score: Schema.Number,
@@ -23,7 +25,7 @@ export function pick(open: typeof functions.Type, sources: Map<string, string>, 
   const files = new Set<string>()
   const selected: Job[] = []
   for (const f of open) {
-    if (f.stack_only || f.cls === "stack_only" || f.score < min || f.score > max || f.score >= 100) continue
+    if (f.score < min || f.score > max || f.score >= 100) continue
     const source = f.source ?? sources.get(f.unit)
     if (!source || files.has(source)) continue
     files.add(source)

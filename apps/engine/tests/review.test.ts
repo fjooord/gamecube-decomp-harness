@@ -1,0 +1,82 @@
+import { expect, test } from "bun:test"
+import { Effect } from "effect"
+import { checkFacts, forJudge } from "../facts"
+import { classify, review, reviewInput } from "../review"
+import { Journal } from "../store"
+
+const job = { symbol: "tick", source: "timer.cpp", unit: "timer" }
+const why = "The value has no consumer."
+const forced = { class: "trick" as const, lines: ["int spare = count;"], why, hint: "Check whether the saved count is ever read." }
+
+test("a class determines the verdict, and only a trick supplies forced lines and a hint", () => {
+  for (const grade of ["supported", "plausible"]) {
+    const clean = { class: grade, lines: [], why: "The old count is read after the write.", hint: "" }
+    expect(classify(JSON.stringify(clean))).toMatchObject({ class: grade, verdict: "natural", why: clean.why })
+    expect(classify(JSON.stringify({ ...clean, lines: forced.lines }))).toBeUndefined()
+    expect(classify(JSON.stringify({ ...clean, hint: forced.hint }))).toBeUndefined()
+  }
+  expect(classify(JSON.stringify(forced))).toEqual({ ...forced, verdict: "nudge" })
+  for (const invalid of [{ lines: [] }, { lines: [" "] }, { hint: "  " }, { why: "" }, { verdict: "natural" }, { class: "maybe" }])
+    expect(classify(JSON.stringify({ ...forced, ...invalid }))).toBeUndefined()
+})
+
+test("the CLI cannot bypass classification with a legacy natural answer", async () => {
+  const input = reviewInput(job, "+int spare = count;", "claim", "before", "after")
+  const unreadable: number[] = []
+  const usage = { input: 2, output: 1, cacheRead: 0, cacheWrite: 0 }
+  const result = await Effect.runPromise(review(input, async () => ({
+    classified: true, usage, text: JSON.stringify(unreadable.length ? forced : { verdict: "natural", lines: [], why })
+  }), () => {}, n => unreadable.push(n)))
+  expect(unreadable).toEqual([1])
+  expect(result).toMatchObject({ ...forced, verdict: "nudge", attempt: 2 })
+})
+
+test("only real exact test edits from this job and version reach the judge", () => {
+  const journal = new Journal(":memory:")
+  try {
+    const id = journal.start(job)
+    const patch = "--- a/timer.cpp\n+++ b/timer.cpp\n@@ -2 +2 @@\n context\n-count\n+total\n"
+    const save = (jobId: string, commit: string, score: number, decided_by: string, change: string) => {
+      const result = { id: "private label", commit, score, decided_by, error: null, ms: 1 }
+      journal.test(jobId, "private idea", "private expectation", change, result)
+    }
+    save(journal.start(job), "a", 100, "real", "+other job")
+    save(id, "b", 100, "real", "+old checkout")
+    save(id, "a", 100, "blood", "+unconfirmed")
+    save(id, "a", 99, "real", "+near")
+    save(id, "a", 100, "real", patch)
+    save(id, "a", 100, "real", patch)
+    const input = reviewInput(job, "", "", "", "", [], undefined, journal.exactTests(id, "a"), true)
+    expect(input.stackOnly).toBe(true)
+    expect(input.exactTests).toEqual(["+++ b/timer.cpp\n@@ -2 +2 @@\n-count\n+total"])
+    expect(journal.exactTests(id)).toEqual([])
+  } finally { journal.db.close() }
+})
+
+test("a long exact edit cannot hide a second file, and shorter edits still fit", () => {
+  const full = "--- a/include/access.h\n+++ b/include/access.h\n@@ -1 +1,2 @@\n-int value();\n+int value();\n+//" +
+    " context".repeat(170) + "\n--- a/src/tick.cpp\n+++ b/src/tick.cpp\n@@ -1 +1 @@\n-tick();\n+tick(1);"
+  const edits = Array.from({ length: 9 }, (_, i) => "+tick(" + i + ");")
+  const input = reviewInput(job, "", "", "", "", [], undefined, [full, full, ...edits])
+  expect(input).toMatchObject({ exactTests: edits.slice(0, 8), exactTestsOmitted: 2 })
+})
+
+test("exact alternatives and placements are always complete and count all omissions", () => {
+  const short = { label: "raw field", change: "+x", worse: 0 }
+  const probe = { tried: 5, exact: [{ ...short, change: "x".repeat(401) }, short, short, short, short] }
+  const input = forJudge({ job: "one", symbol: "tick", source: "timer.cpp", scoreAfter: 100, revision: "abc",
+    state: "stack only", frameOnly: false, stackOnly: true, exactByPlace: true, orderOnly: false,
+    calls: [], wrongSlots: [], forms: [], alternatives: probe, relocations: probe })
+  for (const hits of [input.alternatives, input.relocations])
+    expect(hits).toMatchObject({ matches: 5, omitted: 2, examples: [short, short, short] })
+})
+
+test("scorer facts omit whole messages, count each omission and preserve earlier image support", () => {
+  const items = Array.from({ length: 15 }, (_, i) => "source.cpp:" + i + ": raw field read")
+  const warnings = ["x".repeat(2401), ...items]
+  const evidence = ["x".repeat(1200), "y".repeat(1200), "order supported"]
+  expect(checkFacts({ warnings, evidence })).toEqual({ warnings: items.slice(0, 12), warningsOmitted: 4,
+    evidence: [evidence[0], evidence[2]], evidenceOmitted: 1 })
+  expect(checkFacts({})).toEqual({})
+  expect(reviewInput(job, "", "", "", "")).not.toHaveProperty("facts")
+})

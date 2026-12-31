@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { Effect, Fiber } from "effect"
 import { leadTools } from "../lead/server"
 import { prepare, writerLock } from "../lead/schema"
-import { runContinuously } from "../lead/run"
+import { enqueueImports, runContinuously } from "../lead/run"
 import { recorder } from "../measure"
 import { historyPath } from "../measure/history"
 import { Journal } from "../store"
@@ -119,6 +119,80 @@ test("an idle engine takes added work, honors zero, stops one job and preserves 
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
 })
 
+test("the lead can share a file, drain it and keep the cap across restart on an upgraded journal", async () => {
+  const { db, dir, journal } = setup()
+  // Two units share one source. They may also have the same local symbol.
+  writeFileSync(join(dir, "objdiff.json"), JSON.stringify({ units: ["a", "b", "c"].map(name =>
+    ({ name, metadata: { source_path: name === "c" ? "c.cpp" : "a.cpp" } })) }))
+  prepare(db, dir)
+  db.run(`DROP INDEX lead_active;
+    CREATE UNIQUE INDEX lead_file ON lead_target(source) WHERE state='active';
+    ALTER TABLE lead_settings DROP COLUMN per_file`)
+  const previous = client(db)
+  await previous("set_workers", { workers: 0 })
+  expect((await previous("status")).per_file).toBe(1)
+  prepare(db, dir)
+  const call = client(db)
+  expect((await call("status")).per_file).toBe(1)
+  for (const per_file of [0, 1.5, 4])
+    await expect(call("set_workers", { workers: 5, per_file })).rejects.toThrow("per_file")
+  await call("add_targets", { names: ["alpha", { unit: "a", symbol: "shared" }, "beta",
+    { unit: "b", symbol: "shared" }, "gamma"] })
+  const active = () => db.query<{ id: string; symbol: string }, []>(
+    "SELECT id,symbol FROM job WHERE ended IS NULL ORDER BY rowid").all()
+  async function check(expected: string[]) {
+    for (let n = 0; n < 100 && active().length !== expected.length; n++) await Bun.sleep(20)
+    expect(active().map(row => row.symbol)).toEqual(expected)
+  }
+  const fiber = Effect.runFork(runContinuously(db, dir, 5, job => Effect.gen(function* () {
+    const id = journal.start(job)
+    yield* Effect.never.pipe(Effect.ensuring(Effect.sync(() => journal.end(id, "interrupted", {}))))
+  })))
+  try {
+    await check(["alpha", "gamma"])
+    await call("set_workers", { workers: 5, per_file: 2 })
+    await check(["alpha", "gamma", "shared"])
+    await call("set_workers", { workers: 5, per_file: 3 })
+    await check(["alpha", "gamma", "shared", "beta"])
+    await call("set_workers", { workers: 5, per_file: 1 })
+    await call("stop_job", { id: active()[0].id })
+    await check(["gamma", "shared", "beta"])
+    expect((await call("status")).waiting).toBe(1)
+    await call("set_workers", { workers: 5, per_file: 3 })
+    await check(["gamma", "shared", "beta", "shared"])
+    await call("set_workers", { workers: 0 })
+  } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+  prepare(db, dir)
+  expect(await call("status")).toMatchObject({ workers: 0, per_file: 3 })
+})
+
+test("imports and a normal job for one function never overlap at the highest file limit", async () => {
+  const { db, dir, journal } = setup()
+  prepare(db, dir)
+  const call = client(db)
+  await call("set_workers", { workers: 3, per_file: 3 })
+  db.run("UPDATE lead_settings SET scripted=1")
+  await call("add_targets", { names: ["alpha"] })
+  for (const patch of ["first", "second"]) db.run(
+    "INSERT INTO lead_target(unit,symbol,source,imported) VALUES('a','alpha','a.cpp',?)",
+    [JSON.stringify({ patch, note: "import", from: "patches.json" })])
+  let running = 0, peak = 0
+  const order: string[] = []
+  const fiber = Effect.runFork(runContinuously(db, dir, undefined, job => Effect.gen(function* () {
+    const id = journal.start(job)
+    order.push(job.imported?.patch ?? "normal")
+    peak = Math.max(peak, ++running)
+    yield* Effect.sleep(25)
+    running--
+    journal.end(id, "nothing", {})
+  }), true))
+  try {
+    for (let n = 0; n < 100 && (order.length < 3 || running); n++) await Bun.sleep(20)
+    expect(order).toEqual(["first", "second", "normal"])
+    expect(peak).toBe(1)
+  } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+})
+
 test("a refused build wakes the lead without publishing the declined scores", async () => {
   const { db, journal, dir, report } = setup()
   prepare(db, dir)
@@ -157,10 +231,16 @@ test("128 workers can journal while a second connection controls the queue", asy
   clean.push(() => lead.close())
   const call = client(lead)
   expect(await call("add_targets", { count: 128, filter: { min: 90 } })).toEqual({ added: 128 })
+  let closing = 0, concurrent = 0
   const fiber = Effect.runFork(runContinuously(db, dir, 128, (target, _, place, waiting, places) => Effect.gen(function* () {
     const id = journal.start({ ...target, place, places, waiting })
     journal.event(id, "message", { role: "assistant", usage: { input: 1, output: 2 } }, 3)
-    yield* Effect.never.pipe(Effect.ensuring(Effect.sync(() => journal.end(id, "interrupted", {}))))
+    yield* Effect.never.pipe(Effect.ensuring(Effect.gen(function* () {
+      concurrent = Math.max(concurrent, ++closing)
+      yield* Effect.sleep(20)
+      closing--
+      journal.end(id, "interrupted", {})
+    })))
   })))
   try {
     for (let n = 0; n < 50 && (await call("status")).busy < 128; n++) await Bun.sleep(20)
@@ -172,6 +252,8 @@ test("128 workers can journal while a second connection controls the queue", asy
     expect(lead.query(`SELECT count(distinct data->>'$.place') slots,
       sum((data->>'$.places')!=128) wrong FROM event WHERE kind='start'`).get()).toEqual({ slots: 128, wrong: 0 })
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+  expect(concurrent).toBe(128)
+  expect(closing).toBe(0)
 })
 
 test("a symlink uses the same engine lock and combined report", async () => {
@@ -208,6 +290,29 @@ test("restart recovers a former owner's job even when the PID is live", async ()
     expect(await call("status")).toMatchObject({ busy: 0, waiting: 1 })
     expect(await call("job", { id })).toMatchObject({ status: "interrupted", savedScore: 96, ended: expect.any(Number) })
     expect(db.query("SELECT state,job FROM lead_target").get()).toEqual({ state: "waiting", job: null })
+  } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+})
+
+test.skipIf(process.platform !== "linux")("online imports use the owner's queue and cannot change review mode", async () => {
+  const { db, dir, journal } = setup()
+  prepare(db, dir)
+  const imported = { patch: "external change", note: "claimed gain", from: "changes.json" }
+  const pending = [{ ...first, imported }]
+  expect(enqueueImports(db, pending, true)).toBe(false)
+  const seen: unknown[] = []
+  const fiber = Effect.runFork(runContinuously(db, dir, 1, job => Effect.sync(() => {
+    seen.push(job.imported)
+    journal.end(journal.start(job), "nothing", {})
+  }), true))
+  try {
+    const leads = client(db)
+    for (let n = 0; n < 100 && !(await leads("status")).online; n++) await Bun.sleep(10)
+    expect(() => enqueueImports(db, pending, false)).toThrow("--fake")
+    const second = { ...imported, patch: "a different change" }
+    await leads("add_targets", { names: ["alpha"] })
+    expect(enqueueImports(db, [...pending, ...pending, { ...first, imported: second }], true)).toEqual({ added: 2 })
+    for (let n = 0; n < 100 && seen.length < 3; n++) await Bun.sleep(20)
+    expect(seen).toEqual([imported, second, undefined])
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
 })
 
@@ -256,4 +361,96 @@ test("wrong job ids point to real ids and status describes approximate tokens", 
   prepare(db, dir)
   await expect(client(db)("job", { id: "alpha" })).rejects.toThrow("status.running")
   expect(leadTools(db).find(t => t.name === "status")!.description).toContain("about")
+})
+
+test("the lead counts only published search matches, including one interrupted after admission", async () => {
+  const { db, journal, dir } = setup()
+  prepare(db, dir)
+  const id = journal.start(first)
+  journal.accept(id, { status: "passed", score_after: 100, origin: "search", integrated: "revision" })
+  journal.recover(() => false)
+  const next = journal.start(first)
+  journal.end(next, "clue", { check: { status: "rejected", score_after: 100, origin: "search" } })
+  const call = client(db)
+  expect((await call("status")).lastHour.scores.search).toBe(1)
+  expect((await call("job", { id })).origin).toBe("search")
+  expect(journal.searchCount()).toBe(1)
+  expect(journal.status().find(row => row.id === id)).toMatchObject({ origin: "search" })
+})
+
+test("switch conflicts and regressions get one retry with the old patch and no duplicate reservations", async () => {
+  const { db, journal, dir, report } = setup(3)
+  prepare(db, dir)
+  const work = ["a", "b", "c", "unit0", "unit1", "unit2"].map((unit, i) => {
+    const target = { unit, symbol: ["alpha", "beta", "gamma"][i] ?? unit, source: unit + ".cpp" }
+    const job = journal.start(target)
+    journal.end(job, "passed", { check: { status: "passed", score_after: 100, patch: "+old " + unit } })
+    return { job, ...target }
+  })
+  journal.event(work[0].job, "switch", {})
+  for (const [i, row] of work.entries())
+    journal.event(row.job, "integration", { result: { reason: i === 1 ? "made others worse" : i === 2 ? "duplicate" : "conflict" } })
+  const later = journal.start(work[3])
+  journal.end(later, "nothing", {})
+  db.run("INSERT INTO lead_target(unit,symbol,source) VALUES ('unit1','unit1','unit1.cpp')")
+  const history = new Database(historyPath(db))
+  clean.push(() => history.close())
+  const log = recorder(history, work[0].job)
+  const base = { exact: 0, total: 12, matchedBytes: 0, codeBytes: 168, changes: [], report }
+  log.record(null, base)
+  log.record({ ...work[5], patch: "solved" }, { ...base, exact: 1, report: "next",
+    changes: [{ unit: "unit2", symbol: "unit2", before: 91, after: 100 }] })
+  const started: string[] = []
+  for (const workers of [0, 3, 0]) {
+    const fiber = Effect.runFork(runContinuously(db, dir, workers, job => Effect.sync(() => {
+      if (job.retryOf) {
+        expect(journal.history(job)).toContainEqual({ unappliedPatch: "+old " + job.unit })
+        started.push(job.unit)
+      }
+      journal.end(journal.start(job), "nothing", {})
+    })))
+    try {
+      const ready = () => db.query(`SELECT 1 FROM lead_settings WHERE owner=? AND workers=?
+        AND (?=0 OR (SELECT count(*) FROM lead_target WHERE state='done')=3)`).get(process.pid, workers, workers)
+      for (let i = 0; i < 100 && !ready(); i++)
+        await Bun.sleep(20)
+      expect(ready()).toBeTruthy()
+      expect(db.query("SELECT count(*) n FROM lead_target").get()).toEqual({ n: 3 })
+    } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+  }
+  expect(started.sort()).toEqual(["a", "b"])
+})
+
+test("audited tricks and dependent failures wait for an explicit retry, keep the hint, then stay removed", async () => {
+  const { db, journal, dir } = setup()
+  prepare(db, dir)
+  const call = client(db)
+  const a = journal.start(first)
+  const b = journal.start({ unit: "b", symbol: "beta", source: "b.cpp" })
+  const review = { class: "trick", evidence: "Duplicate alias", hint: "Check the field", verdict: "nudge", why: "Forced" }
+  journal.end(a, "clue", { check: { review, patch: "+old" } })
+  journal.end(b, "rejected", {})
+  journal.event(a, "switch", {})
+  journal.event(a, "review", { ...review, correction: true, withdrawn: true })
+  journal.event(b, "integration", { audit: true, result: { reason: "conflict" } })
+  const start = async (requeue: boolean, count: number) => {
+    const fiber = Effect.runFork(runContinuously(db, dir, 0, () => Effect.die("Unexpected worker"), false, requeue))
+    try {
+      for (let i = 0; i < 100 && !db.query("SELECT 1 FROM lead_settings WHERE owner=?").get(process.pid); i++)
+        await Bun.sleep(20)
+      expect(db.query("SELECT owner FROM lead_settings").get()).toEqual({ owner: process.pid })
+      const status = await call("status")
+      expect(status.waiting).toBe(count)
+      expect(status.lastHour.classes).toEqual([{ class: "trick", jobs: 1 }])
+      expect(status.latest.find((row: { id: string }) => row.id === a).class).toBe("trick")
+      expect((await call("job", { id: a })).checks[0]).toMatchObject({ class: "trick", evidence: review.evidence, hint: review.hint })
+    } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+  }
+  await start(false, 0)
+  db.run(`INSERT INTO lead_target(unit,symbol,source,imported) VALUES ('a','alpha','a.cpp','{"from":"old"}')`)
+  await start(true, 3)
+  expect(db.query<{ note: string }, [string]>("SELECT note FROM lead_target WHERE retry_of=?").get(a)?.note)
+    .toContain("Forced Check the field")
+  await call("remove_targets", { names: ["alpha", "beta"] })
+  await start(true, 0)
 })

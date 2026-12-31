@@ -46,6 +46,26 @@ const decision = (verdict: Verdict["verdict"]) => ({
 })
 
 describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
+  test("the scripted worker and reviewer see the same scorer warning, even on a clue without the kit", async () => {
+    const warnings = ["value.txt:3: getter here and raw read of the same object at line 9"]
+    const evidence = ["value.txt:4: declaration order agrees with both offsets"]
+    const open = () => Effect.gen(function* () {
+      const box = yield* sandbox(config)
+      return { ...box, gc: (args: string[], input?: string) => box.gc(args, input).pipe(
+        Effect.map(raw => args[0] === "check" ? JSON.stringify({ ...JSON.parse(raw), warnings, evidence }) : raw)) }
+    }).pipe(Effect.orDie)
+    const seen: unknown[] = []
+    const { exported } = await run([edit("base", "forced"), finish(), edit("forced", "right"), finish(), done()],
+      { ...config, open }, 1, async input => {
+        seen.push(input.facts)
+        return decision(input.after.includes("forced") ? "nudge" : "natural")
+      })
+    expect(seen).toEqual([{ warnings, evidence }, { warnings, evidence }])
+    const answers = exported.answers.filter(a => a.name === "finish").map(a => JSON.parse(a.text))
+    expect(answers).toMatchObject([{ status: "clue", warnings }, { status: "passed", warnings }])
+    expect(exported.checks).toMatchObject([{ warnings, evidence }, { warnings, evidence }])
+  })
+
   test("a nudge sends the same worker back to why, then a natural match wins", async () => {
     const inputs: Parameters<Reviewer>[0][] = []
     const run1 = await run([
@@ -53,7 +73,11 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
       edit("base", "right"), finish(), done()
     ], config, 1, async input => {
       inputs.push(input)
-      return decision(input.after.includes("forced") ? "nudge" : "natural")
+      const forced = input.after.includes("forced")
+      return { classified: true, usage, text: JSON.stringify({
+        class: forced ? "trick" : "supported", lines: forced ? ["forced"] : [],
+        why: "Check the alias.", hint: forced ? "Use one source value." : ""
+      }) }
     })
     expect(inputs.map(i => i.before)).toEqual(["base\n", "base\n"])
     const original = [{ i: 0, kind: "delete", target: "stwu r1, -0x30(r1)", ours: null }]
@@ -63,6 +87,10 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(run1.exported.clues[0].patch).toContain("+forced")
     expect(run1.history[0]).toHaveProperty("clue")
     expect(run1.events("answer")[1].text).toContain("run why")
+    expect(JSON.parse(run1.events("answer")[1].text)).toMatchObject({
+      class: "trick", lines: ["forced"], hint: "Use one source value."
+    })
+    expect(run1.result.check?.review).toMatchObject({ verdict: "natural", class: "supported" })
     expect(run1.exported.messages.filter(m => m.role === "user")).toHaveLength(2)
     expect(run1.exported.reviews.map(r => r.verdict)).toEqual(["nudge", "natural"])
     expect(run1.result.check?.patch).toContain("+right")
@@ -91,6 +119,33 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(events("write-up")[0]).toContain("clue")
     expect(exported.clues[0].patch).toContain("+forced")
   })
+
+  test("a shell command that runs out of time tells the worker what to use", async () => {
+    // The guest `timeout` ends with 124. No need to wait for the real limit.
+    const { events } = await run([call("bash", { command: "exit 124" }), edit("base", "right"), finish(), done()])
+    expect(events("answer")[0]).toMatchObject({ name: "bash", error: false })
+    expect(events("answer")[0].text).toContain("test_variants")
+  })
+
+  test("a shell cannot leave background jobs and a resource failure retries the check with the edit", async () => {
+    const { events, result } = await run([
+      call("bash", { command: "setsid sleep 120 & echo $! > /tmp/background; echo right > value.txt; touch /tmp/fail-check-once" }),
+      call("bash", { command: "test -s /tmp/background && test ! -e /proc/$(cat /tmp/background) && echo reaped" }), finish(), done()
+    ], config, 5)
+    expect(events("answer")[1]).toMatchObject({ text: "reaped\n", error: false })
+    expect(events("check")).toHaveLength(1)
+    expect(result.check?.patch).toContain("+right")
+    expect(result.status).toBe("passed")
+  }, 120000)
+
+  test("a stopped shell also reaps children that left its process group", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const box = yield* sandbox(config)
+      const result = yield* Effect.result(box.exec(["bash", "-c", "setsid sleep 120 & echo $! > /tmp/background; wait"], "", 1))
+      expect(result._tag).toBe("Failure")
+      yield* box.exec(["sh", "-ec", "test -s /tmp/background; test ! -e /proc/$(cat /tmp/background)"])
+    })))
+  }, 120000)
 
   test("an exhausted worker keeps the clean partial, never the forced match", async () => {
     const { result, exported } = await run([
@@ -246,7 +301,7 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
   })
 
   test("write-up timeout ends a hung child and keeps a partial gain", async () => {
-    const { events, result } = await run([edit("base", "stack"), finish(), { waitMs: 1800 }],
+    const { events, result } = await run([edit("base", "stack"), call("finish", { reason: "Done", out_of_ideas: true }), { waitMs: 1800 }],
       { ...config, writeUpMs: 150 })
     expect(result.status).toBe("passed")
     expect(result.check?.score_after).toBe(99)
@@ -386,6 +441,29 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(events("write-up")[0]).toContain("97%")
   })
 
+  test("a later unchecked edit gets a final check even after a saved partial", async () => {
+    const { events, result } = await run([edit("base", "near"), finish(), edit("near", "right"), done(), done(), done()], config, 5)
+    expect(events("check").map(c => c.score_after)).toEqual([97, 100])
+    expect(result.check?.patch).toContain("+right")
+  }, 120000)
+
+  test("a better saved partial appears in the next first message without changing the checkout", async () => {
+    const journal = new Journal(":memory:")
+    try {
+      for (const score of [97.535, 91, 100]) {
+        const previous = journal.start(job)
+        journal.end(previous, "passed", { check: { status: "passed", score_after: score, patch: "earlier-" + score } })
+      }
+      const id = journal.start(job)
+      const result = await Effect.runPromise(work(job, id, journal, config, () => {}, [finish(), done()])
+        .pipe(Effect.provide(AgentHost.layer)))
+      const text = journal.export(id)!.messages.find(m => m.role === "user").content[0].text
+      expect(text).toContain("Best earlier patch, 97.535%, not applied:\nearlier-97.535")
+      expect(text).not.toContain("earlier-91")
+      expect(result.status).toBe("nothing")
+    } finally { journal.db.close() }
+  })
+
   test("two plain replies trigger one reminder, a real check and the same review gate", async () => {
     const { events, result } = await run([edit("base", "forced"), done(), done(), done()],
       config, 1, async () => decision("nudge"))
@@ -410,12 +488,21 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(exported.checks.map(c => c.status)).toEqual(["passed", "nothing"])
   })
 
-  test("a stack-only remainder ends coding immediately", async () => {
-    const { result } = await run([
-      call("edit", { path: "value.txt", old: "base", replacement: "stack" }),
-      call("finish", { reason: "Stack only" }), done()
+  test("a frame-only partial ends coding without another request to close the frame", async () => {
+    const { result, events } = await run([
+      edit("base", "stack"), finish(), done(), done()
     ])
-    expect(result.check?.score_after).toBe(99)
+    expect(events("answer")[1].text).toContain("A getter or a declaration that only closes the frame is a fake match.")
+    expect(events("check").map(c => c.score_after)).toEqual([99])
+    expect(result).toMatchObject({ status: "passed", stoppedBy: "frame-only", check: { score_after: 99 } })
+    expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
+  })
+
+  test("a worker can act on independent evidence before its frame-only turn ends", async () => {
+    const { result } = await run([
+      edit("base", "stack"), finish(), call("read", { path: job.source }), edit("stack", "right"), finish(), done()
+    ])
+    expect(result.check?.score_after).toBe(100)
   })
 
   test("edit and compile failures are distinct in show and export", async () => {
@@ -455,6 +542,20 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(events("write-up")[0]).toContain("Context")
     expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
   })
+
+  test.each(["context", "timeout"])("%s saves an unchecked kept gain exactly once", async stop => {
+    const { events, result } = await run([
+      call("test_variants", { idea: "keep", expect: "better", variants: [
+        { id: "candidate", edits: [{ path: "value.txt", old: "base", new: "near" }] }
+      ] }), call("keep_variant", { test_id: "$candidate" }),
+      ...(stop === "timeout" ? [{ waitMs: 3000 }] : []), done(), done()
+    ], stop === "context" ? { ...config, contextWindow: 1500 } : config, 0.025)
+    expect(result.stoppedBy).toBe(stop)
+    expect(result.status).toBe("passed")
+    expect(result.check?.patch).toContain("+near")
+    expect(events("check")).toHaveLength(1)
+    expect(events("write-up")[0]).toContain("97%")
+  }, 10000)
 
   test("the coding deadline interrupts a command and prompts write-up in the same session", async () => {
     const { result, events } = await run([

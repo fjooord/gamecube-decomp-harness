@@ -5,13 +5,12 @@ A live worker spends model tokens. Start one engine in the repository root on th
 Use the same journal for the entire run.
 
 ```sh
-node_modules/.bin/engine run --db run.sqlite --workers 64
+bun apps/engine/launch.ts run --db run.sqlite --workers 64
 ```
 
 The engine waits when empty. Run it in a persistent terminal.
 Restart with the same game and journal. Omit `--workers` on restart to keep the last setting, including zero.
-On this branch, start `node_modules/.bin/engine measure --db run.sqlite --follow` after the first job starts.
-It supplies new whole-game reports. Until the first report, `game.at` is null and the prepared baseline applies.
+Each worker starts from the latest accepted game. The engine publishes the whole-game report after each integration. Until the first report, `game.at` is null and the prepared baseline applies.
 
 For the lead thread, use this stdio MCP configuration. Replace `/path/to/repo` with the remote checkout.
 
@@ -25,10 +24,18 @@ For the lead thread, use this stdio MCP configuration. Replace `/path/to/repo` w
 ## Keep workers busy
 
 1. Read `status`. Check `online`, `free`, `waiting`, faults and the last report time.
-2. Sample `open_targets` with `{"filter":{"tried":"never","min":90,"sort":"nearest"},"limit":10}`. Spread jobs across files. One file can use only one worker.
+2. Sample `open_targets` with `{"filter":{"tried":"never","min":90,"sort":"nearest"},"limit":10}`. The queue prefers files with fewer workers.
 3. Aim for one waiting target per worker. Add up to `free + workers - waiting` when positive. For example, use `add_targets` with `{"filter":{"tried":"never","min":90},"count":128}`. Broaden the score range if needed.
 4. Call `wait` with the latest `cursor`, `low` set to half the worker count, and `minutes` within the client timeout. Recheck status on return. If eligible work runs out, drain with `set_workers` at zero.
 5. Inspect faults and stalled jobs with `job`. A retry can pause all new starts. Use `stop_job` only for a specific blocked job. Use `remove_targets` for waiting work.
+
+### When there are fewer files than workers
+
+Read `status.per_file`. It starts at 1. Use `set_workers` with `{"workers":64,"per_file":2}` to allow two workers per file.
+Choose 1, 2 or 3. Each function can have only one active job, including imports.
+Changing only `workers` keeps the file limit. Both settings survive restart.
+Lowering the limit lets active jobs finish. A later patch still has to pass the shared build.
+Inspect `lastHour.latestRefused` for conflicts before increasing the limit again.
 
 ## Retry only with new evidence
 
@@ -42,4 +49,5 @@ Never repeat an idea with different wording. Example for `add_targets`:
 
 Close resolved requests with `follow_ups` and their numeric `done` id.
 Report exact functions and matched code today, hourly outcomes and tokens, capacity, queue depth, faults and open requests.
-Count game gains only from the whole-game report. Only Ford starts pull requests for game changes.
+Count game gains only from the whole-game report. `lastHour.scores.search` counts exact matches integrated without a worker conversation.
+Only Ford starts pull requests for game changes.

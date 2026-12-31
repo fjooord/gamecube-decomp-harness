@@ -9,7 +9,7 @@ import { WORKSPACE_SECTIONS, WorkspaceSection } from "@/routing";
 import { EngineTrace } from "../trace/EngineTrace";
 import { EngineProgressPanel } from "./subphases/run/components/progress-panel";
 import { EngineWorkTables } from "./subphases/run/components/work-tables";
-import { activity, buildQueue, codePercent, formatScore, lastHour, signed, stamp, summary, uniqueTargets, type Snapshot } from "./journalSummary";
+import { activity, buildQueue, codePercent, correctionLabel, formatScore, judgeLabel, lastHour, originLabel, signed, stamp, summary, uniqueTargets, verificationLabel, type Snapshot } from "./journalSummary";
 
 const Message = UiSchema.TaggedEnum({
   Search: { text: Schema.String },
@@ -24,11 +24,30 @@ const definition = Html.component({
 });
 
 type Link = (id: string) => string;
+const finishedJobs = (n: number) => num(n) + (n === 1 ? " job finished" : " jobs finished");
 
 function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
   if (!s.lead) return null;
-  const { latest, queued, waiting } = s.lead;
+  const { latest, queued, waiting, waitingImports, batches } = s.lead;
   const hour = lastHour(s);
+  const sources = [
+    hour.imports ? num(hour.imports) + (hour.imports === 1 ? " import" : " imports") : "",
+    hour.rechecks ? num(hour.rechecks) + (hour.rechecks === 1 ? " recheck" : " rechecks") : "",
+  ].filter(Boolean).join(", ");
+  const group = (title: string, entries: typeof batches) => !entries.length ? null :
+    h.details.key(title).class("min-w-0").children(
+      h.summary.class("cursor-pointer text-soft hover:text-fg").children(title + " (" +
+        num(entries.reduce((n, b) => n + b.total, 0)) + " · " +
+        num(entries.reduce((n, b) => n + b.waiting, 0)) + " waiting)"),
+      h.div.class("mt-2 max-h-64 overflow-auto").children(entries.map(b =>
+        h.div.key(b.recheckOf ?? b.importFile!).class("border-t border-line py-1.5 wrap-anywhere").children(
+          b.recheckOf ? h.a.class("underline").attr("href", href(b.recheckOf))
+            .children(s.rows.find(r => r.id === b.recheckOf)?.symbol ?? "Original job") : b.importFile,
+          h.span.class("text-dim").children(" · " + num(b.total) + " total · " + num(b.waiting) + " waiting · " +
+            num(b.active) + " active · " + num(b.done) + " processed" + (b.obsolete ? " · " + num(b.obsolete) + " obsolete" : "") +
+            (b.removed ? " · " + num(b.removed) + " removed" : "")),
+        ))),
+    );
   const targets = (title: string, rows: typeof latest, total?: number) => h.details.key(title).class("min-w-0").children(
     h.summary.class("cursor-pointer text-soft hover:text-fg").children(
       title + " (" + rows.length + (total === undefined ? "" : " of " + num(total)) + ")"),
@@ -36,7 +55,7 @@ function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
       h.div.key(String(t.id)).class("border-t border-line py-1.5 wrap-anywhere").children(
         h.span.class("text-dim").children("#" + t.id + " · " + t.state + " · "),
         t.job ? h.a.class("underline").attr("href", href(t.job)).children(t.symbol) : h.strong.children(t.symbol),
-        h.span.class("text-dim").children(" · " + t.unit),
+        h.span.class("text-dim").children(" · " + t.unit + (t.recheckOf ? " · Patch recheck" : t.importFile ? " · Import · " + t.importFile : "")),
         h.div.class("text-soft").children(t.note || "No note"),
       ))),
   );
@@ -46,14 +65,23 @@ function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
       h.span.class(hour.rate === null ? "text-dim" : hour.rate < 0 ? "text-down" : "text-up")
         .attr("title", "Net change in exact functions in full builds over the last 60 minutes")
         .children(hour.rate === null ? "Full-build rate unavailable" : signed(hour.rate) + " exact functions/h"),
-      h.span.children(num(hour.jobs) + " finished"),
+      hour.rate !== null ? h.span.children(signed(hour.rate - hour.fromImports - hour.fromRechecks - hour.fromSearch - hour.unknown) + " from workers · " +
+        signed(hour.fromImports) + " from imports" + (hour.fromRechecks || hour.rechecks ? " · " + signed(hour.fromRechecks) + " from rechecks" : "") +
+        (hour.fromSearch || hour.searches ? " · " + signed(hour.fromSearch) + " from search" : "") +
+        (hour.unknown ? " · " + signed(hour.unknown) + " unknown" : "")) : null,
+      h.span.children(finishedJobs(hour.jobs) + (sources ? " (" + sources + ")" : "")),
       h.span.children(num(hour.natural) + " natural functions"),
       h.span.children(num(hour.nudges) + " nudges"),
-      h.span.children(num(hour.failed) + " failed or interrupted"),
+      hour.searches ? h.span.children(num(hour.searches) + " solved by search") : null,
+      h.span.children(num(hour.failed) + " failed"),
+      h.span.children(num(hour.interrupted) + " interrupted"),
     ),
     latest.length ? h.div.class("grid gap-2 @min-[650px]:grid-cols-2").children(
-      targets("Latest lead additions", latest),
+      targets("Latest additions", latest),
       waiting ? targets("Waiting targets", queued, waiting) : null,
+      batches ? group("File imports", batches.filter(b => b.importFile)) :
+        waitingImports ? h.span.class("text-dim").children(num(waitingImports) + (waitingImports === 1 ? " queued import" : " queued imports")) : null,
+      batches ? group("Patch rechecks", batches.filter(b => b.recheckOf)) : null,
     ) : null,
   );
 }
@@ -69,7 +97,8 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
       h.tbody.children(rows.map(({ at, job, seq, result }) =>
         h.tr.key(String(seq)).class("row-rhythm-1").children(
           h.td.children(stamp(at) + (!s.afterRun && s.recorded && (!job || jobs.get(job)?.afterRun) ? " · Recorded" : "")),
-          h.td.children(job ? h.a.attr("href", href(job)).class("text-fg hover:underline").children(jobs.get(job)?.symbol ?? "#" + seq) : "Baseline"),
+          h.td.children(job ? h.a.attr("href", href(job)).class("text-fg hover:underline").children(jobs.get(job)?.symbol ?? "#" + seq) : "Baseline",
+            job && jobs.has(job) ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(originLabel(jobs.get(job)!)) : null),
           "reason" in result ? h.td.attr("colspan", "3").class("whitespace-normal break-words text-warn").children(
             result.reason,
             result.declines?.map((c, i) => h.div.key(String(i)).class("text-down")
@@ -90,17 +119,29 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
 }
 
 function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, reviews: boolean) {
+  const gate = (r: Snapshot["rows"][number]) => {
+    const label = judgeLabel(r.judgeClass) || r.verdict || (r.exact ? "No verdict" : "–");
+    if (r.status !== "withdrawn" && !r.hint) return label;
+    return h.details.children(
+      h.summary.class("cursor-pointer text-warn").children(label),
+      r.status === "withdrawn" ? h.div.class("mt-1 text-soft").children(r.reason) : null,
+      r.hint ? h.div.class("mt-1 text-soft").children("Hint · " + r.hint) : null,
+    );
+  };
   const rows = s.rows.filter(r => (!reviews || r.exact || r.verdict) && (r.ended === null || r.ended >= s.since) &&
-    [r.unit, r.symbol, r.source, r.id, r.verdict].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
+    [r.unit, r.symbol, r.source, r.id, r.verdict, r.status, r.judgeClass, judgeLabel(r.judgeClass), originLabel(r)]
+      .join(" ").toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a, b) => Number(Boolean(a.ended)) - Number(Boolean(b.ended)) || b.last - a.last);
   return h.div.class("min-w-0 overflow-auto border border-line bg-card").children(
     h.table.class("min-w-[800px]").children(
       h.thead.children(h.tr.children(["Last event", "Function", "Tests", "Best test", "Saved", "Gate", "Job"].map(label =>
         h.th.key(label).children(label)))),
       h.tbody.children(rows.map(r => h.tr.key(r.id).class("row-rhythm-1").children(
-        h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).class("text-fg underline").children(r.symbol)),
+        h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).class("text-fg underline").children(r.symbol),
+          r.importFile || r.recheckOf || r.searchSolved ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(originLabel(r)) : null),
         h.td.children(num(r.tests)), h.td.children(formatScore(r.best)), h.td.children(formatScore(r.final)),
-        h.td.children(r.verdict || (r.exact ? "No verdict" : "–")), h.td.children(r.ended === null ? r.step : r.status),
+        h.td.class("whitespace-normal wrap-anywhere").children(gate(r)),
+        h.td.class(r.status === "withdrawn" ? "text-warn" : "").children(r.ended === null ? r.step : r.status),
       ))),
     ),
     rows.length ? null : EmptyState(h, { children: "No jobs in this selection." }),
@@ -129,7 +170,7 @@ export const JournalPage = definition.make({
     const job = detail ? s.rows[0] : undefined;
     const href = (id: string) => "/harness/run/attempt/" + encodeURIComponent(id) + "?range=" + journal.range;
     const open = (section: WorkspaceSection, history = false) => Message.Open({ section, history });
-    const { measured, active, finished, saved, checked, models } = summary(s);
+    const { measured, below100, active, finished, saved, checked, models } = summary(s);
     const metric = measured?.latest.result;
     const { pending, reasons } = buildQueue(s);
     const title = WORKSPACE_SECTIONS.find(i => i.id === section)?.label ?? "Harness";
@@ -147,6 +188,7 @@ export const JournalPage = definition.make({
           ) : null,
           measured?.points.length ? h.span.class((model.code ? measured.code : measured.exact) < 0 ? "text-down" : "text-up")
             .children(model.code ? signed(measured.code, 3) + " pp" : signed(measured.exact)) : null,
+          metric && s.judgePending ? h.span.class("text-xs text-warn").children("Not final · judge still checking") : null,
         ),
         h.div.class("flex gap-2").children(choose("Exact", false), choose("Code %", true)),
       ),
@@ -154,8 +196,9 @@ export const JournalPage = definition.make({
         : EmptyState(h, { children: s.state === "unavailable" ? "Build history unavailable." : "No combined build measured yet." }),
       h.div.class("flex flex-wrap items-center gap-3 px-3 py-2 text-[11px] text-dim").children(
         measured ? h.span.children((measured.points.length ? "" : "No builds in range · ") +
-          (s.recorded ? "Run time " : "Measured ") + stamp(measured.latest.at)) : null,
+          (s.recorded || (s.correction && measured.latest.seq <= s.correction.through) ? "Run time " : "Measured ") + stamp(measured.latest.at)) : null,
         measured && s.now - measured.latest.at > 3_600_000 ? h.span.class("text-warn").children("Over an hour old") : null,
+        below100 !== null ? h.span.children(below100.toLocaleString() + " below 100% (includes stack-only differences)") : null,
         h.span.class(pending ? "text-warn" : "text-dim").children(pending === null ? "Queue unknown" : num(pending) + " awaiting build"),
         measured ? h.button.attr("type", "button").class(reasons ? "text-warn hover:underline" : "text-dim hover:underline")
           .on("click", open("harness", true)).children(num(measured.refused.length) + " refused" + (reasons ? " · " + reasons : "")) : null,
@@ -174,7 +217,7 @@ export const JournalPage = definition.make({
       ] });
       if (section === "agents" || section === "trace" || section === "reviews") return [
         ...(s.prompts ?? []).map((p, i) => h.details.key(String(i)).class("border border-line p-3 text-soft").children(
-          h.summary.class("cursor-pointer").children(i ? "Write-up prompt" : "Worker prompt"),
+          h.summary.class("cursor-pointer").children(["Worker prompt", "Write-up prompt", "Reviewer prompt"][i]),
           h.pre.class("whitespace-pre-wrap break-words").children(p))),
         search, jobList(h, s, href, model.text, section === "reviews"),
       ];
@@ -199,8 +242,11 @@ export const JournalPage = definition.make({
           h.div.class("flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2 text-xs text-soft").children(
             h.div.class("flex flex-wrap items-center gap-3").children(
               h.strong.class("text-up").children(num(active.length) + " active"),
+              s.lead?.perFile ? h.span.children("Limit " + num(s.lead.perFile) + " per file") : null,
+              active.some(r => r.importFile) ? h.span.children(num(active.filter(r => r.importFile).length) + " importing") : null,
+              active.some(r => r.recheckOf) ? h.span.children(num(active.filter(r => r.recheckOf).length) + " rechecking") : null,
               models ? h.span.class("text-fg").children(models) : null,
-              h.span.children(num(finished.length) + " finished"),
+              h.span.children(finishedJobs(finished.length)),
               h.span.children(num(checked.length) + " compiler-checked at 100%"),
               s.gate ? h.span.children(num(uniqueTargets(saved)) + " natural") : !measured || s.builds.length <= 1 ? h.span.children("Gate not recorded") : null,
             ), search,
@@ -229,6 +275,17 @@ export const JournalPage = definition.make({
             .children([["all", "All time"], ["day", "Last 24h"], ["today", "Today"], ["hour", "Last hour"]].map(([key, label]) =>
               h.option.key(key!).attr("value", key).children(label))),
         ) : recording ? h.span.class("text-[11px] text-dim").children(activity(s) + recording) : null,
+        s.correction && !detail && (section === "harness" || section === "overview")
+          ? h.div.key("correction").class("border-l-2 border-line2 pl-3 text-xs text-soft").children(correctionLabel(s)) : null,
+        s.verification !== undefined && !detail && (section === "harness" || section === "overview")
+          ? h.details.key("verification").class("min-w-0 text-xs").children(
+            h.summary.class("cursor-pointer " + (s.verification?.blockedAt ? "text-down" : !s.verification || s.verification.failures ? "text-warn" : "text-soft"))
+              .children(verificationLabel(s, measured?.latest.seq)),
+            s.verification?.recent.map(c => h.div.key(String(c.id)).class("mt-1 break-words border-t border-line py-1 text-dim")
+              .children(stamp(c.at) + " · " + (c.manual ? "Manual" : "Automatic") + " · #" + c.build + " · " +
+                c.revision.slice(0, 12) + " · " + c.status + (c.ms ? " · " + (c.ms / 1000).toFixed(1) + "s" : "") +
+                (c.differences ? " · " + c.differences + " differences" : ""))),
+          ) : null,
         content(),
       ),
     );

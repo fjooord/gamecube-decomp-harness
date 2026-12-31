@@ -1,0 +1,590 @@
+import { expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
+import { Effect } from "effect"
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { resolve } from "node:path"
+import { call } from "../fake"
+import { AgentHost } from "../mcp"
+import { sharedGame } from "../measure"
+import { prepareSwitch } from "../measure/switch"
+import { prepare, writerLock } from "../lead/schema"
+import { versionBundle } from "../measure/bundle"
+import { historyPath, readBuilds } from "../measure/history"
+import { verifications, verify } from "../measure/verify"
+import { Reader } from "../view/reader"
+import { Journal } from "../store"
+import { sandbox } from "../sandbox"
+import { work } from "../worker"
+
+const image = process.env.ENGINE_TEST_IMAGE ?? "gc-engine-test"
+const ready = Bun.which("podman") && Bun.spawnSync(["podman", "image", "exists", image]).success
+const job = { symbol: "demo", unit: "demo", source: "value.txt" }
+const config = { image, commandSeconds: 10, model: "script", thinking: "high" as const, contextWindow: 272000 }
+const finish = call("finish", { reason: "Check the result." })
+
+// The two edits each pass alone. Together, 'forced' breaks the other match.
+function fixture(root: string) {
+  const run = (cmd: string[]) => {
+    const result = Bun.spawnSync(cmd, { cwd: root })
+    if (result.exitCode) throw new Error(result.stderr.toString())
+    return result.stdout.toString()
+  }
+  writeFileSync(resolve(root, "score.py"), `import json
+from pathlib import Path
+v = Path('src/value.c').read_text().strip()
+other = Path('src/other.c').read_text().strip()
+scores = [100 if v != 'base' else 90, 100 if other == 'right' and v != 'forced' else 90]
+if v == 'dependent' and other != 'right': scores[0] = 95
+if Path('build/simulate-bug').exists() and not Path('build/GMSJ01/src').exists(): scores[0] = 80
+print(json.dumps(dict(measures=dict(matched_functions=scores.count(100), total_functions=2,
+    matched_code=sum(scores), total_code=200), units=[dict(name="demo", functions=[
+    dict(name=name, fuzzy_match_percent=n) for name,n in zip(["demo","other"],scores)])])))
+`)
+  writeFileSync(resolve(root, "build.ninja"), `rule report
+  command = python3 score.py > $out
+build build/GMSJ01/report.json: report src/value.c src/other.c
+default build/GMSJ01/report.json
+`)
+  run(["sh", "-ec", `
+    git init -q
+    git config core.checkStat minimal; git config core.trustctime false
+    mkdir -p src include libs build/GMSJ01/src build/gc-base/build/GMSJ01
+    echo base > src/value.c; echo base > src/other.c
+    ln -s src/value.c value.txt
+    echo '{}' > objdiff.json
+    printf 'build/\\n.ninja_*\\n' > .gitignore
+    git add -A; git -c user.name=Test -c user.email=test@example.invalid commit -qm base
+    cp -a src include libs value.txt objdiff.json build/gc-base/
+    cp -a build/GMSJ01/src build/gc-base/build/GMSJ01/
+    git rev-parse HEAD >build/gc-base/revision
+    python3 score.py >build/gc-base/report.json
+    touch build/gc-base/like.pickle build/gc-base/inlines.tsv
+  `])
+  return (file: string, text: string) => {
+    writeFileSync(resolve(root, file), text + "\n")
+    const patch = run(["git", "diff"])
+    run(["git", "restore", file])
+    return patch
+  }
+}
+
+test("a snapshot receives only new commits, changed objects and the prepared report", async () => {
+  const root = mkdtempSync("./test-bundle-")
+  const original = resolve(root, "original"), next = resolve(root, "current")
+  try {
+    const prepare = Bun.spawnSync(["sh", "-ec", `
+      mkdir -p original/build/GMSJ01/src original/build/gc-base/build/GMSJ01/src
+      cd original
+      git init -q
+      echo build/ >.gitignore; mkdir src; echo base >src/a.c
+      git add -A; git -c user.name=Test -c user.email=test@example.invalid commit -qm start
+      git rev-parse HEAD >build/gc-base/revision
+      echo old >build/GMSJ01/src/a.o
+      echo static >build/GMSJ01/src/b.o
+      cp -a src build/gc-base/
+      cp build/GMSJ01/src/*.o build/gc-base/build/GMSJ01/src/
+      echo old >build/GMSJ01/report.json; cp build/GMSJ01/report.json build/gc-base/
+    `], { cwd: root })
+    expect(prepare.exitCode).toBe(0)
+    cpSync(original, next, { recursive: true })
+    const commit = Bun.spawnSync(["sh", "-ec", `
+      echo changed >src/a.c
+      git -c user.name=Test -c user.email=test@example.invalid commit -qam update
+      git rev-parse HEAD >build/gc-base/revision
+      echo different >build/GMSJ01/src/a.o; echo new >build/GMSJ01/report.json
+    `], { cwd: next })
+    expect(commit.exitCode).toBe(0)
+    const bundle = await Effect.runPromise(versionBundle(original, next))
+    expect(bundle.bytes.includes("build/GMSJ01/src/b.o")).toBe(false)
+    const apply = () => Bun.spawnSync(bundle.install, { cwd: original, stdin: bundle.bytes })
+    const result = apply()
+    expect(result.stderr.toString()).toBe("")
+    expect(result.stdout.toString()).toBe(readFileSync(resolve(next, "build/gc-base/revision"), "utf8"))
+    for (const [name, value] of [["src/a.c", "changed"], ["build/GMSJ01/src/a.o", "different"],
+      ["build/GMSJ01/src/b.o", "static"], ["report.json", "new"]])
+      expect(readFileSync(resolve(original, "build/gc-base", name), "utf8").trim()).toBe(value)
+    expect(apply().exitCode).not.toBe(0)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test("one writer owns a journal and readers can open it", async () => {
+  const dir = mkdtempSync("./test-writer-")
+  const journal = new Journal(resolve(dir, "test.db"))
+  try {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      yield* writerLock(journal.db)
+      const second = yield* Effect.exit(writerLock(journal.db))
+      expect(second._tag).toBe("Failure")
+      const reader = new Journal(journal.db.filename, true)
+      reader.db.close()
+    })))
+    await Effect.runPromise(Effect.scoped(writerLock(journal.db)))
+  } finally { journal.db.close(); rmSync(dir, { recursive: true }) }
+})
+
+// This kit uses the same commit protocol as the offline evidence tool. It
+// deliberately damages its own checkout so a shared working tree fails the test.
+function factsKit(dir: string) {
+  const kit = resolve(mkdtempSync(resolve(dir, "kit-")))
+  writeFileSync(resolve(kit, "gc"), "")
+  writeFileSync(resolve(kit, "facts.py"), `import json, sys, subprocess
+from pathlib import Path
+r = json.load(sys.stdin)
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+assert git("rev-parse", r["rev"] + "^") == git("rev-parse", "HEAD")
+assert git("show", r["rev"] + "^:src/value.c") == "base"
+current = git("show", r["rev"] + ":src/value.c")
+if current == "forced":
+    assert git("show", "HEAD:src/other.c") == "base"
+else:
+    assert current == "right" and git("show", "HEAD:src/other.c") == "right"
+Path("src/value.c").write_text("damaged")
+print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
+    scoreAfter=100, state="stack only", stackOnly=True, frameOnly=False, exactByPlace=True,
+    orderOnly=False, wrongSlots=[], forms=[], calls=[], compiler=current,
+    alternatives=dict(tried=2, compiled=1, exact=[dict(label="move", change="test", worse=0)], tests=[["move",100]]),
+    relocations=dict(tried=0,exact=[]))))
+`)
+  return kit
+}
+
+test.skipIf(!ready)("a broken or disabled facts kit cannot block review, and partial patches skip it", async () => {
+  const dir = mkdtempSync("./test-evidence-")
+  const game = resolve(mkdtempSync(resolve(dir, "game-")))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(game)
+    const kit = factsKit(dir)
+    for (const [factsTool, value, failed] of [
+      [kit, "right", "measurement"], [kit, "right", "report"], ["false", "right", undefined], [kit, "near", undefined]
+    ] as const) {
+      writeFileSync(resolve(kit, "facts.py"), failed === "report" ? 'print("{}")' : "raise RuntimeError('failed')")
+      const id = j.start(job)
+      const imported = { patch: patch("src/value.c", value), note: "test" }
+      let count = 0
+      const result = await Effect.runPromise(work(job, id, j, { ...config, game, factsTool, imported },
+        () => {}, [], async input => {
+          count++
+          expect(input).not.toHaveProperty("facts")
+          return { text: JSON.stringify({ verdict: "natural", lines: [], why: "clean" }),
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+        }).pipe(Effect.provide(AgentHost.layer)))
+      expect(result.status).toBe("passed")
+      expect(count).toBe(value === "right" ? 1 : 0)
+      expect(j.export(id)!.facts.map(f => f.failed)).toEqual(failed ? [failed] : [])
+    }
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 60000)
+
+test.skipIf(!ready)("a refused combination moves the same worker to the latest copy, then restart repairs a missing build row", async () => {
+  const dir = mkdtempSync("./test-shared-")
+  const base = resolve(mkdtempSync(resolve(dir, "game-")))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(base)
+    const before = readFileSync(resolve(base, "build/gc-base/revision"), "utf8").trim()
+    const head = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, base, image)
+      const { id, snapshot } = yield* shared.dispatch(job)
+      const other = { symbol: "other", unit: "demo", source: "src/other.c" }
+      const second = j.start({ ...other, commit: before })
+      const change = patch(other.source, "right")
+      const checked = { patch: change, status: "passed" as const, score_before: 90, score_after: 100, reasons: [],
+        review: { verdict: "natural" } }
+      const firstBuild = yield* shared.integrate({ ...other, job: second, patch: change }, checked)
+      j.end(second, "passed", {})
+      expect(firstBuild).toMatchObject({ exact: 1 })
+      const newest = shared.latest()
+      expect(newest).not.toBe(before)
+      expect(existsSync(snapshot.game)).toBe(true)
+      const calls: string[] = []
+      let busy = false
+      const open = (game: string) => Effect.gen(function* () {
+        if (busy) throw new Error("The only box is still occupied")
+        busy = true
+        calls.push("open")
+        yield* Effect.addFinalizer(() => Effect.sync(() => { busy = false; calls.push("close") }))
+        return yield* sandbox({ ...config, game }).pipe(Effect.orDie)
+      })
+      const seen: unknown[] = []
+      const result = yield* work(job, id, j, { ...config, shared, ...snapshot, open, factsTool: factsKit(dir) }, () => {}, [
+        call("test_variants", { idea: "first", expect: "match", variants: [
+          { id: "a", edits: [{ path: job.source, old: "base", new: "forced" }] }
+        ] }), call("keep_variant", { test_id: "$a" }), finish,
+        call("bash", { command: "grep -qx right src/other.c && grep -qx forced value.txt" }),
+        call("edit", { path: job.source, old: "forced", replacement: "right" }), finish, { text: "Done" }
+      ], async input => {
+        seen.push(input.facts)
+        return { text: JSON.stringify({ verdict: "natural", lines: [], why: "clean" }),
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+      })
+      expect(seen).toHaveLength(2)
+      for (const facts of seen) expect(facts).toMatchObject({
+        exactByPlace: true, alternatives: { tried: 2, compiled: 1, matches: 1, examples: [{ label: "move", change: "test", worse: 0 }] }
+      })
+      expect(JSON.stringify(seen)).not.toContain('"tests"')
+      expect(result.status).toBe("passed")
+      expect(calls).toEqual(["open", "close", "open", "close"])
+      expect(result.check?.integrated).toBe(shared.latest())
+      const data = j.export(id)!
+      expect(data.job.commit).toBe(before)
+      expect(data.tests[0].commit).toBe(before)
+      expect(data.checks.map(c => c.commit)).toEqual([before, newest])
+      expect(data.facts.map(f => [f.commit, f.report.compiler])).toEqual([[before, "forced"], [newest, "right"]])
+      expect(data.facts[0].report.alternatives.tests).toEqual([["move", 100]])
+      expect(data.versions[0].commit).toBe(newest)
+      expect(data.integrations[0].result.reason).toBe("made others worse")
+      expect(data.integrations[1].result.exact).toBe(2)
+      expect(data.answers[2].text).toContain("made others worse")
+      expect(data.messages.filter(m => m.role === "user")).toHaveLength(2)
+      expect(existsSync(snapshot.game)).toBe(false)
+      const after = yield* shared.checkout
+      expect(after.commit).toBe(shared.latest())
+      expect(readFileSync(resolve(after.game, "build/gc-base/src/value.c"), "utf8")).toBe("right\n")
+      expect(existsSync(resolve(after.game, "build/gc-base/inlines.tsv"))).toBe(true)
+      return after.commit
+    })).pipe(Effect.provide(AgentHost.layer)))
+    // Simulate a kill after the journal transaction but before the projection.
+    const history = new Database(historyPath(j.db))
+    history.run("DELETE FROM build WHERE seq=4")
+    history.close()
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, base, image)
+      expect(shared.latest()).toBe(head)
+      expect(readBuilds(j.db, 0).builds).toHaveLength(4)
+    })))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 300000)
+
+test.skipIf(!ready)("a clean mismatch blocks admission across restarts until a successful manual check", async () => {
+  const dir = mkdtempSync("./test-clean-")
+  const base = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(base)("src/value.c", "right")
+    const check = { patch, status: "passed" as const, score_before: 90, score_after: 100, reasons: [],
+      review: { verdict: "natural" } }
+    const head = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, base, image)
+      const { id } = yield* shared.dispatch(job)
+      yield* shared.integrate({ ...job, job: id, patch }, check)
+      j.end(id, "passed", {})
+      expect(shared.verificationDue()).toBe(true)
+      const marker = resolve(base, "build/simulate-bug")
+      writeFileSync(marker, "break only the clean build")
+      expect((yield* Effect.exit(verify(j.db, base, image, false)))._tag).toBe("Failure")
+      expect(shared.blocked()).toBe(true)
+      rmSync(marker)
+      return shared.latest()
+    })))
+    const history = new Database(historyPath(j.db), { readonly: true })
+    const row = history.query<{ result: string }, []>("SELECT result FROM verification").get()!
+    history.close()
+    expect(JSON.parse(row.result)).toMatchObject({ revision: head, equal: false,
+      differences: [{ unit: "demo", symbol: "demo", before: 100, after: 80 }] })
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, base, image)
+      const { id } = yield* shared.dispatch(job)
+      expect(yield* shared.integrate({ ...job, job: id, patch }, check)).toEqual({ reason: "verification failed" })
+      expect(shared.latest()).toBe(head)
+      yield* verify(j.db, base, image, true)
+      expect(shared.blocked()).toBe(false)
+      expect(shared.verificationDue()).toBe(false)
+    })))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 180000)
+
+test.skipIf(!ready)("import uses no worker session, keeps clues and gates unchecked work at the context limit", async () => {
+  const dir = mkdtempSync("./test-import-")
+  const base = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(base)("src/value.c", "right")
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, base, image)
+      for (const verdict of ["nudge", "unsure"]) {
+        const note = "External edit"
+        const { id, snapshot } = yield* shared.dispatch({ ...job, origin: "import", note })
+        const result = yield* work(job, id, j, { ...config, shared, ...snapshot, imported: { patch, note } },
+          () => {}, [], async input => {
+            expect(input.claim).toBe(note)
+            return { text: JSON.stringify({ verdict, lines: ["right"], why: "Test." }),
+              usage: { input: 3, output: 2, cacheRead: 0, cacheWrite: 0 } }
+          })
+        expect(result.status).toBe(verdict === "nudge" ? "clue" : "passed")
+        const data = j.export(id)!
+        expect(data.job.origin).toBe("import")
+        expect(data.messages).toBeEmpty()
+        expect(data.clues).toHaveLength(verdict === "nudge" ? 1 : 0)
+        expect(data.integrations).toBeEmpty()
+        expect(shared.latest()).toBe(snapshot.commit)
+      }
+      const { id, snapshot } = yield* shared.dispatch(job)
+      const result = yield* work(job, id, j, { ...config, shared, ...snapshot, contextWindow: 1500 }, () => {}, [
+        call("edit", { path: job.source, old: "base", replacement: "right" }), { text: "Done" }, { text: "Done" }
+      ])
+      expect(result.stoppedBy).toBe("context")
+      expect(result.check?.integrated).toBe(shared.latest())
+      expect(j.export(id)!.integrations).toHaveLength(1)
+    })).pipe(Effect.provide(AgentHost.layer)))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 300000)
+
+test.skipIf(!ready)("a three-way merge that absorbs an edit gets a fresh check and review", async () => {
+  const dir = mkdtempSync("./test-recheck-")
+  const base = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(base)
+    const other = { symbol: "other", unit: "demo", source: "src/other.c" }
+    const change = patch(other.source, "right")
+    const combined = change + patch("src/value.c", "right")
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, base, image)
+      const { id, snapshot } = yield* shared.dispatch({ ...job, origin: "import" })
+      const previous = j.start(other)
+      yield* shared.integrate({ ...other, job: previous, patch: change }, {
+        patch: change, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
+      })
+      j.end(previous, "passed", {})
+      const newest = shared.latest()
+      const result = yield* work(job, id, j, { ...config, shared, ...snapshot,
+        imported: { patch: combined, note: "Both changes" } }, () => {}, [])
+      const data = j.export(id)!
+      expect(data.integrations[0].result.reason).toBe("review changed patch")
+      expect(data.checks.map(c => c.commit)).toEqual([snapshot.commit, newest])
+      expect(data.reviews.map(c => c.commit)).toEqual([snapshot.commit, newest])
+      expect(data.reviews[0].patch).toContain("src/other.c")
+      expect(data.reviews[1].patch).not.toContain("src/other.c")
+      expect(result.check?.integrated).toBe(shared.latest())
+      expect(data.integrations[1].result.exact).toBe(2)
+    })).pipe(Effect.provide(AgentHost.layer)))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
+
+test.skipIf(!ready)("the switch reuses a measured prefix, applies corrections and retries only open work", async () => {
+  const dir = mkdtempSync("./test-switch-")
+  const old = mkdtempSync(resolve(dir, "old-"))
+  const next = resolve(dir, "new")
+  const j = new Journal(resolve(dir, "test.db"))
+  const verdicts = resolve(dir, "corrections.json"), plan = resolve(dir, "plan.json")
+  try {
+    const patch = fixture(old)
+    cpSync(old, next, { recursive: true, verbatimSymlinks: true })
+    prepare(j.db, old)
+    const add = (target: typeof job, diff: string) => {
+      const id = j.start(target)
+      j.end(id, "passed", { check: {
+        status: "passed", score_before: 90, score_after: 100, patch: diff, review: { verdict: "natural" }
+      } })
+      return id
+    }
+    const other = { symbol: "other", unit: "demo", source: "src/other.c" }
+    const one = add(other, patch(other.source, "right"))
+    const clue = add(job, patch("src/value.c", "forced"))
+    writeFileSync(verdicts, JSON.stringify([{ job: clue, verdict: "nudge", why: "An extra alias" }]))
+    await Effect.runPromise(prepareSwitch(j, next, image, verdicts, plan))
+    expect(j.export(clue)?.job.status).toBe("passed")
+    const bad = add(job, patch("src/value.c", "forced"))
+    const two = add(job, patch("src/value.c", "right"))
+    const abandoned = j.start(job)
+    j.recover(() => false)
+    const switched = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, next, image, undefined, verdicts, plan)
+      const fresh = yield* shared.checkout
+      expect(readFileSync(resolve(fresh.game, "src/other.c"), "utf8")).toBe("right\n")
+      expect(readFileSync(resolve(fresh.game, "src/value.c"), "utf8")).toBe("right\n")
+      expect(j.db.query("SELECT game FROM lead_settings").get()).toEqual({ game: next })
+      expect(j.export(clue)?.job.status).toBe("clue")
+      expect(j.export(clue)?.clues[0].why).toBe("An extra alias")
+      expect(j.export(abandoned)?.job.status).toBe("interrupted")
+      expect(j.export(bad)?.integrations[0].result.reason).toBe("made others worse")
+      expect(j.export(two)?.result.check.integrated).toBe(shared.latest())
+      expect(readBuilds(j.db, 0).builds.map(b => b.job)).toEqual(["", one, bad, two])
+      return shared.latest()
+    })))
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, next, image, undefined, verdicts, plan)
+      expect(shared.latest()).toBe(switched)
+      expect(j.export(one)?.integrations).toHaveLength(1)
+      expect(j.export(clue)?.clues).toHaveLength(1)
+    })))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
+
+test.skipIf(!ready)("repeat audits withdraw only published nudges and recover a stale projection after a kill", async () => {
+  const dir = mkdtempSync("./test-audit-")
+  const j = new Journal(resolve(dir, "test.db"))
+  const file = resolve(dir, "audit.json"), plan = resolve(dir, "plan.json")
+  const old = resolve(dir, "old.sqlite")
+  try {
+    // Keep one original refusal. Removing the first match would now allow it.
+    const other = { symbol: "other", unit: "demo", source: "src/other.c" }
+    const change = (target: typeof job, patch: string) => {
+      const id = j.start(target)
+      j.end(id, "passed", { check: { status: "passed", score_after: 100, patch, review: { verdict: "natural" } } })
+      return id
+    }
+    const original = mkdtempSync(resolve(dir, "prepared-"))
+    const diff = fixture(original)
+    prepare(j.db, original)
+    const first = change(other, diff(other.source, "right"))
+    const refused = change(job, diff("src/value.c", "forced"))
+    const kept = change(job, diff("src/value.c", "right"))
+    writeFileSync(file, "[]")
+    const open = async (verdicts?: string, prepared?: string) => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, original, image, undefined, verdicts, prepared)
+      return shared.latest()
+    })))
+    const initial = await open(file)
+    const reader = new Reader(j.db)
+    const before = reader.read()
+    const history = new Database(historyPath(j.db))
+    verifications(history).begin(4, initial, false)({ revision: initial, equal: true, differences: [] })
+    history.close()
+    cpSync(historyPath(j.db), old)
+    const audit = [{ job: first, verdict: "nudge", why: "Remove the forced alias", class: "trick",
+      evidence: "Two names for one address", hint: "Check the getter", lines: ["src/other.c:1 right"] }]
+    writeFileSync(file, JSON.stringify(audit))
+    await Effect.runPromise(prepareSwitch(j, original, image, file, plan))
+    expect(j.export(first)?.result.check.integrated).toBeDefined()
+    expect(JSON.parse(readFileSync(plan, "utf8")).rows.map((r: { job: string }) => r.job)).toEqual([kept])
+    const verifying = new Database(historyPath(j.db))
+    const done = verifications(verifying).begin(4, initial, true)
+    try {
+      await expect(open(file, plan)).rejects.toThrow("Finish clean verification")
+      expect(j.export(first)?.result.check.integrated).toBeDefined()
+    } finally {
+      done({ revision: initial, equal: true, differences: [] })
+      verifying.close()
+    }
+    // Force the verifier's first write into the gap between approval and projection.
+    const otherConnection = new Database(historyPath(j.db))
+    otherConnection.run("PRAGMA busy_timeout=0")
+    const event = j.event.bind(j)
+    let locked = false
+    j.event = (...args) => {
+      if (args[1] === "switch") {
+        try { otherConnection.run("BEGIN IMMEDIATE; ROLLBACK") }
+        catch (error) {
+          if (!(error instanceof Error && /locked|busy/i.test(error.message))) throw error
+          locked = true
+        }
+      }
+      event(...args)
+    }
+    const corrected = await open(file, plan).finally(() => { j.event = event; otherConnection.close() })
+    expect(locked).toBe(true)
+    expect(corrected).not.toBe(initial)
+    expect(j.export(first)?.result.check.integrated).toBeUndefined()
+    expect(j.export(first)?.job.status).toBe("clue")
+    expect(j.export(kept)?.result.check.integrated).toBe(corrected)
+    expect(j.export(refused)?.integrations).toHaveLength(1)
+    const next = reader.read(before.cursor)
+    expect(next.instance).not.toBe(before.instance)
+    expect(next.rows.find(r => r.id === first)?.integration).toBeUndefined()
+    expect(next.rows.find(r => r.id === first)?.reason).toBe(audit[0].why)
+    expect(readBuilds(j.db, 0, undefined, 2)).toMatchObject({ beforeCorrection: 2, verification: { covered: 0 } })
+    cpSync(old, historyPath(j.db))
+    expect(readBuilds(j.db, 0, undefined, 2, next.correction?.generation).state).toBe("unavailable")
+    await expect(Effect.runPromise(verify(j.db, original, image, true))).rejects.toThrow("corrected build history")
+    expect(await open()).toBe(corrected)
+    expect(readBuilds(j.db, 0).builds.map(b => b.job)).toEqual(["", kept])
+    expect(await open(file, plan)).toBe(corrected)
+    expect(j.export(first)?.clues).toHaveLength(1)
+    expect(j.db.query("SELECT count(*) n FROM lead_target").get()).toEqual({ n: 0 })
+    expect(j.export(first)?.result.check.review).toMatchObject({ class: "trick", hint: "Check the getter", lines: audit[0].lines })
+    expect(j.history(other)).toContainEqual({ clue: expect.objectContaining({ lines: audit[0].lines }) })
+    expect(j.status().find(r => r.id === first)).toMatchObject({ class: "trick" })
+    writeFileSync(file, JSON.stringify([...audit, { job: kept, verdict: "nudge", why: "Forced register" }]))
+    expect(await open(file)).toBe(readFileSync(resolve(original, "build/gc-base/revision"), "utf8").trim())
+    expect(readBuilds(j.db, 0).builds).toHaveLength(1)
+    expect(j.db.query("SELECT count(*) n FROM lead_target").get()).toEqual({ n: 0 })
+    expect(j.export(first)?.clues).toHaveLength(1)
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
+
+test.skipIf(!ready)("an audit measures later dependencies again and reports a lost match before publication", async () => {
+  const dir = mkdtempSync("./test-dependency-")
+  const game = mkdtempSync(resolve(dir, "base-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  const file = resolve(dir, "audit.json"), plan = resolve(dir, "plan.json")
+  try {
+    const patch = fixture(game)
+    prepare(j.db, game)
+    const ids = ["other", "demo"].map((symbol, i) => {
+      const source = i ? "src/value.c" : "src/other.c"
+      const id = j.start({ ...job, symbol, source })
+      j.end(id, "passed", { check: { status: "passed", score_after: 100,
+        patch: patch(source, i ? "dependent" : "right"), review: { verdict: "natural" } } })
+      return id
+    })
+    writeFileSync(file, "[]")
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file)))
+    writeFileSync(file, JSON.stringify([{ job: ids[0], verdict: "nudge", why: "Unnecessary copy" }]))
+    await Effect.runPromise(prepareSwitch(j, game, image, file, plan))
+    expect(JSON.parse(readFileSync(plan, "utf8")).rows[0]).toMatchObject({ job: ids[1], result: { reason: "target missed" } })
+    expect(j.export(ids[1])?.result.check.integrated).toBeDefined()
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file, plan)))
+    expect(j.export(ids[1])?.result.check.integrated).toBeUndefined()
+    expect(j.export(ids[1])?.job.status).toBe("rejected")
+    expect(readBuilds(j.db, 0).builds[1].result).toMatchObject({ reason: "target missed" })
+    await Effect.runPromise(verify(j.db, game, image, true))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
+
+for (const mode of ["natural", "nudge", "off"]) {
+  test.skipIf(!ready)("search before a worker: " + mode, async () => {
+    const dir = mkdtempSync("./test-search-")
+    const base = mkdtempSync(resolve(dir, "game-"))
+    const j = new Journal(resolve(dir, "test.db"))
+    try {
+      const value = mode === "nudge" ? "forced" : "right"
+      const patch = fixture(base)("src/value.c", value)
+      await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+        const shared = yield* sharedGame(j, base, image)
+        const { id, snapshot } = yield* shared.dispatch(job)
+        const open = (game: string) => Effect.gen(function* () {
+          const box = yield* sandbox({ ...config, game }).pipe(Effect.orDie)
+          return { ...box, exec: (argv: string[], input?: string, seconds?: number) =>
+            argv[0] !== "/opt/gc/search" ? box.exec(argv, input, seconds) :
+              Effect.succeed(JSON.stringify({ status: "matched", score: 100, score_before: 90, patch,
+                edits: [{ path: job.source, old: "base", new: value }], text: "Tried a getter", helped: [] })) }
+        })
+        const result = yield* work(job, id, j, { ...config, shared, ...snapshot, open, search: mode !== "off" },
+          () => {}, mode === "natural" ? [] : [
+            call("read", { path: job.source }),
+            call("edit", { path: job.source, old: "base", replacement: "right" }), finish, { text: "Done" }
+          ], async input => {
+            const forced = input.after.includes("forced")
+            return { text: JSON.stringify({ verdict: forced ? "nudge" : "natural",
+              lines: forced ? ["forced"] : [], why: forced ? "An unnecessary alias." : "A field matches." }),
+              usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }
+          })
+        const data = j.export(id)!
+        expect(result.check?.integrated).toBe(shared.latest())
+        expect(data.searches).toHaveLength(mode === "off" ? 0 : 1)
+        expect(data.integrations).toHaveLength(1)
+        expect(j.searchCount()).toBe(mode === "natural" ? 1 : 0)
+        if (mode === "natural") {
+          expect(data.job.origin).toBe("search")
+          expect(data.messages).toBeEmpty()
+          expect(data.checks[0].origin).toBe("search")
+          expect(data.reviews[0].origin).toBe("search")
+          expect(data.searches[0].solved).toBe(true)
+        } else {
+          expect(data.job.origin).toBeUndefined()
+          expect(data.answers[0].text).toContain("base")
+          if (mode === "nudge") {
+            expect(data.reviews.map(r => r.verdict)).toEqual(["nudge", "natural"])
+            const prompt = data.messages.find(m => m.role === "user").content[0].text
+            expect(prompt).toContain("An unnecessary alias.")
+            expect(prompt).toContain("100%, not applied")
+            expect(prompt).toContain("+forced")
+          }
+        }
+      })).pipe(Effect.provide(AgentHost.layer)))
+    } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+  }, 120000)
+}
