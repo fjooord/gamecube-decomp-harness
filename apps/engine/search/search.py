@@ -5,6 +5,8 @@ It uses no model. It reads /work as it is and never changes it. It prints one JS
 a person would accept, the others have the best try as a hint. Exit 0 is an answer, exit 2 is a wrong call.
 """
 import argparse
+import contextlib
+import ctypes
 import difflib
 import itertools
 import json
@@ -12,6 +14,7 @@ import os
 import queue
 import random
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -20,15 +23,18 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+STARTED = time.monotonic()
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import edits
 import source
 
 TOOLS = Path(os.environ.get("GC_TOOLS", "/opt/gc"))
-WORK = Path("/work")
-# So much of the time is kept for the real check.
-CHECK_SECONDS = 4
+WORK = Path(os.environ.get("GC_WORK", "/work"))
+# So much of the time is kept back, but never more than half of it: a quarter of this to leave out needless edits, half for the
+# real check, a quarter for the answer. The check takes 1 to 1.5 s, and the patch of the longest file 0.7 s.
+KEPT_SECONDS = 4
+UNCHECKED = "the real check did not finish"
 DEEPEST = 5
 # One edit of this cost is as good as it gets.
 NATURAL = 1.2
@@ -51,11 +57,68 @@ class Cannot(Exception):
     """The call is right, but there is nothing to search or the source cannot be read."""
 
 
+class Over(BaseException):
+    """The time is over, or SIGTERM cancelled the call."""
+
+
+class Clock:
+    """The one deadline of the call. The main thread gets `Over` when it comes, whatever it does or waits for, and has a last moment for the answer."""
+
+    def __init__(self, seconds, with_check):
+        kept = min(KEPT_SECONDS if with_check else KEPT_SECONDS / 2, seconds / 2)
+        self.end, self.last = STARTED + seconds, kept / 4
+        self.search_end, self.check_start = self.end - kept, self.end - 3 * self.last
+        self.why, self.done = None, False
+
+    def start(self):
+        for number in (signal.SIGALRM, signal.SIGTERM):
+            signal.signal(number, self.ring)
+        self.wake(self.end - self.last)
+
+    def wake(self, at):
+        signal.setitimer(signal.ITIMER_REAL, max(at - time.monotonic(), 0.001))
+
+    def ring(self, number, _):
+        cancelled = number == signal.SIGTERM
+        if self.done or cancelled and self.why:
+            return
+        self.why = self.why or ("cancelled" if cancelled else "time")
+        self.end = min(self.end, time.monotonic() + self.last)
+        self.wake(self.end)
+        raise Over
+
+    def stop(self):
+        self.done = True
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+def end_children():
+    """Kills all that this command started, the children of children too: `main` makes them ours when their parent ends."""
+    while True:
+        parents = {}
+        for stat in Path("/proc").glob("[0-9]*/stat"):
+            with contextlib.suppress(OSError):
+                parents[int(stat.parent.name)] = int(stat.read_text().rpartition(")")[2].split()[1])
+        mine, new = set(), {os.getpid()}
+        while new:
+            new = {pid for pid, parent in parents.items() if parent in new}
+            mine |= new
+        if not mine:
+            return
+        for pid in mine:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        with contextlib.suppress(ChildProcessError):
+            os.waitpid(-1, 0)
+
+
 class Bench:
     """One `measure` process, which owns one copy of the file."""
 
     def __init__(self, unit, function):
         self.process = subprocess.Popen([TOOLS / "measure", "--unit", unit, "--function", function], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def open(self):
         start = self.read()
         if "error" in start:
             raise (Wrong if start["wrong_call"] else Cannot)(start["error"])
@@ -72,10 +135,6 @@ class Bench:
         self.process.stdin.write(what.encode() + b"\n")
         self.process.stdin.flush()
         return self.read()
-
-    def close(self):
-        self.process.stdin.close()
-        self.process.wait()
 
 
 def distance(m):
@@ -98,12 +157,13 @@ class Node:
 
 
 class Search:
-    def __init__(self, unit, function, seconds, cores):
-        self.start = time.monotonic()
-        self.end = self.start + seconds
+    def __init__(self, unit, function, clock, cores):
+        self.clock, self.end, self.check_start = clock, clock.search_end, clock.check_start
         self.unit, self.function = unit, function
-        with ThreadPoolExecutor(cores) as pool:
-            self.benches = list(pool.map(lambda _: Bench(unit, function), range(cores)))
+        self.root = self.best = None
+        self.benches = [Bench(unit, function) for _ in range(cores)]
+        for bench in self.benches:
+            bench.open()
         self.free = queue.Queue()
         for bench in self.benches:
             self.free.put(bench)
@@ -149,7 +209,7 @@ class Search:
         small = source.cut(self.whole, root, [target, *used])
         self.is_cut = all(list(self.pool.map(lambda b: b.ask("look", self.whole) and b.ask("cut", small)["same"], self.benches)))
         self.frame = self.split(small, parts) if self.is_cut else self.split(self.whole, parts)
-        self.root = Node(parts, (), first)
+        self.best = self.root = Node(parts, (), first)
         self.seen.add(first["code"])
 
     def split(self, data, parts):
@@ -222,7 +282,6 @@ class Search:
     def run(self):
         """Tries every single edit, and then goes on from the best tries. Answers the matches, the most natural one first."""
         nodes = [self.root]
-        self.best = self.root
         while self.left() > 0:
             # Work is ready before the compilers need it: to make the edits of a long function takes a while.
             while self.running < self.ready and nodes and self.left() > 0:
@@ -273,6 +332,8 @@ class Search:
         """Leaves out the edits that the match does not need: the smallest part of the chain that still matches."""
         for size in range(1, len(node.chain)):
             for part in itertools.combinations(node.chain, size):
+                if time.monotonic() > self.check_start:
+                    return node
                 data = self.replay(part)
                 if data is None:
                     continue
@@ -289,11 +350,6 @@ class Search:
             if parts is None:
                 return None
         return parts
-
-    def close(self):
-        self.pool.shutdown()
-        for bench in self.benches:
-            bench.close()
 
 
 def short_name(definition):
@@ -385,9 +441,12 @@ def say(m):
     return what + (f", and {registers}" if registers else "")
 
 
-def tell(out, s, seconds):
+def tell(out, s):
     """The answer as text for a model that goes on."""
-    lines = [f"A search without a model tried {s.tries} small edits in {seconds:.0f} s. Before: {out['before']}."]
+    stopped = {None: "", "time": " The time ended before it was done.", "cancelled": " It was cancelled before it was done."}[out["stopped"]]
+    if not out["before"]:
+        return f"A search without a model did not get to its first try.{stopped}"
+    lines = [f"A search without a model tried {s.tries} small edits in {time.monotonic() - STARTED:.0f} s.{stopped} Before: {out['before']}."]
     if out["status"] == "nothing":
         lines.append("None brought the code nearer.")
     else:
@@ -403,33 +462,56 @@ def tell(out, s, seconds):
 
 
 def search(unit, function, seconds, cores, with_check):
-    started = time.monotonic()
-    out = {"status": "nothing", "unit": unit, "function": function, "before": "", "after": "", "score_before": None, "score": None, "patch": None, "edits": [], "helped": [], "reasons": [], "tries": 0}
+    out = {"status": "nothing", "unit": unit, "function": function, "before": "", "after": "", "score_before": None, "score": None, "patch": None, "edits": [], "helped": [], "reasons": [], "tries": 0, "stopped": None}
+    clock, s = Clock(seconds, with_check), None
+    # All that starts from here keeps its files in this folder, and may be killed before it can remove them.
+    os.environ["TMPDIR"] = tempfile.tempdir = tempfile.mkdtemp(prefix="search-")
     try:
-        s = Search(unit, function, seconds - (CHECK_SECONDS if with_check else 0), cores)
+        clock.start()
         try:
-            answer(s, out, started, with_check)
-        finally:
-            out["tries"] = s.tries
-            s.close()
-    except Cannot as e:
-        out["text"] = f"The search without a model did not run: {e}."
-    return out | {"cores": cores, "ms": round((time.monotonic() - started) * 1000)}
+            s = Search(unit, function, clock, cores)
+            answer(s, out, with_check)
+            finish(s, out)
+        except Cannot as e:
+            out["text"] = f"The search without a model did not run: {e}."
+        except Over:
+            out["stopped"] = clock.why
+            end_children()
+            if s and s.root:
+                best_so_far(s, out)
+            finish(s, out)
+        clock.stop()
+    except Over:
+        # The last moment is over too. What is in `out` is true, but the best patch can be missing.
+        out["stopped"] = clock.why
+        out.setdefault("text", "A search without a model ended before it could write its answer.")
+    finally:
+        clock.stop()
+        end_children()
+        if s:
+            s.pool.shutdown(cancel_futures=True)
+        shutil.rmtree(tempfile.tempdir, ignore_errors=True)
+    return out | {"tries": s.tries if s else 0, "cores": cores, "ms": round((time.monotonic() - STARTED) * 1000)}
 
 
-def answer(s, out, started, with_check):
+def take(s, out, status, node, new, reasons=()):
+    """Makes this node the answer."""
+    old, new = s.whole.decode(), new.decode()
+    out.update(status=status, source=s.path, after=say(node.measured), patch=make_patch(s.path, old, new), edits=make_edits(s.path, old, new), reasons=list(reasons), cost=round(node.cost, 2),
+               helped=[{"edit": e.label, "effect": "", "in_patch": True} for e in node.chain])
+
+
+def answer(s, out, with_check):
     """Runs the search and fills the answer."""
-    old = s.whole.decode()
-
-    def take(status, node, new, reasons=()):
-        new = new.decode()
-        out.update(status=status, source=s.path, after=say(node.measured), patch=make_patch(s.path, old, new), edits=make_edits(s.path, old, new), reasons=list(reasons), cost=round(node.cost, 2),
-                   helped=[{"edit": e.label, "effect": "", "in_patch": True} for e in node.chain])
-
     s.open()
     out["before"] = say(s.root.measured)
     for node in s.run()[:3]:
-        new = tidy(s.whole, s.spans, s.root.parts, node.parts)
+        new, first = tidy(s.whole, s.spans, s.root.parts, node.parts), out["status"] == "nothing"
+        if first:
+            # The time can end in the check. Until it has passed, this is not a match.
+            take(s, out, "refused", node, new, [UNCHECKED])
+            # The answer is ready, so the check can have most of its time.
+            s.clock.wake(s.clock.end - s.clock.last / 4)
         reasons, said = [f"too many edits for one that a person would make: cost {node.cost:.1f}"] if node.cost > TOO_FAR else [], {}
         if not reasons:
             m = s.ask("look", new)
@@ -439,19 +521,32 @@ def answer(s, out, started, with_check):
             said = check(s.unit, s.function, s.path, new, len(s.benches))
             if said["status"] != "passed":
                 reasons = said["reasons"] or [f"the real check says `{said['status']}`"]
-        if not reasons or out["status"] == "nothing":
-            take("refused" if reasons else "matched", node, new, reasons)
-            out.update(score_before=said.get("score_before"), score=said.get("score_after"))
+        if not reasons and not first:
+            take(s, out, "matched", node, new)
+        if not reasons or first:
+            out.update(status="refused" if reasons else "matched", reasons=reasons, score_before=said.get("score_before"), score=said.get("score_after"))
         if not reasons:
             break
-    if out["status"] == "nothing" and s.best is not s.root:
-        take("nearer", s.best, tidy(s.whole, s.spans, s.root.parts, s.best.parts))
+    best_so_far(s, out)
     if out["patch"] and out["score"] is None:
         out["score_before"], out["score"] = score(s.unit, s.function, out["edits"])
+
+
+def best_so_far(s, out):
+    """The best try as the answer, when there is no answer yet."""
+    if out["status"] != "nothing":
+        return
+    node = min(s.hits, key=lambda n: n.cost, default=s.best)
+    if node is not s.root:
+        take(s, out, "refused" if s.hits else "nearer", node, tidy(s.whole, s.spans, s.root.parts, node.parts), [UNCHECKED] if s.hits else [])
+
+
+def finish(s, out):
+    """Adds the edits that helped alone, and the text."""
     mine = {e["edit"] for e in out["helped"]}
-    alone = [n for n in sorted(s.alone, key=lambda n: (n.distance, n.cost)) if n.chain[0].label not in mine]
+    alone = [n for n in sorted(s.alone if s else [], key=lambda n: (n.distance, n.cost)) if n.chain[0].label not in mine]
     out["helped"] += [{"edit": n.chain[0].label, "effect": say(n.measured), "in_patch": False} for n in alone[:MOST_ALONE]]
-    out["text"] = tell(out, s, time.monotonic() - started)
+    out["text"] = tell(out, s)
 
 
 def main():
@@ -462,7 +557,8 @@ def main():
     p.add_argument("--cores", type=int, choices=(1, 2), default=1, help="a hard limit for this command and all that it starts")
     p.add_argument("--no-check", action="store_true", help="leave out the real check. For measurements only")
     a = p.parse_args()
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    PR_SET_CHILD_SUBREAPER = 36
+    ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
     mine = sorted(os.sched_getaffinity(0))
     os.sched_setaffinity(0, random.sample(mine, min(a.cores, len(mine))))
     try:

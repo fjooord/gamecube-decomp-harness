@@ -8,7 +8,7 @@ Matches a function with small source edits and no model, or says how near it cam
 
 | Option | Meaning |
 |---|---|
-| `--seconds 24` | The time for the whole call, the real check included |
+| `--seconds 24` | The time for the whole call, the real check and the answer included. See [The time](#the-time) |
 | `--cores 1` | 1 or 2. A hard limit for the command and all that it starts, the real check too |
 | `--no-check` | Leaves out the real check. For measurements only |
 
@@ -16,16 +16,23 @@ Matches a function with small source edits and no model, or says how near it cam
 
 | Field | Meaning |
 |---|---|
-| `status` | `matched`: `gc check` with real MWCC passed for exactly this patch. `refused`: the code matches, but the check said no or the edits are too many for one that a person would make. `nearer`: no match, but the patch brings the code nearer. `nothing` |
+| `status` | `matched`: `gc check` with real MWCC passed for exactly this patch. `refused`: the code matches, but the check said no or did not finish, or the edits are too many for one that a person would make. `nearer`: no match, but the patch brings the code nearer. `nothing` |
 | `patch`, `edits` | The best change, for `git apply` and for `gc keep --edits` |
 | `score_before`, `score` | From `gc check`, or from `gc test` when the check did not run |
 | `before`, `after` | What differs without and with the patch, in words |
 | `helped` | The edits that helped, in words: first those of the patch (`in_patch`), then others that bring the code nearer alone, each with its `effect` |
 | `reasons` | Why a match is `refused` |
+| `stopped` | `time`: the time ended in the middle of a step. `cancelled`: SIGTERM came. The answer is then the best so far. Else `null` |
 | `text` | All of this as text for a model that goes on with the function |
 | `cost` | How far the patch is from what one writes first. 1 is natural. Each further edit adds its own cost and 1, and above 9 the match is refused |
 
 A match can leave a difference in the stack frame. `after` says so. Exit 0 is an answer. Exit 2 is a wrong call, with `error`.
+
+## The time
+
+One deadline covers every step, from the first compile to the answer. When it comes, the command kills all processes that it started, removes their files and prints the best so far. SIGTERM does the same at once. A match whose real check did not finish is `refused`, never `matched`.
+
+Of the 24 s, the last 4 are kept back: 1 s to leave out needless edits, 2 s for the real check, 1 s for the answer. The check gets 0.75 s of the last one too when the patch is already written. It took 1.0 to 1.5 s for 12 functions on one core, and the patch of the longest file 0.7 s. On a machine with too much other work a check took up to 5.7 s. A match that comes late can then be `refused`. A call of less than 8 s keeps back half of its time in the same parts, so below about 3 s the check often does not finish. `--no-check` keeps back 2 s.
 
 ## How it works
 
@@ -49,7 +56,7 @@ A new edit is one generator in `edits.py`: it yields `Edit(cost, label, patches)
 
 ## Files
 
-`search.py` is the command and the search. `edits.py` makes the edits. `source.py` finds the function, cuts the file and reads types and inline functions. `check.sh` starts the real check on the second `/work`. `measure.blood` and `main.blood` are the program `measure`, which compiles and compares. It uses the modules of [gc](../gc/README.md) and [why](../why/README.md): `image/build.sh` copies them next to it.
+`search.py` is the command and the search. `edits.py` makes the edits. `source.py` finds the function, cuts the file and reads types and inline functions. `check.sh` starts the real check on the second `/work`. `test_edits.py` and `test_command.py` are the tests, and run in the image build. `measure.blood` and `main.blood` are the program `measure`, which compiles and compares. It uses the modules of [gc](../gc/README.md) and [why](../why/README.md): `image/build.sh` copies them next to it.
 
 ## Proof
 

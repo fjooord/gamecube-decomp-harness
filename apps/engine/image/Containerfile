@@ -31,8 +31,8 @@ RUN mkdir -p /opt/search/tree && cd /tmp \
  && curl -fsSL "$TREE_CPP_URL" -o b.zip && echo "$TREE_CPP_SHA256  b.zip" | sha256sum -c && python3 -m zipfile -e b.zip /opt/search/tree
 COPY search /src/search
 RUN cd /src/search && command -v ld.lld && blood test --offline && blood build --offline --release --lto thin -o /opt/measure.bin \
- && install -m 755 search.py check.sh /opt/search/ && install -m 644 edits.py source.py test_edits.py /opt/search/ \
- && cd /opt/search && python3 -m unittest -q test_edits && rm test_edits.py && python3 -m compileall -q .
+ && install -m 755 search.py check.sh /opt/search/ && install -m 644 edits.py source.py test_edits.py test_command.py /opt/search/ \
+ && cd /opt/search && python3 -m unittest -q test_edits test_command && rm test_*.py && python3 -m compileall -q .
 
 FROM docker.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git ninja-build python3 ripgrep \
