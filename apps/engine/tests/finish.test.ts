@@ -29,12 +29,13 @@ test("a new best resets the count, a rejected patch never replaces it", () => {
   expect(state.repeats).toBe(0)
 })
 
-test("one open symbol per source, in file order, with score and stack filters", () => {
+test("both spellings of stack-only stay eligible, one open symbol per source in file order", () => {
   const row = { symbol: "a", unit: "unit", score: 90 }
   const chosen = pick([
-    { ...row, cls: "stack_only" }, { ...row, stack_only: true }, { ...row, score: 89 },
+    { ...row, symbol: "frame", cls: "stack_only" }, { ...row, symbol: "flag", source: "flag.cpp", stack_only: true },
+    { ...row, score: 89, source: "low.cpp" },
     { ...row, score: 100 }, row, { ...row, symbol: "b", source: "unit.cpp" },
     { ...row, symbol: "c", source: "other.cpp" }, { ...row, symbol: "d", source: "last.cpp" }
-  ], new Map([["unit", "unit.cpp"]]), 2, 90, 100)
-  expect(chosen.map(j => j.symbol)).toEqual(["a", "c"])
+  ], new Map([["unit", "unit.cpp"]]), 3, 90, 100)
+  expect(chosen.map(j => j.symbol)).toEqual(["frame", "flag", "c"])
 })

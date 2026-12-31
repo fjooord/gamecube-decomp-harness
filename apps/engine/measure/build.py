@@ -196,8 +196,7 @@ def measure(request):
             if len(keys) != len(targets) or any(
                     before.get((t["unit"], t["symbol"])) != t["score"] for t in targets):
                 raise ValueError("Target list does not match the prepared report")
-            result["targets"] = sum(t["score"] < 100 and not t.get("stack_only")
-                                    and t.get("cls") != "stack_only" for t in targets)
+            result["targets"] = sum(t["score"] < 100 for t in targets)
     result["changes"] = [dict(unit=u, symbol=f, before=v, after=after[u, f])
                          for (u, f), v in before.items() if v != after[u, f]]
     if mode in ("add", "replay"):

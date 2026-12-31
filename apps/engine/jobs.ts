@@ -25,7 +25,7 @@ export function pick(open: typeof functions.Type, sources: Map<string, string>, 
   const files = new Set<string>()
   const selected: Job[] = []
   for (const f of open) {
-    if (f.stack_only || f.cls === "stack_only" || f.score < min || f.score > max || f.score >= 100) continue
+    if (f.score < min || f.score > max || f.score >= 100) continue
     const source = f.source ?? sources.get(f.unit)
     if (!source || files.has(source)) continue
     files.add(source)

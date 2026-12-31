@@ -62,7 +62,8 @@ Run `bun apps/engine/tests/bench-cli.ts` on Linux to measure process counts, mem
 
 ## Choose jobs and run a batch
 
-The selector reads open functions in order, skips stack-only and exact matches, and keeps one function per source.
+The selector reads open functions in order, skips exact matches, and keeps one function per source.
+Functions with only a stack frame difference count as open until the score reaches 100%.
 [gc/proof/open.py](gc/proof/open.py) writes the list of open functions of a prepared game with their classes.
 It resolves missing source paths from the prepared game's `objdiff.json`.
 A jobs file is a JSON array. Each job needs `symbol`, `unit` and repository-relative `source`.
@@ -127,7 +128,8 @@ After three unreadable answers, the engine keeps the patch as `unsure` with reas
 It stays out of combined builds. The journal records each raw answer and its usage as `review-unreadable`.
 The export includes them in `unreadableReviews`. Gateway errors do not count toward the three answers.
 
-After an early partial pass, the worker can continue if more than a third of the budget remains and the difference goes beyond the stack.
+If only the stack frame differs, the worker keeps coding and can use `why` to locate the extra space.
+For other partial passes, the worker can continue if more than a third of the budget remains.
 Two consecutive such passes without a new best end coding. A new best resets the count.
 The engine keeps the best accepted patch through lower scores, resets and interruptions. Only a successful shared build counts as a match.
 When the CLI stops without an accepted finish, the engine sends one reminder. A second stop triggers the final check.
