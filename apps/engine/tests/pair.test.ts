@@ -30,7 +30,7 @@ function setup(j: Journal, second: Reviewer, refuse = false,
   const id = j.start(job)
   const state: Progress = { firstDiff: [], writing: false, deadline: 0, budgetMs: 10, repeats: 0 }
   let published = 0, first: Input | undefined
-  const check = { patch, status: "passed", score_before: 85, score_after: 100, reasons: [] }
+  const check = { patch, status: "passed", parts_measured: true, frame_parts: [], score_before: 85, score_after: 100, reasons: [] }
   const box = { name: "fake", exec: () => Effect.succeed("text"), gc: () => Effect.succeed(JSON.stringify(check)) }
   const { checkFinish } = tools(job, id, j, box, state, async input => {
     first = structuredClone(input)

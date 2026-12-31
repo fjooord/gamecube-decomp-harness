@@ -1,10 +1,11 @@
 import { Schema } from "effect"
 
 const part = { id: Schema.NonEmptyString, file: Schema.NonEmptyString, line: Schema.Int, hunk: Schema.NonEmptyString }
-export const frameParts = Schema.Array(Schema.Struct({ ...part, exact: Schema.Array(Schema.String), moves: Schema.Int }))
+export const frameParts = Schema.Array(Schema.Struct({ ...part, exact: Schema.Array(Schema.String), moves: Schema.Int,
+  same_edit_proved_in: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)) }))
 export type FrameParts = typeof frameParts.Type
 export const measuredParts = Schema.Array(Schema.Struct({
-  ...part, effect: Schema.Literals(["code", "map", "frame", "none", "unproved"]), proves: Schema.Array(Schema.NonEmptyString)
+  ...part, effect: Schema.Literals(["code", "map", "frame", "none", "kept", "unproved"]), proves: Schema.Array(Schema.NonEmptyString)
 }))
 
 // Read answers separately. A missing or malformed answer is a refusal for

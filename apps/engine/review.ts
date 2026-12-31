@@ -114,7 +114,10 @@ export function reviewInput(job: Job, patch: string, claim: string, before: stri
   firstDiff: typeof diffRows.Type = [], facts?: Facts, exactTests: readonly string[] = [], stackOnly?: boolean,
   parts?: FrameParts) {
   const hunk = /^@@ -(\d+).*?\+(\d+)/m.exec(patch.split("+++ b/" + job.source + "\n")[1] ?? patch)
-  return { ...(parts?.length && { frame_parts: parts }), source: job.source, function: job.symbol, patch, claim,
+  const frames = parts?.map(p => p.same_edit_proved_in?.length ? { ...p,
+    evidence: "The same edit is proved by code in " + p.same_edit_proved_in.join(", ") +
+      ". You can cite that fact only if both places do the same job. Explain why." } : p)
+  return { ...(frames?.length && { frame_parts: frames }), source: job.source, function: job.symbol, patch, claim,
     before: excerpt(before, job.symbol, Number(hunk?.[1] ?? 1)),
     after: excerpt(after, job.symbol, Number(hunk?.[2] ?? 1)), firstDiff, stackOnly, ...exactEdits(exactTests), ...(facts && { facts }) }
 }

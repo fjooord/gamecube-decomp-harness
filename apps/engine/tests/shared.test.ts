@@ -25,6 +25,7 @@ import { importJobs } from "../jobs"
 const image = process.env.ENGINE_TEST_IMAGE ?? "gc-engine-test"
 const ready = Bun.which("podman") && Bun.spawnSync(["podman", "image", "exists", image]).success
 const job = { symbol: "demo", unit: "demo", source: "value.txt" }
+const measured = { parts_measured: true, frame_parts: [] }
 const config = { image, commandSeconds: 10, model: "script", thinking: "high" as const, contextWindow: 272000 }
 const finish = call("finish", { reason: "Check the result." })
 
@@ -188,7 +189,7 @@ test.skipIf(!ready)("one cause gains two matches and retains only approved falls
     const patch = fixture(game, true)
     prepare(j.db, game)
     const first = j.start({ ...job, symbol: "other", source: "src/other.c" })
-    const passed = { status: "passed" as const, score_before: 90, score_after: 100, reasons: [], fresh: true, review: { verdict: "natural" } }
+    const passed = { ...measured, status: "passed" as const, score_before: 90, score_after: 100, reasons: [], fresh: true, review: { verdict: "natural" } }
     j.end(first, "passed", { check: { ...passed, patch: patch("src/other.c", "right") } })
     writeFileSync(file, "[]")
     const falls = [{ unit: job.unit, function: "frame", from: 98.3, to: 98.2, bytes: 4 }]
@@ -209,6 +210,8 @@ test.skipIf(!ready)("one cause gains two matches and retains only approved falls
       }
       const edit = patch("src/value.c", "right")
       const candidate = { ...job, job: id, patch: edit }
+      const old = yield* Effect.exit(shared.integrate(candidate, { ...passed, parts_measured: false, commit: original, patch: edit, falls }))
+      expect(old._tag).toBe("Failure")
       const unverified = yield* Effect.exit(shared.integrate(candidate, { ...passed, fresh: false, patch: edit, falls }))
       expect(unverified._tag).toBe("Failure")
       const wrong = yield* Effect.exit(shared.integrate(candidate, { ...passed, patch: edit + "different", falls }))
@@ -464,7 +467,7 @@ for (const change of ["unrelated", "void", "fall", "frame"]) test.skipIf(!ready)
               usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }
             const previous = j.start(other)
             await Effect.runPromise(shared.integrate({ ...other, job: previous, patch: next }, {
-              commit: shared.latest(), patch: next, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
+              ...measured, commit: shared.latest(), patch: next, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
             }))
             j.end(previous, "passed", {})
             parent = shared.latest()
@@ -616,7 +619,7 @@ test.skipIf(!ready)("a refused combination moves the same worker to the latest c
       const other = { symbol: "other", unit: "demo", source: "src/other.c" }
       const second = j.start({ ...other, commit: before })
       const change = patch(other.source, "right")
-      const checked = { commit: shared.latest(), patch: change, status: "passed" as const, score_before: 90, score_after: 100, reasons: [],
+      const checked = { ...measured, commit: shared.latest(), patch: change, status: "passed" as const, score_before: 90, score_after: 100, reasons: [],
         review: { verdict: "natural" } }
       const firstBuild = yield* shared.integrate({ ...other, job: second, patch: change }, checked)
       j.end(second, "passed", {})
@@ -696,7 +699,7 @@ test.skipIf(!ready)("a clean mismatch blocks admission across restarts until a s
   const j = new Journal(resolve(dir, "test.db"))
   try {
     const patch = fixture(base)("src/value.c", "right")
-    const check = { patch, status: "passed" as const, score_before: 90, score_after: 100, reasons: [],
+    const check = { ...measured, patch, status: "passed" as const, score_before: 90, score_after: 100, reasons: [],
       review: { verdict: "natural" } }
     const head = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const shared = yield* sharedGame(j, base, image)
@@ -778,7 +781,7 @@ test.skipIf(!ready)("a three-way merge that absorbs an edit gets a fresh check a
       const { id, snapshot } = yield* shared.dispatch({ ...job, origin: "import" })
       const previous = j.start(other)
       yield* shared.integrate({ ...other, job: previous, patch: change }, {
-        commit: shared.latest(), patch: change, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
+        ...measured, commit: shared.latest(), patch: change, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
       })
       j.end(previous, "passed", {})
       const newest = shared.latest()
@@ -845,6 +848,47 @@ test.skipIf(!ready)("the switch reuses a measured prefix, applies corrections an
     })))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
+
+test.skipIf(!ready)("a correction exposes a new frame vote and queues both readers before readmission", async () => {
+  const dir = mkdtempSync("./test-frame-correction-")
+  const game = mkdtempSync(resolve(dir, "game-")), file = resolve(dir, "audit.json")
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(game)
+    prepare(j.db, game)
+    const save = (symbol: string, source: string, value: string) => {
+      const id = j.start({ ...job, symbol, source })
+      j.end(id, "passed", { check: { status: "passed", score_after: 100, patch: patch(source, value),
+        review: { verdict: "natural" } } })
+      return id
+    }
+    const first = save("other", "src/other.c", "right")
+    const moved = save("demo", "src/value.c", "frame-retry")
+    writeFileSync(file, "[]")
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file)))
+    expect(j.export(moved)!.result.check.integrated).toBeDefined()
+    writeFileSync(file, JSON.stringify([{ job: first, verdict: "nudge", why: "Remove the alias." }]))
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, game, image, undefined, file)
+      expect(j.export(moved)!.result.check.integrated).toBeUndefined()
+      expect(j.export(moved)!.integrations.at(-1).result.reason).toBe("new frame part")
+      const task = j.db.query<{ imported: string }, []>("SELECT imported FROM lead_target WHERE state='waiting'").get()!
+      const imported = JSON.parse(task.imported)
+      const { id, snapshot } = yield* shared.dispatch({ ...job, origin: "import" })
+      let reads = 0
+      const read = async (input: import("../review").Input) => {
+        reads++
+        expect(input.frame_parts).toMatchObject([{ id: "frame-a", evidence: expect.stringContaining("gameLoop") }])
+        return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Same job.",
+          frame_parts: [{ id: "frame-a", fact: "Same receiver and value use.", where: "gameLoop" }] }),
+          usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }
+      }
+      const result = yield* work(job, id, j, { ...config, ...snapshot, shared, imported }, () => {}, [], read, read)
+      expect(reads).toBe(2)
+      expect(result.check?.integrated).toBe(shared.latest())
+    }).pipe(Effect.provide(AgentHost.layer))))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 60000)
 
 test.skipIf(!ready)("an empty repeat audit accepts a new folder without republishing matches", async () => {
   const dir = mkdtempSync("./test-relocate-")
@@ -992,7 +1036,7 @@ for (const change of ["void", "two", "deep"]) test.skipIf(!ready)(
         const publish = (symbol: string, patch: string, details = {}) => Effect.gen(function* () {
           const id = j.start({ ...job, symbol })
           const result = yield* shared.integrate({ ...job, symbol, job: id, patch }, {
-            status: "passed", patch, commit: shared.latest(), score_before: 90, score_after: 100,
+            ...measured, status: "passed", patch, commit: shared.latest(), score_before: 90, score_after: 100,
             reasons: [], review: { verdict: "natural" }, ...details
           })
           expect(result).toHaveProperty("report")
@@ -1050,7 +1094,7 @@ for (const change of ["kept", "lost"]) test.skipIf(!ready)("correction measures 
       const publish = (symbol: string, patch: string, details = {}) => Effect.gen(function* () {
         const id = j.start({ ...job, symbol })
         const result = yield* shared.integrate({ ...job, symbol, job: id, patch }, {
-          status: "passed", patch, commit: shared.latest(), score_before: 90, score_after: 100,
+          ...measured, status: "passed", patch, commit: shared.latest(), score_before: 90, score_after: 100,
           reasons: [], review: { verdict: "natural" }, ...details
         })
         expect(result).toHaveProperty("report")
@@ -1211,7 +1255,7 @@ for (const kind of ["exact", "code right", "size-only repair"]) test.skipIf(!rea
       if (code_right) expect(held(j.db).items[0].second.why).toContain("not exact")
       const previous = j.start(other)
       yield* shared.integrate({ ...other, job: previous, patch: advance }, {
-        commit: shared.latest(), patch: advance, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
+        ...measured, commit: shared.latest(), patch: advance, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
       })
       j.end(previous, "passed", {})
       const moved = shared.latest()
@@ -1271,7 +1315,7 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("code right via " +
         expect(input.patch).toBe(whole)
         previous = j.start(other)
         await Effect.runPromise(shared.integrate({ ...other, job: previous, patch: next }, {
-          commit: shared.latest(), patch: next, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
+          ...measured, commit: shared.latest(), patch: next, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
         }))
         j.end(previous, "passed", {})
         return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Register change." }),
@@ -1358,7 +1402,7 @@ test.skipIf(!ready)("owner allows one frame loss on an exact import across a mov
       const shared = yield* sharedGame(j, game, image, undefined, file)
       const { id, snapshot } = yield* shared.dispatch({ ...job, origin: "import" })
       const advance = patch(other.source, "right")
-      const check = { commit: shared.latest(), patch: advance, status: "passed" as const, score_before: 90, score_after: 100,
+      const check = { ...measured, commit: shared.latest(), patch: advance, status: "passed" as const, score_before: 90, score_after: 100,
         fresh: true, reasons: [], review: { verdict: "natural" } }
       const candidate = { ...other, job: previous, patch: advance }
       expect((yield* Effect.exit(shared.integrate(candidate, { ...check, allow: imported.allow! })))._tag).toBe("Failure")
@@ -1409,7 +1453,7 @@ for (const header of ["wrong-value", "fewer-votes", "unmoved"]) test.skipIf(!rea
         const other = { ...job, symbol: "concurrent", source: "src/concurrent.cpp" }
         const before = shared.latest()
         const incoming = patch("include/repair.h", header) + patch(other.source, "right")
-        const check = { status: "passed" as const, score_before: 90, score_after: 100, reasons: [],
+        const check = { ...measured, status: "passed" as const, score_before: 90, score_after: 100, reasons: [],
           commit: before, review: { verdict: "natural" } }
         const previous = j.start(other)
         const { id } = yield* shared.dispatch(job)

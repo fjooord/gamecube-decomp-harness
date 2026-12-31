@@ -164,7 +164,7 @@ test("a supported repair import that finishes the target gets ordinary whole-pat
     const seen: Input[] = []
     const box = { name: "private", exec: () => Effect.succeed("source"), gc: (args: string[]) => {
       expect(args.slice(-2)).toEqual(["--support", support])
-      return Effect.succeed(JSON.stringify({ status: "passed", patch, score_before: 90, score_after: 100,
+      return Effect.succeed(JSON.stringify({ status: "passed", parts_measured: true, frame_parts: [], patch, score_before: 90, score_after: 100,
         reasons: [], falls, repair: true }))
     } }
     const { checkFinish } = tools(job, id, j, box, {

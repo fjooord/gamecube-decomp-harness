@@ -97,12 +97,39 @@ class CombinedBuild(unittest.TestCase):
                              dict(reason="review changed patch"))
 
     def test_an_extra_frame_part_on_a_new_parent_needs_its_own_review(self):
-        gate = dict(patch="example", status="passed", reasons=[], score_after=100,
+        gate = dict(patch="example", status="passed", reasons=[], score_after=100, parts_measured=True,
                     frame_parts=[dict(id="12345678"), dict(id="34567890")])
         result = self.attempt(report(100, 100), gate=gate, recheck=[], reviewedParts=["12345678"])
         self.assertEqual(result, dict(reason="new frame part"))
         result = self.attempt(report(100, 100), gate=gate, recheck=[], reviewedParts=["12345678", "34567890"])
         self.assertNotIn("reason", result)
+
+    def test_frame_rejection_needs_a_completed_measurement_and_answers_on_the_new_parent(self):
+        gate = dict(status="rejected", score_after=100, patch="example", frame_parts=[],
+                    reasons=["only the stack frame supports this edit: one vote short"])
+        for missing in [gate, dict(gate, parts_measured=False), dict(gate, status="passed", reasons=[])]:
+            self.assertIn("reason", self.attempt(report(100, 100), gate=missing, recheck=[]))
+        measured = dict(gate, parts_measured=True, frame_parts=[dict(id="frame-a")])
+        for mode in ("add", "replay"):
+            self.assertEqual(self.attempt(report(100, 100), gate=measured, recheck=[], mode=mode),
+                             dict(reason="new frame part"))
+        self.assertNotIn("reason", self.attempt(report(100, 100), gate=measured, recheck=[], reviewedParts=["frame-a"]))
+
+    def test_old_checker_or_missing_frame_list_cannot_publish(self):
+        with patch.object(build, "run", return_value=subprocess.CompletedProcess([], 0, "gc check [--parts]")):
+            with self.assertRaisesRegex(RuntimeError, "Update gc"):
+                build.measure({"mode": "start"})
+        gate = dict(status="passed", score_after=100, reasons=[], patch="example")
+        for result in [gate, dict(gate, parts_measured=True), dict(gate, frame_parts=[], parts_measured=False)]:
+            self.assertEqual(self.attempt(report(100, 100), gate=result, recheck=[])["reason"],
+                             "compiler check failed on the current game")
+
+    def test_recheck_a_moved_ordinary_match_during_correction(self):
+        item = dict(unit="a", symbol="same", parent="old-parent", reviewedParts=["frame-a"])
+        with (patch.object(build, "git", return_value="new-parent"), patch.object(build, "prepare"),
+              patch.object(build, "measure", return_value=dict(reason="new frame part")) as measure):
+            self.assertEqual(build.replay([item], []), [dict(reason="new frame part")])
+            measure.assert_called_once_with(dict(item, mode="replay", recheck=[]))
 
     def test_refusals_never_advance_the_baseline(self):
         self.assertEqual(self.attempt(report(100, 100), 1)["reason"], "build failed")

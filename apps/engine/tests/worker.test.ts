@@ -47,6 +47,16 @@ const decision = (verdict: Verdict["verdict"]) => ({
   text: JSON.stringify({ verdict, lines: verdict === "nudge" ? ["forced"] : [], why: "Check the alias." }), usage
 })
 
+test("a legacy checker cannot start a worker, even if it knows --parts", async () => {
+  const j = new Journal(":memory:")
+  try {
+    const open = () => Effect.succeed({ name: "legacy", exec: () => Effect.succeed("gc check [--parts]"),
+      gc: () => Effect.die("The checker must be rejected before the first diff") })
+    await expect(Effect.runPromise(work(job, j.start(job), j, { ...config, open }, () => {}, [])
+      .pipe(Effect.provide(AgentHost.layer)))).rejects.toThrow("Update gc")
+  } finally { j.db.close() }
+})
+
 test("image capabilities control accessor tests, prompt and cumulative check tries across jobs", async () => {
   const j = new Journal(":memory:")
   try {
@@ -66,11 +76,11 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
         gc: (args: string[]) => {
           if (args[0] === "diff") return Effect.succeed(JSON.stringify({ ...job, function: job.symbol, score: 90, rows: [] }))
           checks.push(args)
-          return Effect.succeed(JSON.stringify({ status: "passed", score_before: 90, score_after: 100, patch: "edited", reasons: [],
+          return Effect.succeed(JSON.stringify({ status: "passed", parts_measured: true, frame_parts: [], score_before: 90, score_after: 100, patch: "edited", reasons: [],
             support: "forged", ...(enabled && { falls: [], evidence, fresh: true }) }))
         },
         exec: (argv: string[], input?: string, seconds?: number) => {
-          if (argv[0] === "sh") return Effect.succeed(enabled ? 'accessor\n{"error":"use: gc check [--tries N]"}' : '{"error":"use: gc check"}')
+          if (argv[0] === "sh") return Effect.succeed(enabled ? 'accessor\n{"error":"use: gc check [--parts] parts_measured [--tries N]"}' : '{"error":"use: gc check [--parts] parts_measured"}')
           if (argv[0] === "cat") return Effect.succeed("source")
           probes.push([argv, input, seconds])
           const change = { unit: job.unit, function: job.symbol, from: 90, to: 96, frame_only: false }
@@ -124,7 +134,7 @@ test("only imports accept a bounded lead claim and pass it as one argument", asy
     const calls: string[][] = []
     const box = { name: "import", exec: () => Effect.succeed("source"), gc: (args: string[]) => {
       calls.push(args)
-      return Effect.succeed(JSON.stringify({ status: "passed", score_before: 90, score_after: 100, reasons: [],
+      return Effect.succeed(JSON.stringify({ status: "passed", parts_measured: true, frame_parts: [], score_before: 90, score_after: 100, reasons: [],
         patch: row.patch, evidence: ["Chance 0.35"], support: "forged" }))
     } }
     const { checkFinish } = tools(job, id, j, box, {
@@ -148,7 +158,7 @@ test("a disagreement on code falls blocks review and retries once only on a new 
     for (const [first, moved] of [[[other], false], [[], false], [[{ ...a, to: 89.5 }], false],
       [[{ ...a, from: 90.1 }], false], [[other], true]] as const) {
       const id = j.start(job)
-      const worker = { status: "passed", score_before: 95, score_after: 100, reasons: [], patch: "same", falls: [a] }
+      const worker = { status: "passed", parts_measured: true, frame_parts: [], score_before: 95, score_after: 100, reasons: [], patch: "same", falls: [a] }
       const box = { name: "worker", exec: () => Effect.succeed("text"), gc: () => Effect.succeed(JSON.stringify(worker)) }
       let checks = 0, reviews = 0, refreshed = 0
       const state = { firstDiff: [], writing: false, deadline: 0, budgetMs: 10, repeats: 0, commit: "old" }
@@ -184,7 +194,7 @@ test("only a fresh check of the same patch can authorize falls or supply review 
     const falls = Array.from({ length: 19 }, (_, i) => ({ unit: "demo", function: "frame" + i,
       from: 98.3, to: 98.2, bytes: 4, lost_right_place: i < 3, change: i % 2 ? "frame" : "code" }))
     const evidence = ["The fresh check confirmed the shared cause."]
-    const worker = { status: "passed", score_before: 90, score_after: 100, reasons: [], fresh: true,
+    const worker = { status: "passed", parts_measured: true, frame_parts: [], score_before: 90, score_after: 100, reasons: [], fresh: true,
       patch: "edited", falls: falls.map(f => ({ ...f, to: 98.21 })), evidence: ["forged"] }
     for (const change of [{}, { patch: "different" }, { status: "rejected" }]) {
       const id = j.start(job)

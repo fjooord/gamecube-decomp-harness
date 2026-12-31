@@ -146,6 +146,10 @@ When the scorer supplies `warnings` and `evidence`, each list in the judge's `fa
 The judge also gets the full `falls` list, including the `frame` or `code` change when available.
 Both judges see `frame_parts` first when only the stack supports individual edits.
 This list includes each full hunk from the compiler, outside the evidence limit.
+A repeated edit needs a separate answer at each site supported only by the stack.
+The readers can cite a site in `same_edit_proved_in` if the two sites do the same job.
+Both the worker and the builder require a checker that reports `parts_measured`.
+The engine refuses new submissions without a completed measurement. Old journal entries remain readable.
 Each judge must give an outside fact and its source for each id, or answer `none`.
 An import's support text is a claim to check. It cannot supply that fact.
 When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
@@ -345,6 +349,9 @@ Use the same commands with a fresh backup and the updated verdicts file.
 An audit can withdraw matches, shared repairs and code-right results. It never revives refused patches or earlier clues.
 The engine replays accepted changes in publication order, including saved matches still in write-up.
 A new nudge becomes a clue. Later patches that no longer fit stay out, with individual refusal reasons in the journal.
+On a different parent, an ordinary match must pass the compiler gate again.
+If the checker finds new frame parts, the engine queues the patch as an import for both readers.
+A rejected frame vote needs a completed measurement before an earlier review can cover it.
 On a different parent, a code-right result must pass the compiler gate and stock stack comparison again.
 Its target must still improve without any loss elsewhere. The journal marks a failed replay as `code-right gate failed`.
 On a different parent, a repair must pass the compiler gate again and keep three independent code gains or a repaired size or value.

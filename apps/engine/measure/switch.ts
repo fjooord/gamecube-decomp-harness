@@ -14,11 +14,11 @@ const corrections = Schema.Array(Schema.Struct({
   lines: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)), ...reviewFields
 }))
 const prepared = Schema.Struct({
-  first: Schema.String, base: report,
+  first: Schema.String, base: report, checkedParts: Schema.optionalKey(Schema.Boolean),
   rows: Schema.Array(Schema.Struct({ job: Schema.String, hash: Schema.String, result: outcome }))
 })
 const hash = (data: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(data).digest("hex")
-type Patch = { job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number
+type Patch = { frames: string | null; job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number
   audit: string | null; takeout?: Takeout
   integrated: string | null; review: string | null; falls: string | null; repair: string | null
   permit: string | null; allow?: Approval; codeRight: number | null; parent: string | null; support: string | null; sizes: string | null; gameValues: string | null }
@@ -35,7 +35,7 @@ function plan(db: Database, file: string) {
     const prior = switched(db)
     const exact = db.query<Patch, []>(`
       SELECT j.id job,j.symbol,j.started,j.ended,e.data->>'$.unit' unit,
-        j.result->>'$.check.patch' patch,j.result->>'$.check.review.verdict' verdict,
+        j.result->>'$.check.frame_parts' frames, j.result->>'$.check.patch' patch,j.result->>'$.check.review.verdict' verdict,
         j.result->>'$.check.integrated' integrated,j.result->>'$.check.review' review,
         CASE WHEN j.result->>'$.check.fresh'=1 AND j.result->>'$.check.stack_only'=1
           AND j.result->>'$.check.code_right'=1 AND j.result->>'$.check.integrated' IS NOT NULL THEN 1 END codeRight,
@@ -89,7 +89,7 @@ function plan(db: Database, file: string) {
 
 type Plan = Effect.Success<ReturnType<typeof plan>>
 
-function replay(box: Sandbox, script: string, { patches, first, prefix, prior }: Plan, base: Measurement, file?: string) {
+function replay(box: Sandbox, script: string, { patches, first, prefix }: Plan, base: Measurement, file?: string) {
   return Effect.gen(function* () {
     if (file) {
       const prior = yield* Schema.decodeUnknownEffect(prepared)(yield* readJson(file))
@@ -101,27 +101,22 @@ function replay(box: Sandbox, script: string, { patches, first, prefix, prior }:
         if (!row || row.job !== p.job || row.hash !== hash(p.patch)) break
         saved.push(row.result)
       }
-      if (saved.length > prefix.length) prefix = saved
+      // An older preparation may have carried an exact match across a change of parent unchecked.
+      if (prior.checkedParts && saved.length > prefix.length) prefix = saved
     }
     console.log(`Checking ${prefix.length} prepared results and building ${patches.length - prefix.length} patches`)
     const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "switch",
-      patches: patches.map(({ job, symbol, unit, patch, started, falls, repair, codeRight, parent, support, allow, takeout, sizes, gameValues }) =>
+      patches: patches.map(({ job, symbol, unit, patch, started, frames, falls, repair, codeRight, parent, support, allow, takeout, sizes, gameValues }) =>
         ({ job, symbol, unit, patch, started, codeRight, parent, support, allow, takeout, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair),
+          reviewedParts: (JSON.parse(frames ?? "[]") as { id: string }[]).map(p => p.id),
           facts: [...JSON.parse(sizes ?? "[]"), ...JSON.parse(gameValues ?? "[]")] })), prefix }), 1800)
     const results = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(outcome)))(raw)
     if (results.length !== patches.length) return yield* Effect.fail(new Error("Incomplete switch results"))
-    let parent = base.revision, unchecked = 0
-    const rows = patches.map(({ job, patch, symbol, repair, codeRight, allow, takeout, parent: original }, i) => {
+    return patches.map(({ job, patch, symbol }, i) => {
       const result = results[i]
       if ("reason" in result) console.warn("Not integrated", job, symbol, result.reason)
-      else {
-        if (!repair && !codeRight && !allow && !takeout && original !== parent) unchecked++
-        parent = result.revision
-      }
       return { job, hash: hash(patch), result }
     })
-    if (prior) console.log(`Ordinary matches carried to a new parent without another compiler check: ${unchecked}`)
-    return rows
   })
 }
 
@@ -137,7 +132,7 @@ export const prepareSwitch = Effect.fn("engine.prepareSwitch")(function* (
   const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "start" }))
   const base = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(report))(raw)
   const rows = yield* replay(box, script, work, base, previous)
-  yield* writeJson(out, { first: work.first, base, rows })
+  yield* writeJson(out, { first: work.first, base, rows, checkedParts: true })
   console.log(`Prepared ${rows.filter(r => "report" in r.result).length} patches in ${(Date.now() - start) / 1000}s`)
 }, Effect.scoped)
 
@@ -198,7 +193,7 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
   }
   const rows = yield* replay(box, script, work, base, file)
   if (prior && rows.some(row => "reason" in row.result &&
-      ["invalid report", "incomparable report", "base mismatch", "verification failed"].includes(row.result.reason)))
+      ["invalid report", "incomparable report", "base mismatch", "verification failed", "compiler check failed on the current game"].includes(row.result.reason)))
     return yield* Effect.fail(new Error("Cannot validate the replayed game. Check the refused jobs before applying the audit."))
   const last = rows.findLast(r => "report" in r.result)?.result
   const latest = last && "report" in last ? last : base
@@ -226,13 +221,15 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
       } else if (prior) {
         db.run(`UPDATE job SET status='rejected',result=json_set(json_remove(result,'$.check.integrated','$.origin'),
           '$.stoppedBy',?) WHERE id=?`, [row.result.reason, row.job])
-      } else if (row.result.reason === "review changed patch" && !work.patches[i].takeout) {
+      }
+      if ("reason" in row.result && !work.patches[i].takeout && (row.result.reason === "new frame part" ||
+          (!prior && row.result.reason === "review changed patch"))) {
         const note = "Check and review the remaining changes after merging onto the shared game."
         const { unit, patch, codeRight, allow, support, repair } = work.patches[i]
         db.run(`INSERT INTO lead_target(unit,symbol,source,note,imported)
           SELECT ?,symbol,source,?,? FROM job WHERE id=?`, [unit, note,
           JSON.stringify({ patch, note, from: row.job, code_right: !!codeRight,
-            ...(allow && { allow, support, repair: !!repair }) }), row.job])
+            allow, support, repair: !!repair, reviewFrames: row.result.reason === "new frame part" }), row.job])
       }
     })
     // A retired waiting entry never had a worker job. Restore its original
