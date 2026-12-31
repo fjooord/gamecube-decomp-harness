@@ -206,7 +206,7 @@ pub fn inside(before: Case, after: Case) -> str {
     let state = state_of(y, target)
     match state {
         "same" => { return "All code is that of the original." }
-        "stack only" => { return "All code is that of the original, only the stack frame differs: ${frame_text(before.record, x, after.record, y, target)}." }
+        "stack only" => { return "All code is that of the original, only the stack frame differs. The frame alone proves no source, so stop here without other evidence. Frame: ${frame_text(before.record, x, after.record, y, target)}." }
         "registers" => {
             let a = look_at_picks(after)
             if state_of(x, target) == "registers" {

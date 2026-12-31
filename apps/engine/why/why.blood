@@ -427,7 +427,7 @@ priv fn explain(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process, 
             }
             let other = a.clone()
             if a.state == "order" {
-                if explain_by_force(c, mut other) { a = move other } else { no_single_move(c, mut a) }
+                if explain_by_force(c, mut other) { a = move other } else { explain_order(c, mut a) }
             } else {
                 explain_registers(c, c.record, ours, c.target, [], mut a)
                 if a.proved == .Some(false) && explain_by_force(c, mut other) && other.proved == .Some(true) { a = move other }

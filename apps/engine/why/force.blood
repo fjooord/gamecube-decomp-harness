@@ -204,6 +204,27 @@ priv fn describe_pick(c: Case, p: Place, m: PickMove) -> (str, str, str) {
 /// A choice that the search took, in words, with another one that gives the same code.
 priv struct Taken { value: str, needs: str, edit: str, choice: str, other: str }
 
+/// Gives each wrong block the order of the original as a whole, for code that no single choice brings near: before scheduling, or in the
+/// scheduler itself. In the source, a variable or an inline function makes such an order, by a copy that is gone in the end.
+priv fn take_order(c: Case, g: Goal, p: Place) -> Option<(Taken, Place)> needs { std.sys.Fs, std.sys.Process } {
+    let (places, moved) = find_places(p.code.keys, c.target.keys)
+    let .Some(d) = describe_order(c, places, moved) else { return .None }
+    let lines: Vec<str> = [force_blocks(p.record, places, moved, "o"), force_blocks(p.record, places, moved, "p")]
+    let codes = try { try_all(c, g, p, lines)? } catch { Failed { .. } => { return .None } }
+    let best: Option<u64> = .None
+    let near = p.far
+    for i in 0..codes.len() {
+        let .Made(x) = codes[i] else { continue }
+        let far = measure(g, x, near)
+        if !nearer(far, near) { continue }
+        best = .Some(i)
+        near = far
+    }
+    let .Some(b) = best else { return .None }
+    let next = try { go_on(c, g, p, lines[b])? } catch { Failed { .. } => { return .None } }
+    .Some((Taken { value: d.0, needs: d.1, edit: d.2, choice: "order of instructions", other: "" }, next))
+}
+
 /// Fills the answer from the choices that bring the code to the original. False when none does, or when they explain less than half.
 priv fn explain_by_force(c: Case, mut a: WhyAnswer) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let start = std.sys.Clock.now()
@@ -243,6 +264,14 @@ priv fn explain_by_force(c: Case, mut a: WhyAnswer) -> bool needs { std.sys.Fs, 
         taken.push(Taken { value: d.0, needs: d.1, edit: d.2, choice: match open[b] { .Step(_) | .Strong(_) => "optimizer step", .Move(_) => "order of instructions", .Pick(_) => "register" }, other })
         p = try { go_on(c, g, p, line_of_choice(open[b]))? } catch { Failed { .. } => { break } }
     }
+    let whole = false
+    if from.other == 0 && p.far.order * 2 > from.order {
+        if take_order(c, g, first_place(c, g)) is .Some(x) {
+            whole = true
+            taken = [x.0.clone()]
+            p = x.1.clone()
+        }
+    }
     if taken.is_empty() { return false }
     a.choice = taken[0].choice.clone()
     a.value = taken[0].value.clone()
@@ -273,5 +302,6 @@ priv fn explain_by_force(c: Case, mut a: WhyAnswer) -> bool needs { std.sys.Fs, 
         a.also.push("then the register: ${more.value} needs ${more.original_needs}")
     }
     a.proved = .Some(true)
+    if whole { a.cannot_tell = "Which source gives that order. The proof forces the order of the whole block, not only this code." }
     true
 }

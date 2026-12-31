@@ -9,8 +9,6 @@ namespace gc
 @derive(Show)
 pub struct Failed { why: str, kind: str = "" }
 
-const COMPILE_NS: u64 = 120_000_000_000
-
 pub fn failed_io(e: std.sys.IoError) -> Failed { Failed { why: "${e.path}: ${e.kind.message()}" } }
 
 pub fn command(program: str, move args: Vec<str>, folder: str) -> std.sys.Command {
@@ -127,7 +125,8 @@ pub fn tree_diff(tree: str, files: [str]) -> str needs { std.sys.Process, std.sy
 
 /// Makes `tree` look like `/work`, with a real copy of each of `files` and a real folder around `source`.
 /// The folder of the source must be real: `#include "../os/__os.h"` leaves a linked folder on the side of `/work`.
-pub fn make_tree(tree: str, files: [str], source: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Answers the folders that are real now.
+pub fn make_tree(tree: str, files: [str], source: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let real: Vec<str> = []
     open_folder(tree, "", mut real)?
     open_folder(tree, std.path.parent(source) ?? "", mut real)?
@@ -138,9 +137,10 @@ pub fn make_tree(tree: str, files: [str], source: str) needs { std.sys.Fs } fail
             let _ = std.sys.Fs.copy_file("$WORK/$f", "$tree/$f")?
         }
     }
+    real
 }
 
-priv fn open_folder(tree: str, folder: str, mut real: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn open_folder(tree: str, folder: str, mut real: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     if real.contains(folder) { return }
     if folder != "" { open_folder(tree, std.path.parent(folder) ?? "", mut real)? }
     // A patch can add a folder. Then its parent is real, and git makes the rest.
@@ -165,7 +165,7 @@ priv fn compiler_command(u: Unit, tree: str, real: bool, tools: str) -> std.sys.
         cmd.env = .Some(["MWBLOOD_ARGV0=$stock", "MWBLOOD_SJIS=${if u.sjis { "1" } else { "0" }}", "MWBLOOD_UNSURE=1"])
     }
     cmd.cwd = tree.clone()
-    cmd.timeout_ns = COMPILE_NS
+    cmd.timeout_ns = u.time_ns
     for f in u.flags { cmd.args.push(f.clone()) }
     move cmd
 }
@@ -183,11 +183,13 @@ priv fn run_compiler(u: Unit, tree: str, more: [str], made: str, real: bool, too
             for a in more { cmd.args.push(a.clone()) }
             let run = std.sys.run_bytes(cmd, 0)?
             if run.status == .Code(0) && std.sys.Fs.exists(made)? { return true }
+            if run.timed_out { fail Failed { why: "the compiler took too long" } }
             if run.status == .Code(1) || run.status == .Code(2) { fail Failed { why: compiler_message(run), kind: "compile" } }
         }
         let cmd = compiler_command(u, tree, true, tools)
         for a in more { cmd.args.push(a.clone()) }
         let run = std.sys.run_bytes(cmd, 0)?
+        if run.timed_out { fail Failed { why: "the compiler took too long" } }
         if run.status != .Code(0) || !std.sys.Fs.exists(made)? { fail Failed { why: compiler_message(run), kind: "compile" } }
         false
     } catch {

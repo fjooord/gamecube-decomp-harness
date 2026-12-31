@@ -1,8 +1,8 @@
 /// Where the stack frame of the original has more or less room than ours.
 ///
 /// The compiler gives the places of a function one after the other, from low to high: arguments, variables of pasted functions and
-/// temporaries, then the declared variables with the last one first. A variable that the optimizer removed keeps its place. So the
-/// place of a gap says which source is missing, also when all other code is equal.
+/// temporaries, then the declared variables with the last one first. In a pasted function the last one stands highest. A variable that
+/// the optimizer removed keeps its place. So the place of a gap says which source is missing, also when all other code is equal.
 namespace gc
 
 /// In an answer where declared variables take the room. No other form of the code helps there.
@@ -71,7 +71,7 @@ pub fn slot_changes(r: Record, ours: Code, target: Code) -> Vec<str> {
         if last is .Some(j) && theirs[j] is .Some(x) && x > y {
             let a = slot_name(r, r.slots[j])
             let b = slot_name(r, r.slots[k])
-            return if a == "" || b == "" { [] } else { ["the original has $a above $b, ours below it. A variable that is declared later stands lower"] }
+            return if a == "" || b == "" { [] } else { ["the original has $a above $b, ours below it${order_text(r, r.slots[j].name, r.slots[k].name)}"] }
         }
         last = .Some(k)
     }
@@ -99,6 +99,17 @@ pub fn slot_changes(r: Record, ours: Code, target: Code) -> Vec<str> {
         out.push(if y > place { "the original has ${y - place} bytes more $where: $what" } else { "ours has ${place - y} bytes more $where: $what" })
     }
     out
+}
+
+/// What the order of two variables says about their declarations. The variables of a pasted function get their places the other way round.
+priv fn order_text(r: Record, one: str, two: str) -> str {
+    let a = r.origins.get_view(one)
+    let b = r.origins.get_view(two)
+    if a is .None && b is .None { return ". A variable that is declared later stands lower" }
+    if a is .Some(x) && b is .Some(y) && x.how == "local" && y.how == "local" && x.function == y.function && x.name != y.name {
+        return ". In a pasted function, a variable that is declared later stands higher"
+    }
+    ""
 }
 
 /// A variable right below the room can take it itself.
