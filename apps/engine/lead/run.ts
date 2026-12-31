@@ -9,13 +9,23 @@ import { prepare, sameOwner } from "./schema"
 import { started } from "../agent-home"
 import { Journal } from "../store"
 
-export type Pending = Job & { imported?: { patch: string; note: string; from: string; allow?: Approval; takeout?: Takeout; settledJob?: string; support?: string; repair?: boolean; code_right?: boolean } }
+export type Pending = Job & { imported?: { patch: string; note: string; from: string; allow?: Approval; takeout?: Takeout; settledJob?: string; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; factsRetry?: boolean } }
 type Reservation = Omit<Job, "note" | "retryOf" | "effort"> & {
   effort: Effort | null
   targetId: number; note: string | null; budget: number | null; imported: string | null; retryOf: string | null
 }
 type Slot = { target: number; fiber: Fiber.Fiber<void> }
 const workers = (db: Database) => db.query<{ workers: number }, []>("SELECT workers FROM lead_settings").get()!.workers
+
+// The current job still owns its slot. Queue the same repair behind it once,
+// retaining its private support and approval across restarts.
+export function requeueRepair(db: Database, { unit, symbol, source, imported }: Pending) {
+  if (!imported?.repair || !imported.factsRetry) throw new Error("Expected a repair retry.")
+  db.run(`INSERT INTO lead_target(unit,symbol,source,note,imported,retry_of)
+    SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM lead_target
+      WHERE state='waiting' AND unit=? AND symbol=? AND imported->>'$.patch'=?)`,
+    [unit, symbol, source, imported.note, JSON.stringify(imported), imported.from, unit, symbol, imported.patch])
+}
 
 // An online import only reserves work. The process that owns the shared
 // game performs the same check, review and publication as a batch import.

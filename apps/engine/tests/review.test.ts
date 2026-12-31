@@ -48,7 +48,7 @@ async function assess(facts?: Report, options: { support?: string; evidence?: st
 }
 
 test("a worker cannot grant itself permission to lose a match", async () => {
-  const { answer, requests, data } = await assess()
+  const { answer, requests, data } = await assess(report(fake))
   expect(requests[0]).not.toHaveProperty("allow")
   expect(answer).not.toHaveProperty("allow")
   expect(data.checks[0]).not.toHaveProperty("allow")
@@ -104,7 +104,7 @@ test("the judge sees every dead site beside uses of the same form that affect co
   expect(cleanup.requests[0].facts?.guide?.dead).toContain("That alone is no fake.")
   for (const facts of [report({ ...dead, made: [{ form: "Clock::reset", map: true }] }),
     report({ ...invented, cosmetic: true }), report({ ...invented, complete: false }),
-    report({ ...fake, unmeasuredUsers: true }), { ...report(), edits: { complete: false, rows: [fake, dead] } }])
+    report({ ...fake, unmeasuredUsers: true })])
     expect((await assess(facts)).requests).toHaveLength(1)
 })
 
@@ -166,14 +166,13 @@ test("a single read warning names the affected function when only one effect is 
     .toEqual(["ticks is read once, and without it only the stack differs in tick."])
 })
 
-test("missing, empty or incomplete measurements require an explicit independent review", async () => {
+test("missing, empty or incomplete measurements keep the patch away from both judges", async () => {
   for (const [facts, reason] of [[undefined, "facts tool disabled"], [report(), "empty edit report"],
     [{ ...report(), edits: { complete: false, reason: "time limit", rows: [fake] } }, "time limit"]] as const) {
-    const { requests } = await assess(facts, { evidence: ["Keep the scorer's evidence."] })
-    expect(requests).toHaveLength(1)
-    expect(requests[0].facts?.missing).toBe(`The measurements are missing: ${reason}. Judge every edit without them and pass nothing that you cannot support.`)
-    expect(requests[0].facts?.evidence).toEqual(["Keep the scorer's evidence."])
-    if (facts) expect(requests[0].facts?.edits?.complete).toBe(false)
+    const { requests, answer, data } = await assess(facts, { evidence: ["Keep the scorer's evidence."] })
+    expect(requests).toBeEmpty()
+    expect(data.reviews).toBeEmpty()
+    expect(answer).toMatchObject({ status: "rejected", reasons: ["Missing review facts: " + reason] })
   }
   expect((await assess(report({ without: "stack only" }))).requests[0].facts).not.toHaveProperty("missing")
 })

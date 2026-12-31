@@ -1,4 +1,4 @@
-import { byPlace, checkFacts, forJudge, missing, unsupportedEdits, type Report } from "./facts"
+import { byPlace, checkFacts, forJudge, incomplete, unsupportedEdits, type Report } from "./facts"
 import { Value } from "typebox/value"
 import type { Approval, Takeout } from "./jobs"
 import type { Tool } from "./mcp"
@@ -12,7 +12,7 @@ import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { SharedGame } from "./measure"
 import { annotate, summarize } from "./measure/origin"
-import { assessRepair, codeGains, countGains, differentFalls, missingRepairFacts, allRepaired, repairedFacts } from "./repair"
+import { assessRepair, codeGains, countGains, differentFalls, allRepaired, repairedFacts } from "./repair"
 
 const text = T.String({ minLength: 1 })
 const subject = T.Union([T.Object({ target_stable_key: text }), T.Object({ entity_locator: text })])
@@ -71,7 +71,7 @@ export type Progress = {
   features?: { accessor: boolean; tries: boolean }
   firstDiff: Input["firstDiff"]; stackOnly?: boolean | undefined; commit?: string; refused?: boolean
   writing: boolean; unchecked?: boolean; frameLeft?: boolean; check?: Check; best?: Check; stop?: string
-  reviewing?: boolean; clue?: Verdict & { patch: string }; reviewerError?: string
+  retryRepair?: boolean; reviewing?: boolean; clue?: Verdict & { patch: string }; reviewerError?: string
   budgetMs: number; deadline: number; repeats: number
 }
 
@@ -317,6 +317,14 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const after = yield* box.exec(["cat", "--", job.source])
         const measurement = facts && (yield* facts(result))
         const report = measurement && "scoreAfter" in measurement ? measurement : undefined
+        const failure = report ? incomplete(report) : String(measurement?.failed ?? "facts tool disabled")
+        if (!report || failure) {
+          if (proof) state.retryRepair = true
+          state.refused = true
+          state.check = { ...result, status: "rejected", reasons: ["Missing review facts: " + failure] }
+          journal.event(id, "check", { reason, ...state.check })
+          return state.check
+        }
         if (result.code_right) {
           const reasons = unsupportedEdits(report, result.parts)
           if (reasons.length) {
@@ -327,14 +335,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
             return state.check
           }
         }
-        if (proof && !report) {
-          state.stop = "review-error"
-          state.reviewerError = missingRepairFacts
-          state.check = { ...result, status: "rejected", reasons: [state.reviewerError] }
-          return state.check
-        }
-        const measured = report ? forJudge(report) : { missing: missing(String(measurement?.failed ?? "facts tool disabled")) }
-        const evidence = { ...measured, ...checkFacts(result) }
+        const evidence = { ...forJudge(report), ...checkFacts(result) }
         const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly, result.frame_parts)
         if (allow) input.allow = "The owner allows these falls: " + JSON.stringify(allow) + ". Judge the code by the same rules."

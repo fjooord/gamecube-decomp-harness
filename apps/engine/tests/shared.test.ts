@@ -340,7 +340,7 @@ if r.get("repair"):
     if git("show", r["rev"] + ":src/other.c") in ("sized", "size-only"):
         print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
             scoreAfter=90, nearer=[], farther=[], state="code", stackOnly=False, frameOnly=False, exactByPlace=False,
-            orderOnly=False, wrongSlots=[], forms=[], calls=[], alternatives=dict(tried=0,exact=[]), relocations=dict(tried=0,exact=[]))))
+            orderOnly=False, wrongSlots=[], forms=[], calls=[], edits=dict(complete=True, rows=[dict(complete=True)]), alternatives=dict(tried=0,exact=[]), relocations=dict(tried=0,exact=[]))))
         sys.exit(0)
     assert git("show", r["rev"] + ":include/repair.h") == "shared"
     caller = git("show", r["rev"] + ":src/other.c")
@@ -356,7 +356,8 @@ if r.get("repair"):
     print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
         scoreAfter=95, nearer=[dict(unit="demo", function=name, to=95) for name in ("demo","other","third")],
         farther=farther, state="code", stackOnly=False, frameOnly=False, exactByPlace=False, orderOnly=False,
-        wrongSlots=[], forms=[], calls=[], alternatives=dict(tried=0,exact=[]), relocations=dict(tried=0,exact=[]))))
+        wrongSlots=[], forms=[], calls=[], edits=dict(complete=True, rows=[dict(complete=True)]),
+        alternatives=dict(tried=0,exact=[]), relocations=dict(tried=0,exact=[]))))
     sys.exit(0)
 if current == "forced":
     assert git("show", "HEAD:src/other.c") == "base"
@@ -365,7 +366,7 @@ else:
 Path("src/value.c").write_text("damaged")
 print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
     scoreAfter=100, state="stack only", stackOnly=True, frameOnly=False, exactByPlace=True,
-    orderOnly=False, wrongSlots=[], forms=[], calls=[], compiler=current, affected=r["affected"],
+    orderOnly=False, wrongSlots=[], forms=[], calls=[], compiler=current, affected=r["affected"], edits=dict(complete=True, rows=[dict(complete=True)]),
     alternatives=dict(tried=2, compiled=1, exact=[dict(label="move", change="test", worse=0)], tests=[["move",100]]),
     relocations=dict(tried=0,exact=[]))))
 `)
@@ -392,7 +393,28 @@ test.skipIf(!ready)("exact matches send every affected function and both scores 
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 30000)
 
-test.skipIf(!ready)("two incomplete repair measurements cause a named engine fault before review", async () => {
+test.skipIf(!ready)("an incomplete exact report gets one fresh box before the judges see it", async () => {
+  const dir = mkdtempSync("./test-facts-retry-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(":memory:")
+  try {
+    const patch = fixture(game)("src/value.c", "forced")
+    const id = j.start(job)
+    const kit = factsKit(dir), tool = resolve(kit, "facts.py")
+    writeFileSync(tool, readFileSync(tool, "utf8").replace("compiler=current,",
+      'box=Path("/etc/hostname").read_text(), compiler=current,').replace("affected=r[\"affected\"], edits=dict(complete=True,",
+      'affected=r["affected"], edits=dict(complete=r["attempt"] == 2, reason="time limit",'))
+    const result = await Effect.runPromise(work(job, id, j, { ...config, game, factsTool: kit,
+      imported: { patch, note: "retry" } }, () => {}, []).pipe(Effect.provide(AgentHost.layer)))
+    expect(result.status).toBe("passed")
+    const { facts, reviews } = j.export(id)!
+    expect(facts).toMatchObject([{ attempt: 1, failed: "time limit" }, { attempt: 2, report: { edits: { complete: true } } }])
+    expect(facts[0].report.box).not.toBe(facts[1].report.box)
+    expect(reviews).toHaveLength(1)
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 30000)
+
+test.skipIf(!ready)("a repair with two incomplete measurements goes back into the queue only once", async () => {
   const dir = mkdtempSync("./test-repair-facts-")
   const game = mkdtempSync(resolve(dir, "game-"))
   const j = new Journal(resolve(dir, "test.db"))
@@ -407,12 +429,21 @@ test.skipIf(!ready)("two incomplete repair measurements cause a named engine fau
       note: "shared edit", repair: true, support: "Compare the four callers." }
     const result = await Effect.runPromise(work(target, id, j, { ...config, game, factsTool: kit, imported },
       () => {}, []).pipe(Effect.provide(AgentHost.layer), Effect.result))
-    expect(result._tag).toBe("Failure")
+    expect(result._tag).toBe("Success")
     const data = j.export(id)!
     expect(data.facts).toMatchObject([1, 2].map(attempt => ({ attempt, incomplete: true, failed: "falls",
       differences: ["demo / fall0", "demo / fall1", "demo / fall2"] })))
-    expect(data.job.status).toBe("failed")
-    expect(data.result.error).toContain("Engine fault")
+    expect(data.job.status).toBe("rejected")
+    expect(data.result.check.reasons[0]).toContain("inconsistent falls")
+    const next = j.db.query<{ imported: string }, []>("SELECT imported FROM lead_target WHERE state='waiting'").get()!
+    const retry = JSON.parse(next.imported)
+    expect(retry).toEqual({ ...imported, from: id, factsRetry: true })
+    j.db.run("UPDATE lead_target SET state='active'")
+    const second = j.start(target)
+    await Effect.runPromise(work(target, second, j, { ...config, game, factsTool: kit, imported: retry },
+      () => {}, []).pipe(Effect.provide(AgentHost.layer)))
+    expect(j.export(second)!.facts).toHaveLength(2)
+    expect(j.db.query("SELECT * FROM lead_target WHERE state='waiting'").get()).toBeNull()
     expect(data.reviews).toBeEmpty()
     expect(data.integrations).toBeEmpty()
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
@@ -439,7 +470,8 @@ test.skipIf(!ready)("a repair measurement fault belongs to the child and leaves 
       expect(result.check?.score_after).toBe(95)
       expect(result.check?.integrated).toBeUndefined()
       expect(j.export(id)!.answers.find(a => a.name === "finish")?.error).toBe(false)
-      const child = j.db.query<{ id: string }, []>("SELECT id FROM job WHERE status='failed'").get()!
+      const child = j.db.query<{ id: string }, []>("SELECT id FROM job WHERE status='rejected'").get()!
+      expect(j.db.query("SELECT retry_of FROM lead_target WHERE state='waiting'").get()).toEqual({ retry_of: child.id })
       expect(j.export(child.id)!.facts).toMatchObject([1, 2].map(attempt => ({ attempt, failed: "falls" })))
     })).pipe(Effect.provide(AgentHost.layer)))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
@@ -576,7 +608,7 @@ for (const [mode, sized] of [["worker", false], ["import", false], ["worker", tr
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
 
-test.skipIf(!ready)("a broken or disabled facts kit cannot block review, and partial patches skip it", async () => {
+test.skipIf(!ready)("a broken kit retries in a fresh box, disabled facts prevent review and partial patches skip it", async () => {
   const dir = mkdtempSync("./test-evidence-")
   const game = resolve(mkdtempSync(resolve(dir, "game-")))
   const j = new Journal(resolve(dir, "test.db"))
@@ -584,7 +616,7 @@ test.skipIf(!ready)("a broken or disabled facts kit cannot block review, and par
     const patch = fixture(game)
     const kit = factsKit(dir)
     for (const [factsTool, value, failed] of [
-      [kit, "right", "measurement"], [kit, "right", "report"], [kit, "right", "timeout"],
+      [kit, "right", "measurement (exit 1)"], [kit, "right", "report"], [kit, "right", "timeout"],
       [resolve(dir, "missing"), "right", "installation"], ["false", "right", undefined], [kit, "near", undefined]
     ] as const) {
       writeFileSync(resolve(kit, "facts.py"), failed === "report" ? 'print("{}")'
@@ -593,15 +625,15 @@ test.skipIf(!ready)("a broken or disabled facts kit cannot block review, and par
       const imported = { patch: patch("src/value.c", value), note: "test" }
       let count = 0
       const result = await Effect.runPromise(work(job, id, j, { ...config, game, factsTool, imported },
-        () => {}, [], async input => {
+        () => {}, [], async () => {
           count++
-          expect(input.facts?.missing).toBe(`The measurements are missing: ${failed ?? "facts tool disabled"}. Judge every edit without them and pass nothing that you cannot support.`)
           return { text: JSON.stringify({ verdict: "natural", lines: [], why: "clean" }),
             usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
         }).pipe(Effect.provide(AgentHost.layer)))
-      expect(result.status).toBe("passed")
-      expect(count).toBe(value === "right" ? 1 : 0)
-      expect(j.export(id)!.facts.map(f => f.failed)).toEqual(failed ? [failed] : [])
+      expect(result.status).toBe(value === "right" ? "rejected" : "passed")
+      if (value === "right") expect(result.check?.reasons[0]).toContain(failed ?? "facts tool disabled")
+      expect(count).toBe(0)
+      expect(j.export(id)!.facts.map(f => f.failed)).toEqual(failed ? [failed, failed] : [])
     }
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 60000)
@@ -1375,7 +1407,7 @@ test.skipIf(!ready)("code right ignores a false frame hint, requires undo eviden
         expect(shared.latest()).toBe(snapshot.commit)
         expect(j.export(id)!.reviews).toHaveLength(["unsure", "nudge"].includes(mode) ? 1 : 0)
         if (mode === "wrong diff") expect(result.check?.reasons.join(" ")).toContain("Stock MWCC")
-        if (mode === "disabled") expect(result.check?.reasons.join(" ")).toContain("complete measurement")
+        if (mode === "disabled") expect(result.check?.reasons.join(" ")).toContain("facts tool disabled")
         if (mode === "untagged") expect(result.check?.code_right).toBeUndefined()
       }
     })).pipe(Effect.provide(AgentHost.layer)))

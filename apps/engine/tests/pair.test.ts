@@ -7,6 +7,7 @@ import { held, settle } from "../held"
 import { sameEdits } from "../pair"
 import { verdictSchema } from "../review-cli"
 import type { Input, Reviewer } from "../review"
+import { scriptedFacts } from "../fake"
 import { Journal } from "../store"
 import { tools, type Progress } from "../tools"
 import { Reader } from "../view/reader"
@@ -36,6 +37,7 @@ function setup(j: Journal, second: Reviewer, refuse = false,
     first = structuredClone(input)
     return answer("Opus reason", refuse, frames?.answers)
   }, () => {}, {
+    facts: scriptedFacts,
     // The worker's own check omits all parts. Only the private checker sees them.
     ...(frames && { verifyMatch: true, recheckPatch: () => Effect.succeed(JSON.stringify({
       ...check, frame_parts: frames.parts ?? [part, another], evidence: ["a".repeat(3000)]
