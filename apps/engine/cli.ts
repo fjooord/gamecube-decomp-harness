@@ -7,7 +7,10 @@ import { fixture, scripted } from "./fake"
 import { imports, jobs, readJson, selectJobs, writeJson } from "./jobs"
 import { AgentHost } from "./mcp"
 import { contextFor } from "./model"
-import { sharedGame, writerLock } from "./measure"
+import { sharedGame } from "./measure"
+import { prepare, writerLock } from "./lead/schema"
+import { runContinuously } from "./lead/run"
+import { serveLead } from "./lead/server"
 import { queue, type Job } from "./queue"
 import { defaultReviewer } from "./review"
 import { ownerAlive, sweep } from "./sandbox"
@@ -22,7 +25,7 @@ const program = Effect.gen(function* () {
   const { values, positionals } = yield* Effect.try(() => parseArgs({
     args: Bun.argv.slice(2), allowPositionals: true, options: {
       snapshot: { type: "boolean" }, db: { type: "string" }, port: { type: "string" }, host: { type: "string" },
-      jobs: { type: "string" }, workers: { type: "string", default: "1" }, fake: { type: "string" },
+      jobs: { type: "string" }, workers: { type: "string" }, fake: { type: "string" },
       from: { type: "string" }, count: { type: "string" }, out: { type: "string" },
       min: { type: "string", default: "0" }, max: { type: "string", default: "100" }
     }
@@ -40,6 +43,7 @@ const program = Effect.gen(function* () {
     return console.log(`${selected.length} jobs written to ${out}`)
   }
   const path = yield* Config.String("ENGINE_DB").pipe(Config.withDefault(values.fake ? "fake.sqlite" : "engine.sqlite"))
+  if (command === "lead") return yield* serveLead(values.db ?? path)
   if (command === "view") {
     const { serveViewer } = yield* Effect.tryPromise(() => import("./view/server"))
     return yield* serveViewer(values.db ?? path, Number(values.port ?? 4174), values.host, values.snapshot)
@@ -59,15 +63,21 @@ const program = Effect.gen(function* () {
       if (!text) return yield* new WorkerError({ message: "Unknown job." })
       return console.log(text)
     }
-    const workers = Number(values.workers)
-    const file = command === "import" ? values.from : command === "run" ? values.jobs : undefined
-    if (!file || !Number.isSafeInteger(workers) || workers < 1 || positionals.length !== 1)
-      return yield* new WorkerError({ message: "engine run --jobs FILE | import --from FILE [--workers N] | jobs | show ID | export ID | status" })
-    const pending: readonly (Job & { imported?: { patch: string; note: string } })[] = command === "import"
+    if (command === "index") {
+      yield* writerLock(journal.db)
+      return yield* Effect.try(() => prepare(journal.db, resolve(game)))
+    }
+    const workers = Number(values.workers ?? 1)
+    const file = command === "import" ? values.from : values.jobs
+    if ((command !== "run" && command !== "import") || (command === "import" && !file) ||
+        !Number.isSafeInteger(workers) || workers < (file ? 1 : 0) || workers > 128 || positionals.length !== 1)
+      return yield* new WorkerError({ message: "engine run [--jobs FILE] | import --from FILE [--workers N] | lead --db FILE | jobs | show ID | export ID | status" })
+    type Pending = Job & { imported?: { patch: string; note: string } }
+    const pending: readonly Pending[] | undefined = !file ? undefined : command === "import"
       ? (yield* Schema.decodeUnknownEffect(imports)(yield* readJson(file))).map(({ patch, note, ...job }) => ({ ...job, imported: { patch, note } }))
       : yield* Schema.decodeUnknownEffect(jobs)(yield* readJson(file))
     const fake = values.fake !== undefined ? yield* Schema.decodeUnknownEffect(fixture)(yield* readJson(values.fake)) : undefined
-    if (!game && (!fake || command === "import"))
+    if (!game && (!fake || !pending || command === "import"))
       return yield* new WorkerError({ message: "A prepared game is required for live work and imports." })
     const model = yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("claude-opus-5-6"))
     const config = {
@@ -85,10 +95,11 @@ const program = Effect.gen(function* () {
     const start = Date.now()
     const counts = { matched: 0, unsure: 0, rejected: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
     const total = { new_input: 0, cached_input: 0, output: 0 }
-    yield* queue(pending, workers, (job, unavailable, place, waiting) => Effect.gen(function* () {
+    const dispatch = (job: Pending, unavailable: (down: boolean) => void, place: number, waiting: number,
+      places = Math.min(workers, pending?.length ?? 0)) => Effect.gen(function* () {
       const { imported, ...target } = job
-      const start = { ...target, place, waiting, places: Math.min(workers, pending.length),
-        ...(imported && { origin: "import", from: basename(file), note: imported.note }) }
+      const start = { ...target, place, waiting, places,
+        ...(imported && { origin: "import", from: basename(file!), note: imported.note }) }
       const { id, snapshot } = shared ? yield* shared.dispatch(start) : { id: journal.start(start), snapshot: undefined }
       const began = Date.now()
       yield* work(target, id, journal, { ...config, ...(imported && { imported }), ...snapshot, ...(shared && { shared }) },
@@ -110,13 +121,16 @@ const program = Effect.gen(function* () {
         })),
         Effect.catchCause(() => Effect.void)
       )
-    }).pipe(Effect.scoped)).pipe(Effect.provide(AgentHost.layer), Effect.ensuring(Effect.sync(() => {
+    }).pipe(Effect.scoped)
+    const task = pending ? queue(pending, workers, dispatch)
+      : runContinuously(journal.db, resolve(game), values.workers === undefined ? undefined : workers, dispatch)
+    yield* task.pipe(Effect.provide(AgentHost.layer), Effect.ensuring(Effect.sync(() => {
       const minutes = ((Date.now() - start) / 60000).toFixed(2)
       console.log(`Matched ${counts.matched}, unsure ${counts.unsure}, rejected ${counts.rejected}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
     })))
     if (counts.failed) return yield* new WorkerError({ message: `${counts.failed} failed jobs.` })
   })
-  yield* run.pipe(Effect.scoped, Effect.provide(Store.layer(values.db ?? path, command !== "run" && command !== "import")))
+  yield* run.pipe(Effect.scoped, Effect.provide(Store.layer(values.db ?? path, !["run", "index", "import"].includes(command))))
 })
 
 program.pipe(

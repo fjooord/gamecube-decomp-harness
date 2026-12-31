@@ -250,6 +250,9 @@ export class Reader {
       this.cursor = this.places = this.last = after = 0
     }
     this.refresh()
+    // Queue edits need no start event, including while workers are drained.
+    if (!this.snapshot && !this.replay && this.db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get())
+      this.waiting = this.db.query<{ n: number }, []>("SELECT count(*) n FROM lead_target WHERE state='waiting'").get()!.n
     const now = replay?.clock ?? (this.snapshot && this.last ? this.last : Date.now())
     const first = this.rows.values().next().value?.started ?? now
     const since =

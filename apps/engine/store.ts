@@ -1,4 +1,6 @@
 import { Database } from "bun:sqlite"
+import { existsSync, realpathSync } from "node:fs"
+import { basename, dirname, join } from "node:path"
 import { Context, Effect, Layer } from "effect"
 import type { Job } from "./queue"
 
@@ -31,7 +33,10 @@ export class Store extends Context.Service<Store, Journal>()("engine/Store") {
 export class Journal {
   readonly db: Database
 
-  constructor(path: string, readOnly = false) {
+  constructor(path: string | Database, readOnly = false) {
+    if (typeof path !== "string") { this.db = path; return }
+    // Bun retains the supplied spelling in db.filename, which names the build history.
+    if (path !== ":memory:") path = existsSync(path) ? realpathSync(path) : join(realpathSync(dirname(path)), basename(path))
     const db = this.db = new Database(path, { create: !readOnly, readonly: readOnly, strict: true })
     if (readOnly) return
     db.run(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
@@ -105,13 +110,13 @@ export class Journal {
       FROM test WHERE job=? AND id=? AND score IS NOT NULL`).get(job, id)?.edits
   }
 
-  history({ symbol, source }: Job) {
+  history({ symbol, source, note }: Job) {
     const tests = this.db.query(`SELECT idea, expect, score, test.id FROM test JOIN job ON job.id=test.job
       WHERE symbol=? AND source=? ORDER BY test.rowid DESC LIMIT 40`).all(symbol, source)
     const clues = this.db.query<{ data: string }, [string, string]>(`SELECT data FROM event JOIN job ON job.id=event.job
       WHERE symbol=? AND source=? AND kind='review' AND json_extract(data,'$.verdict')='nudge'
       ORDER BY event.rowid DESC LIMIT 5`).all(symbol, source)
-    return [...tests, ...clues.map(row => ({ clue: JSON.parse(row.data) }))]
+    return [...(note ? [{ leadNote: note }] : []), ...tests, ...clues.map(row => ({ clue: JSON.parse(row.data) }))]
   }
 
   earlier({ symbol, unit }: Job) {
