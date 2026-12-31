@@ -10,7 +10,7 @@ import { anchor, outcome, report, type Entry, type Measurement, type Outcome } f
 
 const corrections = Schema.Array(Schema.Struct({
   job: Schema.NonEmptyString, verdict: Schema.Literals(["natural", "nudge", "unsure"]), why: Schema.NonEmptyString,
-  ...reviewFields
+  lines: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)), ...reviewFields
 }))
 const prepared = Schema.Struct({
   first: Schema.String, base: report,
@@ -134,10 +134,13 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
     if (!next.class || p.verdict !== next.verdict) return false
     const old: Verdict = JSON.parse(p.review!)
     return JSON.stringify(decisionFields(old)) !== JSON.stringify(decisionFields(next))
+      || (next.lines !== undefined && JSON.stringify(old.lines) !== JSON.stringify(next.lines))
   })
   function correct() {
-    for (const { job, symbol, patch, integrated } of affected) {
-      const review = { ...decisionFields(work.changes.get(job)!), lines: [] }
+    for (const { job, symbol, patch, integrated, review: previous } of affected) {
+      const change = work.changes.get(job)!
+      const priorLines = previous && change.verdict === "nudge" ? JSON.parse(previous).lines : undefined
+      const review = { ...decisionFields(change), lines: change.lines ?? priorLines ?? [] }
       const withdrawn = !!integrated && review.verdict !== "natural"
       journal.event(job, "review", { ...review, function: symbol, patch, correction: true, ms: 0, ...(withdrawn && { withdrawn }) })
       db.run(`UPDATE job SET result=json_set(CASE WHEN ? THEN json_remove(result,'$.check.integrated','$.origin')

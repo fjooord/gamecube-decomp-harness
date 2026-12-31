@@ -445,7 +445,7 @@ test.skipIf(!ready)("repeat audits withdraw only published nudges and recover a 
     history.close()
     cpSync(historyPath(j.db), old)
     const audit = [{ job: first, verdict: "nudge", why: "Remove the forced alias", class: "trick",
-      evidence: "Two names for one address", hint: "Check the getter" }]
+      evidence: "Two names for one address", hint: "Check the getter", lines: ["src/other.c:1 right"] }]
     writeFileSync(file, JSON.stringify(audit))
     await Effect.runPromise(prepareSwitch(j, original, image, file, plan))
     expect(j.export(first)?.result.check.integrated).toBeDefined()
@@ -468,7 +468,8 @@ test.skipIf(!ready)("repeat audits withdraw only published nudges and recover a 
     expect(await open(file, plan)).toBe(corrected)
     expect(j.export(first)?.clues).toHaveLength(1)
     expect(j.db.query("SELECT count(*) n FROM lead_target").get()).toEqual({ n: 0 })
-    expect(j.export(first)?.result.check.review).toMatchObject({ class: "trick", hint: "Check the getter" })
+    expect(j.export(first)?.result.check.review).toMatchObject({ class: "trick", hint: "Check the getter", lines: audit[0].lines })
+    expect(j.history(other)).toContainEqual({ clue: expect.objectContaining({ lines: audit[0].lines }) })
     expect(j.status().find(r => r.id === first)).toMatchObject({ class: "trick" })
     writeFileSync(file, JSON.stringify([...audit, { job: kept, verdict: "nudge", why: "Forced register" }]))
     expect(await open(file)).toBe(readFileSync(resolve(original, "build/gc-base/revision"), "utf8").trim())
