@@ -322,7 +322,7 @@ test.skipIf(!ready)("a refused combination moves the same worker to the latest c
       })
       expect(seen).toHaveLength(2)
       expect(origins[0]).toBeUndefined()
-      expect(origins[1]).toMatchObject({ files: [{ file: "src/other.c", functions: ["demo / other"] }] })
+      expect(origins[1]).toMatchObject({ files: [{ file: "src/other.c", functions: ["other"] }] })
       expect(j.export(id)!.answers.find(a => a.name === "read")?.text).toContain("made in this run")
       for (const facts of seen) expect(facts).toMatchObject({
         exactByPlace: true, alternatives: { tried: 2, compiled: 1, matches: 1, examples: [{ label: "move", change: "test", worse: 0 }] }

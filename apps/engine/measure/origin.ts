@@ -1,7 +1,7 @@
 import { posix } from "node:path"
 import type { Measurement } from "./history"
 
-const notice = "Changes made in this run cannot serve as independent evidence. Check the listed files and affected functions before citing a twin."
+const notice = "Changes made in this run cannot serve as independent evidence."
 const normalized = (name: string) => posix.resolve("/work", name).replace(/^\/work\/(?:build\/gc-base\/)?/, "")
 
 // The recorder replays only accepted rows of the current generation. A
@@ -43,17 +43,53 @@ export class RunChanges {
 }
 
 export type Origin = NonNullable<ReturnType<RunChanges["describe"]>>
-export function annotate(text: string, origin: Origin | undefined) {
-  if (!origin) return text
-  const label = JSON.stringify(origin)
-  if (label.length > 8000) return notice + " This result includes too many changed functions to list. Do not cite it.\n" + text
-  if (text.trimStart().startsWith("{")) {
-    try {
-      const value = JSON.parse(text)
-      delete value.madeInThisRun
-      return JSON.stringify({ madeInThisRun: origin, ...value })
+
+type Summary = { notice: string; files: { file: string; functions: string[]; omitted: number }[]; otherFiles: number }
+
+// Include the JSON field name and separator in the space allowance. Start
+// with a count for each file, then prefer names mentioned in the question.
+export function summarize(origin: Origin | undefined, focus: string, seen?: Set<string>) {
+  if (!origin) return
+  const files = origin.files.filter(f => !seen?.has(f.file))
+  if (!files.length) return
+  const limit = seen ? 600 : 2500
+  const summary: Summary = { notice, files: [], otherFiles: files.length }
+  const fits = () => JSON.stringify({ madeInThisRun: summary }).length <= limit
+  const names = new Set(focus.match(/[a-zA-Z_][\w]*/g))
+  const items = []
+  for (const { file, functions } of files) {
+    const row = { file, functions: [] as string[], omitted: functions.length }
+    summary.files.push(row)
+    if (!fits()) { summary.files.pop(); break }
+    seen?.add(file)
+    summary.otherFiles--
+    for (const full of functions) {
+      const symbol = full.split(" / ")[1]
+      items.push({ row, symbol, named: names.has(symbol) || names.has(symbol.split("__")[0]) })
     }
-    catch { /* Truncated tool output is still readable as text. */ }
   }
-  return label + "\n" + text
+  let count = 0
+  for (const { row, symbol } of items.sort((a, b) => Number(b.named) - Number(a.named))) {
+    if (seen && count === 8) break
+    row.functions.push(symbol)
+    row.omitted--
+    if (!fits()) { row.functions.pop(); row.omitted++; continue }
+    count++
+  }
+  return summary
 }
+
+export function annotate(tool: string, text: string, origin: Origin | undefined, seen?: Set<string>) {
+  if (tool === "glob") return text
+  const summary = summarize(origin, text, seen)
+  if (!summary) return text
+  const label = JSON.stringify(summary)
+  if ((tool === "draft" || tool === "why") && text.trimEnd().endsWith("}")) {
+    const body = text.trimEnd().slice(0, -1)
+    const extra = (body.trim() === "{" ? "" : ",") + '"madeInThisRun":' + label + "}"
+    if (body.length + extra.length <= 32000) return body + extra
+  }
+  return text.slice(0, 31999 - label.length) + "\n" + label
+}
+
+export type ShownOrigin = NonNullable<ReturnType<typeof summarize>>

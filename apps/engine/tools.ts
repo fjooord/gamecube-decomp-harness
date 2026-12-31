@@ -8,7 +8,7 @@ import { decisionFields, review, reviewInput, type Input, type Reviewer, type Ve
 import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { SharedGame } from "./measure"
-import { annotate } from "./measure/origin"
+import { annotate, summarize } from "./measure/origin"
 
 const text = T.String({ minLength: 1 })
 const subject = T.Union([T.Object({ target_stable_key: text }), T.Object({ entity_locator: text })])
@@ -136,6 +136,7 @@ type CheckOptions = {
 export function tools(job: Job, id: string, journal: Journal, box: Sandbox, state: Progress,
   reviewer: Reviewer, unavailable: (down: boolean) => void, options: CheckOptions = {}) {
   const { shared, refresh, facts, recheckPatch, importSupport } = options
+  const shown = new Set<string>()
   const version = () => state.commit ? { commit: state.commit } : {}
   function tool<P extends TSchema>(phase: "coding" | "writing" | "both", name: string,
     description: string, parameters: P, action: (input: Static<P>) => Effect.Effect<unknown, unknown>) {
@@ -150,9 +151,9 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const value = await callbacks.runPromise(action(input), { signal })
         if (typeof value !== "string") return JSON.stringify(value)
         const text = value.slice(0, 32000)
-        if (!shared || !["read", "grep", "glob", "diff", "draft", "why"].includes(name)) return text
+        if (!shared || !["read", "grep", "diff", "draft", "why"].includes(name)) return text
         const path = "path" in input && typeof input.path === "string" ? input.path : name === "diff" ? job.source : ""
-        return annotate(text, shared.origin(state.commit, path, text)).slice(0, 32000)
+        return annotate(name, text, shared.origin(state.commit, path, text), state.reviewing ? undefined : shown)
       }
     } satisfies Tool
   }
@@ -220,7 +221,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly)
         if (importSupport) input.support = { claim: importSupport, instructions: "Support claimed by the lead, verify it in the tree." }
-        const prior = shared?.origin(state.commit, job.source, JSON.stringify(input))
+        const prior = summarize(shared?.origin(state.commit, job.source, JSON.stringify(input)),
+          [input.claim, input.before, input.after, importSupport].join("\n"))
         if (prior) input.madeInThisRun = prior
         const response = yield* review(input, reviewer, (attempt, ms, outage) => {
           unavailable(outage)

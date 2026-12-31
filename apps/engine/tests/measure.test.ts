@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { candidates, recorder } from "../measure"
 import { entries, historyPath, readBuilds, type Entry, type Measurement } from "../measure/history"
 import { progress } from "../measure/progress"
-import { annotate } from "../measure/origin"
+import { annotate, summarize } from "../measure/origin"
 import { Journal } from "../store"
 import { Reader } from "../view/reader"
 
@@ -69,12 +69,32 @@ test("examples from the shared tree carry only changes at the worker's pinned co
     expect(log.changes.describe("two", "./src/demo.cpp", "")?.files[0].functions).toEqual(["demo / getValue", "demo / newer"])
     for (const text of ['{"like":[{"matched":[{"at":"include/value.hpp:3"}]}]}',
         '{"real_code":["Finished code calls it, such as src/demo.cpp:5"]}', "./src/demo.cpp:5:getValue()"]) {
-      const output = annotate(text, log.changes.describe("one", "", text))
+      const output = annotate("read", text, log.changes.describe("one", "", text))
       expect(output).toContain("made in this run cannot serve as independent evidence")
       expect(output).toContain("getValue")
       expect(output).not.toContain("newer")
     }
   } finally { db.close() }
+})
+
+test("popular headers get one short worker label and a separate prioritized judge list", () => {
+  const file = "include/common.hpp", seen = new Set<string>()
+  const functions = Array.from({ length: 200 }, (_, i) => "demo / getValue" + i + "__8TemplateCFv")
+  const origin = { notice: "", files: [{ file, functions }] }
+  const text = "line 1\nline 2"
+  expect(annotate("glob", text, origin, seen)).toBe(text)
+  const result = annotate("read", text, origin, seen)
+  expect(result.startsWith(text)).toBe(true)
+  expect(result.length - text.length).toBeLessThanOrEqual(600)
+  expect(JSON.parse(result.slice(text.length)).files[0]).toMatchObject({ file, omitted: 192 })
+  for (const name of ["read", "grep", "diff", "draft", "why"])
+    expect(annotate(name, text, origin, seen)).toBe(text)
+  const judge = summarize(origin, "Check getValue199()")!
+  expect(judge.files[0].functions[0]).toBe("getValue199__8TemplateCFv")
+  expect(judge.files[0].omitted).toBe(200 - judge.files[0].functions.length)
+  expect(JSON.stringify({ madeInThisRun: judge }).length).toBeLessThanOrEqual(2500)
+  const json = annotate("draft", '{"like":[]}', origin, new Set())
+  expect(JSON.parse(json).madeInThisRun.files[0].omitted).toBe(192)
 })
 
 test("a live viewer discovers measurements without worker events or leaking patches", () => {
