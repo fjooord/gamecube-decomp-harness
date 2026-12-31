@@ -32,6 +32,17 @@ const batch = T.Object({
 })
 
 const extra = [Schema.Record(Schema.String, Schema.Unknown)] as const
+const accessorArgs = T.Object({
+  member: T.String({ pattern: "^(?:[A-Za-z_][A-Za-z0-9_]*::)*[A-Za-z_][A-Za-z0-9_]*$", maxLength: 256 }),
+  accessor: T.String({ pattern: "^[A-Za-z_][A-Za-z0-9_]*$", maxLength: 128 })
+}, { additionalProperties: false })
+const movement = Schema.Array(Schema.Struct({
+  unit: Schema.String, function: Schema.String, from: Schema.Number, to: Schema.Number, frame_only: Schema.Boolean
+}))
+const accessorResult = Schema.fromJsonString(Schema.Struct({
+  verdict: Schema.String, text: Schema.String, patch: Schema.String,
+  better: movement, worse: movement, for: movement, against: movement
+}))
 const results = Schema.Struct({
   results: Schema.Array(Schema.StructWithRest(Schema.Struct({
     id: Schema.String, score: Schema.NullOr(Schema.Number), error: Schema.NullOr(Schema.String), ms: Schema.Number,
@@ -50,6 +61,7 @@ const check = Schema.StructWithRest(Schema.Struct({
 }), extra)
 export type Check = typeof check.Type
 export type Progress = {
+  features?: { accessor: boolean; tries: boolean }
   firstDiff: Input["firstDiff"]; stackOnly?: boolean | undefined; commit?: string; refused?: boolean
   writing: boolean; unchecked?: boolean; frameLeft?: boolean; check?: Check; best?: Check; stop?: string
   reviewing?: boolean; clue?: Verdict & { patch: string }; reviewerError?: string
@@ -115,6 +127,23 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
   }
 
   const target = targetArgs(job)
+  const testAccessor = ({ member, accessor }: Static<typeof accessorArgs>) => Effect.gen(function* () {
+    const start = Date.now()
+    const answer = yield* box.exec(["/opt/gc/accessor", "--member", member, "--with", accessor], "", 180).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(accessorResult)), Effect.result)
+    const tested = { id: accessor, member, accessor, ms: Date.now() - start, error_kind: null, ...version() }
+    const idea = `Use ${accessor} for ${member}`, expect = "The accessor holds across the game."
+    if (answer._tag === "Failure") {
+      const error = answer.failure.message.slice(0, 1000)
+      return { id: journal.test(id, idea, expect, null, { ...tested, error, score: null }), error }
+    }
+    const { patch, ...data } = answer.success
+    const change = [...data.better, ...data.worse].find(c => c.unit === job.unit && c.function === job.symbol)
+    const result = { ...tested, ...data, error: null, score: change?.to ?? null }
+    const test = journal.test(id, idea, expect, patch, result)
+    return { id: test, verdict: data.verdict, text: data.text, target: change,
+      for: data.for.slice(0, 10), against: data.against.slice(0, 10) }
+  })
   const tests = (args: Static<typeof batch>) => Effect.gen(function* () {
     const idea = args.idea?.trim()
     if (!idea) return "Name the idea before testing variants."
@@ -132,7 +161,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
   const clues = new Map<string, Verdict>()
   const recheck = Symbol("recheck")
   const checkOnce = (reason: string, out_of_ideas: boolean, terminal: boolean, retry: boolean, origin?: "search") => Effect.gen(function* () {
-    const raw = yield* box.gc(["check", ...target])
+    const tries = state.features?.tries ? ["--tries", String(journal.tries(job))] : []
+    const raw = yield* box.gc(["check", ...target, ...tries])
     let result: Check = { ...yield* Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw), ...version(), ...(origin && { origin }) }
     state.unchecked = false
     state.refused = false
@@ -257,6 +287,9 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     tool("coding", "why", "Say which choice of the compiler makes the current code differ, and what kind of edit changes it.", T.Object({}),
       () => box.gc(["why", ...target])),
     tool("coding", "test_variants", "Test one idea with literal text edits against the current tree. Each result.id is a test ID.", batch, tests),
+    ...state.features?.accessor ? [tool("coding", "test_accessor",
+      "Test an existing getter or setter across the game without editing files. Give member Class::field or a global, and accessor name without parentheses.",
+      accessorArgs, testAccessor)] : [],
     tool("coding", "keep_variant", "Apply a tested patch.", T.Object({ test_id: text }), ({ test_id }) => {
       const edits = journal.edits(id, test_id)
       return edits ? box.gc(["keep", "--edits"], edits) : Effect.succeed("Use a compiled test ID from this job.")

@@ -107,6 +107,7 @@ export class Reader {
   private inferred = false
   private replay: boolean
   private generation = 0
+  workerPrompt: string | undefined
   instance = crypto.randomUUID()
   constructor(
     private db: Database,
@@ -199,6 +200,7 @@ export class Reader {
       if (typeof d.thinking === "string") row.thinking = d.thinking
     }
     if (kind === "reviewer" || kind === "review") this.gate = true
+    if (kind === "message" && d.role === "system" && typeof d.content === "string") this.workerPrompt = d.content
     if (((kind === "message" && d.role === "assistant") || kind === "review" || kind === "review-unreadable") && d.usage) {
       const u = d.usage
       this.usage.push({ at, input: u.input + (u.cacheWrite ?? 0), cached: u.cacheRead ?? 0, output: u.output })
@@ -246,7 +248,7 @@ export class Reader {
       }
     }
     if (kind === "call" && row.step !== "Write-up") {
-      row.step = d.toolName === "finish" ? "Final check" : d.toolName === "test_variants" ? "Testing" : "Looking"
+      row.step = d.toolName === "finish" ? "Final check" : ["test_variants", "test_accessor"].includes(d.toolName) ? "Testing" : "Looking"
       if (d.args?.idea) row.idea = d.args.idea
     }
     if (kind === "test") {
@@ -359,6 +361,7 @@ export class Reader {
       this.active.clear()
       this.gate = this.inferred = false
       this.recorded = 0
+      this.workerPrompt = undefined
       delete this.correction
       this.waiting = null
       this.cursor = this.places = this.last = after = 0

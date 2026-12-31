@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { Effect, Latch } from "effect"
 import { queue } from "../queue"
 import { Journal } from "../store"
-import { system } from "../prompt"
+import { system, workerPrompt } from "../prompt"
 
 test("a freed slot takes the oldest unlocked file, but a gateway pause holds all new jobs", async () => {
   const start: string[] = []
@@ -63,6 +63,10 @@ test("tests belong to one run, cleared facts disappear from search and retain hi
 
 test("system prompt stays under the word limit", () => {
   expect(system.split(/\s+/).length).toBeLessThan(600)
+  expect(system).not.toContain("test_accessor")
+  const full = workerPrompt({ accessor: true, tries: true })
+  expect(full.split(/\s+/).length).toBeLessThan(600)
+  expect(full).toContain("test_accessor (/opt/gc/accessor)")
 })
 
 test("recovery retains accepted work, token counts and distinct old diagnostics", () => {

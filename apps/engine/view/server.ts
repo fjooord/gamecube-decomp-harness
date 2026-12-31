@@ -77,7 +77,7 @@ export const serveViewer = (path: string, port: number, hostname = "127.0.0.1", 
               const cursor = q.get("instance") === data.instance ? Number(q.get("build")) : 0
               const history = readBuilds(journal.db, Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0,
                 data.replay ? data.now : undefined, data.correction?.through, data.correction?.generation)
-              const extra = q.get("section") === "agents" ? { prompts: [system, writeUp("<outcome>"), reviewPrompt] }
+              const extra = q.get("section") === "agents" ? { prompts: [reader.workerPrompt ?? system, writeUp("<outcome>"), reviewPrompt] }
                 : q.get("section") === "knowledge" && !data.replay ? { library: journal.library(q.get("search") ?? "") }
                 : {}
               return Response.json({ ...data, ...history, ...extra, judgePending: judgePending() },

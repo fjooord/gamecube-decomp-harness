@@ -45,6 +45,67 @@ const decision = (verdict: Verdict["verdict"]) => ({
   text: JSON.stringify({ verdict, lines: verdict === "nudge" ? ["forced"] : [], why: "Check the alias." }), usage
 })
 
+test("image capabilities control accessor tests, prompt and cumulative check tries across jobs", async () => {
+  const j = new Journal(":memory:")
+  try {
+    for (const previous of [job, { ...job, source: "old.cpp" }, { ...job, unit: "different" }, { ...job, symbol: "another" }]) {
+      const id = j.start(previous)
+      j.test(id, "previous", "gain", null, { id: "old", score: null, error: "compile", ms: 1 })
+      j.end(id, "nothing", {})
+    }
+    expect(j.tries(job)).toBe(2)
+    const member = "TPoint::mValue", accessor = "getValue"
+    const falls = [{ unit: "demo", function: "frame", from: 98.3, to: 98.2, bytes: 4 }]
+    const evidence = ["Two exact, one farther, chance 0.01 after three tries."]
+    const checks: string[][] = [], probes: unknown[] = []
+    for (const enabled of [false, true]) {
+      const id = j.start(job)
+      const open = () => Effect.succeed({
+        name: "stub",
+        gc: (args: string[]) => {
+          if (args[0] === "diff") return Effect.succeed(JSON.stringify({ ...job, function: job.symbol, score: 90, rows: [] }))
+          checks.push(args)
+          return Effect.succeed(JSON.stringify({ status: "passed", score_before: 90, score_after: 100, patch: "edited", reasons: [],
+            ...(enabled && { falls, evidence }) }))
+        },
+        exec: (argv: string[], input?: string, seconds?: number) => {
+          if (argv[0] === "sh") return Effect.succeed(enabled ? 'accessor\n{"error":"use: gc check [--tries N]"}' : '{"error":"use: gc check"}')
+          if (argv[0] === "cat") return Effect.succeed("source")
+          probes.push([argv, input, seconds])
+          const change = { unit: job.unit, function: job.symbol, from: 90, to: 96, frame_only: false }
+          return Effect.succeed(JSON.stringify({ verdict: "holds", text: "one place", patch: "getter",
+            better: [change], worse: [], for: [change], against: [] }))
+        }
+      })
+      const ask = (args: object) => call("test_accessor", args)
+      const good = ask({ member, accessor })
+      const script = enabled ? [ask({ member: member + "; false", accessor }), ask({ member, accessor: "-h" }),
+        ask({ member, accessor, body: "invented" }), good, finish(), good, done()] : [finish(), done()]
+      const facts: unknown[] = []
+      await Effect.runPromise(work(job, id, j, { ...config, open }, () => {}, script, async input => {
+        facts.push(input.facts)
+        return decision("natural")
+      }).pipe(Effect.provide(AgentHost.layer)))
+      const data = j.export(id)!
+      const prompt = data.messages.find(m => m.role === "system")
+      expect(prompt.content.includes("test_accessor")).toBe(enabled)
+      expect(prompt.toolsAdded.some((t: { name: string }) => t.name === "test_accessor")).toBe(enabled)
+      const reader = new Reader(j.db)
+      reader.read()
+      expect(reader.workerPrompt).toBe(prompt.content)
+      expect(facts).toEqual([enabled ? { falls, evidence } : undefined])
+      if (enabled) {
+        expect(data.tests).toMatchObject([{ member, accessor, score: 96, verdict: "holds", patch: "getter" }])
+        expect(j.edits(id, data.tests[0].id)).toBeUndefined()
+        expect(data.answers.at(-1)?.text).toContain("Coding tools are off")
+      }
+    }
+    expect(probes).toEqual([[["/opt/gc/accessor", "--member", member, "--with", accessor], "", 180]])
+    const target = ["check", "--function", job.symbol, "--unit", job.unit]
+    expect(checks).toEqual([target, [...target, "--tries", "3"]])
+  } finally { j.db.close() }
+})
+
 describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
   test("the scripted worker and reviewer see the same scorer warning, even on a clue without the kit", async () => {
     const warnings = ["value.txt:3: getter here and raw read of the same object at line 9"]

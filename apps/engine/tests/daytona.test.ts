@@ -75,6 +75,11 @@ test("opening and closing a run cleans just its own labels, including later page
       })
       expect(yield* box.exec(["printf", "$(false)"], "", 2)).toBe("answer")
       expect(calls.at(-1)?.slice(-5)).toEqual(["timeout", "--kill-after=2", "2", "printf", "$(false)"])
+      const accessor = ["/opt/gc/accessor", "--member", "TPoint::mValue", "--with", "getValue"]
+      yield* box.exec(accessor, "", 180)
+      expect(calls.at(-1)?.[0]).toBe("unshare")
+      expect(calls.at(-1)?.join(" ")).toContain("ACCESSOR_TWIN=1")
+      expect(calls.at(-1)?.slice(-6)).toEqual(["180", ...accessor])
       expect((yield* Effect.exit(box.exec(["missing"])))._tag).toBe("Failure")
     }))
     expect([...active]).toEqual(untouched)

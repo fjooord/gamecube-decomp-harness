@@ -5,7 +5,7 @@ import type { Script } from "./fake"
 import type { Block, Reply } from "./gateway"
 import { AgentHost, type Tool } from "./mcp"
 import type { ModelConfig } from "./model"
-import { system, writeUp } from "./prompt"
+import { workerPrompt, writeUp } from "./prompt"
 import { search } from "./search"
 import { targetArgs, type Job } from "./queue"
 import { defaultReviewer, diffRows, reviewPrompt, reviewerEffort, type Reviewer } from "./review"
@@ -17,7 +17,7 @@ import { tools, type Progress } from "./tools"
 
 export class WorkerError extends Data.TaggedError("WorkerError")<{ message: string; cause?: unknown }> {}
 
-function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool[]) {
+function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool[], system: string) {
   const pending: Array<Extract<Block, { type: "toolCall" }>> = []
   journal.event(id, "system", system)
   journal.event(id, "model", { model: config.model, thinking: config.thinking, contextWindow: config.contextWindow })
@@ -95,8 +95,16 @@ export const work = Effect.fn("engine.work")(function* (
     return yield* new WorkerError({ message: `Wrong target. Scorer found ${first.function} in ${first.source}.` })
 
   journal.event(id, "initial", { score: first.score })
+  // Probe before any worker edits. The scorer prints its usage on exit 2.
+  // Imports have no record of how many edits were tried outside the engine.
+  const support = config.imported ? "" : yield* box.exec(["sh", "-c", `
+    if test -x /opt/gc/accessor; then echo accessor; fi
+    /opt/gc/gc 2>/dev/null || :
+  `])
+  const features = { accessor: support.startsWith("accessor\n"), tries: support.includes("--tries N") }
+  const system = workerPrompt(features)
   const budgetMs = (job.budget_minutes ?? 30) * 60000
-  const state: Progress = { firstDiff: first.rows, stackOnly: first.stack_only, writing: false, deadline: 0, budgetMs, repeats: 0,
+  const state: Progress = { features, firstDiff: first.rows, stackOnly: first.stack_only, writing: false, deadline: 0, budgetMs, repeats: 0,
     ...(config.commit && { commit: config.commit }) }
   const refresh = (patch: string) => Effect.gen(function* () {
     // The checked patch is already in memory. Release the box before asking
@@ -190,7 +198,7 @@ export const work = Effect.fn("engine.work")(function* (
     try: () => conversation(host, { ...config, prompt: system, ...(script && { script }) }),
     catch: cause => new WorkerError({ message: "Cannot open CLI session", cause })
   }), session => Effect.promise(session.close))
-  const log = observe(journal, id, config, customTools)
+  const log = observe(journal, id, config, customTools, system)
   const prompt = (text: string) => Effect.gen(function* () {
     log.user(text)
     // Effect interrupts the wait immediately. Join the aborted child and all

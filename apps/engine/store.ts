@@ -110,6 +110,13 @@ export class Journal {
     return id
   }
 
+  tries({ unit, symbol }: Job) {
+    return this.db.query<{ n: number }, [string, string]>(`
+      SELECT count(*) n FROM job j JOIN test t ON t.job=j.id
+      JOIN event e ON e.job=j.id AND e.kind='start'
+      WHERE j.symbol=? AND e.data->>'$.unit'=?`).get(symbol, unit)!.n
+  }
+
   exactTests(job: string, commit?: string) {
     return this.db.query<{ patch: string }, [string, string | null]>(`
       SELECT patch FROM test WHERE job=? AND score=100 AND length(patch)>0
@@ -123,7 +130,7 @@ export class Journal {
 
   edits(job: string, id: string) {
     return this.db.query<{ edits: string }, [string, string]>(`SELECT json_object('edits',json_extract(result,'$.edits')) as edits
-      FROM test WHERE job=? AND id=? AND score IS NOT NULL`).get(job, id)?.edits
+      FROM test WHERE job=? AND id=? AND score IS NOT NULL AND json_type(result,'$.edits')='array'`).get(job, id)?.edits
   }
 
   history({ symbol, source, note, retryOf }: Job) {
@@ -257,7 +264,7 @@ export class Journal {
             expected = data.expect
             log(`Idea  ${idea}  Expected  ${expected}`)
           }
-          log(`  ${data.variant}  ${data.score == null ? (errorKind(data) ?? "gc") + " failed" : data.score + "%"}  ${data.decided_by ?? ""}  ${data.ms}ms  ${data.id}`)
+          log(`  ${data.variant}  ${data.verdict ?? (data.score == null ? (errorKind(data) ?? "gc") + " failed" : data.score + "%")}  ${data.decided_by ?? ""}  ${data.ms}ms  ${data.id}`)
           break
         case "saved":
           log(`Library  ${data.id}  ${data.data.observation ?? JSON.stringify(data.data)}`)
