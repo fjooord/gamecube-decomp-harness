@@ -76,7 +76,7 @@ export type WorkerConfig = SandboxConfig & ModelConfig & {
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
-  imported?: { patch: string; note: string; from?: string; fact?: string; allow?: Approval; takeout?: Takeout; support?: string; repair?: boolean; code_right?: boolean; code_gain?: boolean; extracted?: boolean; factsRetry?: boolean; settledJob?: string; reviewFrames?: boolean }
+  imported?: { patch: string; note: string; from?: string; fact?: string; allow?: Approval; takeout?: Takeout; support?: string; repair?: boolean; code_right?: boolean; code_gain?: boolean; extracted?: boolean; factsRetry?: boolean; settledJob?: string; reviewFrames?: boolean; reviewRetry?: boolean }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
@@ -124,7 +124,7 @@ export const work = Effect.fn("engine.work")(function* (
   })
   const incoming = config.imported
   const evidence = incoming && incoming.extracted === undefined
-    ? yield* importLog(journal.db, incoming.fact, incoming.settledJob ?? (incoming.factsRetry || incoming.reviewFrames !== undefined ? incoming.from : undefined))
+    ? yield* importLog(journal.db, incoming.fact, incoming.settledJob ?? (incoming.factsRetry || incoming.reviewRetry || incoming.reviewFrames !== undefined ? incoming.from : undefined))
     : {}
   if (incoming) {
     const { note, patch, allow, support, repair, code_right, code_gain } = incoming
@@ -269,6 +269,7 @@ export const work = Effect.fn("engine.work")(function* (
       patch: config.imported.patch, reason: config.imported.note } }),
     ...(config.shared && { shared: config.shared, refresh }),
     ...(config.imported?.reviewFrames && { reviewFrames: config.imported.patch }),
+    ...(config.imported?.reviewRetry && { retryPatch: config.imported.patch }),
     ...(config.imported?.allow && { allow: config.imported.allow }),
     ...(config.imported?.support && { importSupport: config.imported.support }),
     ...(config.imported?.repair && { repair: true }),
@@ -296,7 +297,7 @@ export const work = Effect.fn("engine.work")(function* (
       return { status: "rejected", stoppedBy: "conflict", check: undefined }
     }
     yield* checkFinish(note, true, true)
-    if (state.retryRepair && !config.imported.factsRetry) {
+    if (state.retryRepair && !config.imported.factsRetry && !config.imported.reviewRetry) {
       const retry = { unit: job.unit, symbol: job.symbol, source: job.source,
         imported: { ...config.imported, from: id, factsRetry: true } }
       if (config.batchRetry) config.batchRetry(retry)

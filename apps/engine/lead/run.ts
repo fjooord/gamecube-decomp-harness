@@ -1,4 +1,5 @@
 import { isHeld } from "../held"
+import { validRetry } from "../held-retry"
 import type { Database } from "bun:sqlite"
 import { Cause, Effect, Exit, type Fiber, Scope } from "effect"
 import type { Approval, Takeout } from "../jobs"
@@ -9,7 +10,7 @@ import { prepare, sameOwner } from "./schema"
 import { started } from "../agent-home"
 import { Journal } from "../store"
 
-export type Pending = Job & { imported?: { patch: string; note: string; from: string; allow?: Approval; takeout?: Takeout; settledJob?: string; support?: string; fact?: string; repair?: boolean; code_right?: boolean; code_gain?: boolean; extracted?: boolean; factsRetry?: boolean } }
+export type Pending = Job & { imported?: { patch: string; note: string; from: string; allow?: Approval; takeout?: Takeout; settledJob?: string; support?: string; fact?: string; repair?: boolean; code_right?: boolean; code_gain?: boolean; extracted?: boolean; factsRetry?: boolean; reviewRetry?: boolean } }
 type Reservation = Omit<Job, "note" | "retryOf" | "effort"> & {
   effort: Effort | null
   targetId: number; note: string | null; budget: number | null; imported: string | null; retryOf: string | null
@@ -112,11 +113,12 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
         ORDER BY imported->>'$.settledJob' IS NULL, imported IS NULL, load.n, id LIMIT 1`).get()
       if (!row) return
       const { targetId, budget, effort, note, imported, retryOf, ...target } = row
-      if (isHeld(db, target)) {
+      const incoming = imported && JSON.parse(imported)
+      if (incoming?.reviewRetry ? !validRetry(db, row) : isHeld(db, target)) {
         db.run("UPDATE lead_target SET state='obsolete' WHERE id=?", [targetId])
         continue
       }
-      const candidate = imported && JSON.parse(imported).takeout ? catalog.targets.get(key(target)) : catalog.open(target)
+      const candidate = incoming?.takeout ? catalog.targets.get(key(target)) : catalog.open(target)
       if (candidate?.source !== target.source) {
         const exact = catalog.targets.get(key(target))?.score === 100
         db.run("UPDATE lead_target SET state=? WHERE id=?", [exact ? "done" : "obsolete", targetId])
@@ -125,7 +127,7 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
       db.run("UPDATE lead_target SET state='active' WHERE id=?", [targetId])
       const waiting = db.query<{ n: number }, []>("SELECT count(*) n FROM lead_target WHERE state='waiting'").get()!.n
       return { job: { ...target, targetId, ...(effort && { effort }), ...(note && { note }), ...(budget && { budget_minutes: budget }),
-          ...(retryOf && { retryOf }), ...(imported && { imported: JSON.parse(imported) }) },
+          ...(retryOf && { retryOf }), ...(imported && { imported: incoming }) },
         place, places, waiting }
     }
   }).immediate()
@@ -147,6 +149,9 @@ export const runContinuously = <R>(db: Database, game: string, initial: number |
       if (sameOwner(previous.owner, previous.owner_start))
         throw new Error("Another engine owns this journal. Connect with engine lead.")
       new Journal(db).recover(() => false)
+      // Each review attempt needs explicit opt-in, even after an interrupted dispatch.
+      db.run(`UPDATE lead_target SET state=CASE WHEN job IS NULL THEN 'obsolete' ELSE 'done' END
+        WHERE state='active' AND imported->>'$.reviewRetry'=1`)
       db.run(`UPDATE lead_target SET state='done' WHERE state='active' AND EXISTS
         (SELECT 1 FROM job WHERE id=lead_target.job AND ended IS NOT NULL AND (status!='interrupted' OR lead_target.stop=1))`)
       db.run(`UPDATE lead_target SET state='waiting', job=NULL,

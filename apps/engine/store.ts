@@ -3,6 +3,7 @@ import { existsSync, realpathSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { Context, Effect, Layer } from "effect"
 import type { Job } from "./queue"
+import { finishHeldReview } from "./held-retry"
 
 type Entry = "lesson" | "fact" | "link" | "follow_up"
 type Test = { id: string; score: number | null; ms: number; error: string | null; error_kind?: string | null; edits?: unknown }
@@ -127,6 +128,7 @@ export class Journal {
         result = { stoppedBy: "held" }
         if (row) row.result = null
       }
+      status = finishHeldReview(this, id, status)
       this.db.run("UPDATE job SET status=?, result=?, ended=? WHERE id=?",
         [status, JSON.stringify({ ...result, ...JSON.parse(row?.result ?? "{}") }), ended, id])
       this.event(id, "closed", { status }, 0, ended)
@@ -292,6 +294,7 @@ export class Journal {
         model: events("model")[0], reviewer: events("reviewer")[0] },
       tokens: this.usage(id), result, ideas: [...ideas.values()], tests, checks: events("check"),
       facts: events("facts"), reviews: events("review"), settlements: events("settled"), clues: events("review").filter(r => r.verdict === "nudge"),
+      reviewRetryRequests: events("held-review-queued"), reviewRetryResults: events("held-review-ended"),
       unreadableReviews: events("review-unreadable"),
       integrations: events("integration"), versions: events("version"), imports: events("import"), searches: events("search"),
       lessons: events("saved").filter(s => s.id.startsWith("lesson-")).map(s => ({ at: s.at, id: s.id, ...s.data })),

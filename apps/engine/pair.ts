@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Effect, Semaphore } from "effect"
 import { compareParts } from "./frame-parts"
 import { emptyUsage } from "./gateway"
 import { review, type Input, type Reviewer } from "./review"
@@ -6,6 +6,9 @@ import type { Journal } from "./store"
 import type { Check } from "./tools"
 
 export const secondModel = "gpt-6.3-astra"
+// One engine process serves the whole pool. Queue before starting the clock
+// so a burst cannot consume a reader's budget before it sees the patch.
+const secondReaders = Semaphore.makeUnsafe(16)
 
 // A lead may settle one specific patch. A changed edit after a three-way
 // merge needs its own pair of readings, even if the target still matches.
@@ -40,12 +43,17 @@ export const reviewPair = Effect.fn("engine.reviewPair")(function* (
   if (!parts.length && first.verdict === "unsure")
     return { ...evidence, first, verdict: "held" as const, why: first.why, lines: [], usage: first.usage, ms: first.ms }
   journal.event(id, "review-pending", { function: input.function, patch: input.patch, commit: check.commit, ...evidence, first })
-  const result = yield* review(input, secondReader, (attempt, ms) =>
-    journal.event(id, "review-retry", { model: secondModel, attempt, ms }), unreadable, 2).pipe(Effect.result)
+  const start = Date.now()
+  const result = yield* secondReaders.withPermit(Effect.suspend(() => {
+    journal.event(id, "review-started", { model: secondModel, waitMs: Date.now() - start })
+    return review(input, secondReader, (attempt, ms) =>
+      journal.event(id, "review-retry", { model: secondModel, attempt, ms }), unreadable, "second")
+      .pipe(Effect.timeout(600000))
+  })).pipe(Effect.result)
   const second = result._tag === "Success" ? result.success : undefined
   const usage = { ...first.usage }
   if (second) for (const key of Object.keys(usage) as (keyof typeof usage)[]) usage[key] += second.usage[key]
-  const pair = { first, second, usage, ms: first.ms + (second?.ms ?? 0) }
+  const pair = { first, second, usage, ms: first.ms + (Date.now() - start) }
   if (parts.length && !second)
     return { ...pair, ...evidence, verdict: "held" as const, lines: [], why: "no second reading" }
   if (parts.length && second) {

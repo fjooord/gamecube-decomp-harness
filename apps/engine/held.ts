@@ -20,9 +20,19 @@ type Row = { job: string; symbol: string; source: string; unit: string; data: st
 
 export function held(db: Database, offset = 0, limit = 10) {
   const rows = db.query<Row, [number, number]>(select + " ORDER BY j.rowid LIMIT ? OFFSET ?").all(limit, offset)
+  const retry = db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get() ? db.query<{
+    target: number; state: string; reason: string; job: string | null; status: string | null; reading: string | null
+  }, [string]>(`
+    SELECT t.id target,t.state,q.data->>'$.reason' reason,t.job,j.status,
+      (SELECT data FROM event WHERE job=t.job AND kind='review' ORDER BY rowid DESC LIMIT 1) reading
+    FROM event q JOIN lead_target t ON t.id=q.data->>'$.target' LEFT JOIN job j ON j.id=t.job
+    WHERE q.job=? AND q.kind='held-review-queued' ORDER BY q.rowid DESC LIMIT 1`) : undefined
   const total = heldCount(db)
   return { total, next: limit > 0 && offset + limit < total ? offset + limit : null,
-    items: rows.map(({ data, ...job }) => ({ ...job, ...JSON.parse(data) })) }
+    items: rows.map(({ data, ...job }) => {
+      const attempt = retry?.get(job.job)
+      return { ...job, ...JSON.parse(data), ...(attempt && { retry: { ...attempt, reading: attempt.reading && JSON.parse(attempt.reading) } }) }
+    }) }
 }
 
 // Only this transaction can authorize a settled import. The public import
@@ -36,6 +46,9 @@ export function settle(db: Database, id: string, decision: string, reason: strin
     const { patch, second, code_right, code_gain, repair, support, commit } = JSON.parse(row.data)
     const journal = new Journal(db)
     const indexed = db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get()
+    if (indexed && db.query(`SELECT 1 FROM event q JOIN lead_target t ON t.id=q.data->>'$.target'
+        WHERE q.job=? AND q.kind='held-review-queued' AND t.state IN ('waiting','active')`).get(id))
+      throw new Error("A review retry is pending for this hold.")
     if (indexed) db.run("UPDATE lead_target SET state='obsolete' WHERE state='waiting' AND imported IS NULL AND unit=? AND symbol=?",
       [row.unit, row.symbol])
     if (decision === "accept") {

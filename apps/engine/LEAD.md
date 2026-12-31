@@ -87,6 +87,15 @@ Changing only `workers` keeps the file limit. Both settings survive restart.
 Lowering the limit lets active jobs finish. A later patch still has to pass the shared build.
 Inspect `lastHour.latestRefused` for conflicts before increasing the limit again.
 
+## Retry a missing second reading
+
+Use `held` to find the original job. Check its latest retry before requesting another one.
+For a supported or plausible first reading with complete evidence and no second reading, call
+`retry_held_review` with `{"id":"JOB","reason":"The second reader timed out."}`.
+The engine checks the edit on the current game. Both readers start fresh.
+The hold stays open until the edit passes both reviews and integrates.
+Use the audit process for disagreements or uncertain evidence.
+
 ## Settle held patches
 
 `status.held` counts pending decisions. Use `held` to read the patches and both answers when available.

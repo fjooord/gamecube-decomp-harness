@@ -152,14 +152,16 @@ export function readerInput(input: Input): Input {
 
 export const review = Effect.fn("engine.review")(function* (input: Input, request: Reviewer,
   onRetry: (attempt: number, ms: number, outage: boolean) => void,
-  onUnreadable: (attempt: number, reply: ReviewResponse) => void = () => {}, limit?: number) {
+  onUnreadable: (attempt: number, reply: ReviewResponse) => void = () => {}, reader: "first" | "second" = "first") {
   const reading = readerInput(input)
   const start = Date.now()
   let unreadable = 0
   for (let attempt = 1; ; attempt++) {
-    const response = yield* Effect.tryPromise({
+    const call = Effect.tryPromise({
       try: signal => request(reading, signal), catch: cause => String(cause)
-    }).pipe(Effect.timeout(300000), Effect.result)
+    })
+    // The second reader shares one deadline across attempts, including backoff.
+    const response = yield* Effect.result(reader === "first" ? Effect.timeout(call, 300000) : call)
     if (response._tag === "Success") {
       const { text, classified, ...metadata } = response.success
       const parsed = classified ? undefined : Schema.decodeUnknownOption(Schema.fromJsonString(verdict))(text, { onExcessProperty: "error" })
@@ -174,10 +176,10 @@ export const review = Effect.fn("engine.review")(function* (input: Input, reques
       if (++unreadable === 3)
         return { ...metadata, usage: emptyUsage(), verdict: "unsure" as const, lines: [], why: "no readable verdict", frame_parts: undefined,
           attempt, ms: Date.now() - start }
-    } else if (!limit && !retryable(String(response.failure))) {
+    } else if (reader === "first" && !retryable(String(response.failure))) {
       return yield* Effect.fail(new Error("Reviewer request refused. The check is saved for inspection."))
     }
-    if (limit && attempt >= limit) return yield* Effect.fail(new Error("no second reading"))
+    if (reader === "second" && attempt >= 2) return yield* Effect.fail(new Error("no second reading"))
     const outage = response._tag === "Failure"
     const ms = retryDelay(outage ? attempt : unreadable)
     onRetry(attempt, ms, outage)

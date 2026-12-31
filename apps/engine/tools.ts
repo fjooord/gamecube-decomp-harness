@@ -205,6 +205,7 @@ type CheckOptions = {
   sourceReview?: boolean
   verifyMatch?: boolean
   reviewFrames?: string
+  retryPatch?: string
   allow?: Approval
   logArgs?: string[]
   importSupport?: string
@@ -290,7 +291,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     if (allow) yield* box.exec(["sh", "-ec", 'umask 077; cat > "$1"', "allow", permit], JSON.stringify(allow.rows))
     const args = ["check", ...target, ...(options.sourceReview ? ["--source-review"] : []), ...tries, ...support, ...(options.logArgs ?? []), ...(allow ? ["--allow", permit] : [])]
     const { check: scored, mismatch } = yield* confirmed(box, args,
-      target, options, !retry || !!reviewFrames, origin ? undefined : partial)
+      target, options, !retry || !!reviewFrames || !!options.retryPatch, origin ? undefined : partial)
     let result: Check = { ...scored, ...version(), ...(options.sourceReview && scored.score_after === 100 && { source_review: true }), ...(allow && { allow }), ...(origin && { origin }), ...(importSupport && { support: importSupport }) }
     // A lone frame vote is a question for both readers, never permission
     // to skip the clean build, relax a partial or accept a regression.
@@ -312,6 +313,13 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     if (assessment) {
       result = assessment.proof ? { ...result, fresh: true, repair: true }
         : { ...result, status: "rejected", reasons: [...result.reasons, assessment.reason] }
+    }
+    if (options.retryPatch && (!sameEdits(options.retryPatch, result.patch) ||
+        (result.status === "passed" && result.score_after !== 100 && !proof && !result.code_gain && !result.code_right))) {
+      state.refused = true
+      state.check = { ...result, status: "rejected", reasons: ["The held edit changed or no longer qualifies for review."] }
+      journal.event(id, "check", { reason, ...state.check })
+      return state.check
     }
     journal.event(id, "check", { reason, ...result })
     if (mismatch) {

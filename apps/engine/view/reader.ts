@@ -164,7 +164,7 @@ export class Reader {
 
   private refresh() {
     const query = this.db.query<Entry & { job: string }, [number]>(`
-      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','reviewer','message','test','check','review','review-pending','settled','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version','search','switch')
+      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','reviewer','message','test','check','review','review-pending','held-review-ended','settled','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version','search','switch')
         THEN data ELSE 'null' END data FROM event WHERE rowid>? ORDER BY rowid LIMIT 500`)
     for (;;) {
       const batch = query.all(this.cursor)
@@ -338,6 +338,12 @@ export class Reader {
         row.savedNatural = d.verdict === "natural" && row.final === 100 && !!d.patch
         row.reason = d.why
       }
+    }
+    if (kind === "held-review-ended" && d.resolved && row.status === "held") {
+      // Only the new job owns the match. Preserve the first reading as history.
+      row.status = "retried"
+      row.reason = "Integrated after fresh review in job " + d.job
+      applyReview(row, { verdict: "retried" })
     }
     if (kind === "settled") {
       row.audit = { accepted: d.decision === "accept", reason: d.reason }

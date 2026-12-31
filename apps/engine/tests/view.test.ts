@@ -79,6 +79,26 @@ test("both readings survive the saved check and a hold keeps the answers after t
   } finally { j.db.close() }
 })
 
+test("only an integrated retry removes the original hold from live and replayed counts", () => {
+  const j = new Journal(":memory:")
+  try {
+    const reader = new Reader(j.db)
+    const id = j.start(job)
+    j.event(id, "review", { verdict: "held", why: "no second reading",
+      first: { verdict: "natural", class: "supported", why: "Used here" } })
+    j.end(id, "held", {})
+    j.event(id, "held-review-ended", { resolved: false, job: "failed" })
+    const held = reader.read()
+    expect(held.rows[0].status).toBe("held")
+    j.event(id, "held-review-ended", { resolved: true, job: "fresh" })
+    for (const result of [reader.read(held.cursor), new Reader(j.db).read()]) {
+      expect(result.rows[0]).toMatchObject({ status: "retried", verdict: "retried", savedNatural: false,
+        final: null, readings: { first: { grade: "supported" } } })
+      expect(result.rows[0].heldReason).toBeUndefined()
+    }
+  } finally { j.db.close() }
+})
+
 test("a shared repair job shares its worker's place while a standalone import occupies its own", () => {
   const journal = new Journal(":memory:")
   try {

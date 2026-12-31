@@ -180,8 +180,15 @@ An uncertain verdict holds the patch and names the missing check. Missing or mal
 Two explicit trick findings can return the forced lines and a fix to the worker even when both report no supporting fact.
 One fact against one `none` puts the patch on hold. The held list gives the hunk and both answers in `disputedParts`.
 An audit covers only the parts it saw. A new frame part on a later game revision needs two fresh readings.
-If Astra fails twice or the engine stops during its reading, the job stays held with reason `no second reading`.
-The journal saves the patch and available answers. The target stays closed until an audit settles it.
+Each engine process runs at most 16 second readers at once. A waiting job keeps its worker slot and its patch.
+The journal saves the first verdict in `review-pending` before the wait. The `review-started` event records the wait in milliseconds.
+Astra has ten minutes from that event for up to two attempts, including backoff. A slow first attempt may use the full time.
+If the deadline expires, both attempts fail or the engine stops before the answer, the job stays held with reason `no second reading`.
+The journal saves the patch and available answers. The target stays closed while the hold is open.
+The lead can use `retry_held_review` for a missing second reading after a positive first reading.
+The engine checks the same edit on the current game and requests two independent readings from scratch.
+Only successful integration after both readers agree clears the hold. The original job then shows `retried`.
+The new job owns the result. The original retains the first reading and its retry history.
 
 Use `engine held` to list pending jobs and `engine settle JOB accept "reason"` or `engine settle JOB refuse "reason"`.
 Both commands take `--db PATH`. Acceptance queues an import from that job on the current game.

@@ -1,4 +1,6 @@
 import { held, settle } from "../held"
+import { retryHeldReview } from "../held-retry"
+import { Journal } from "../store"
 import { Database } from "bun:sqlite"
 import { realpathSync } from "node:fs"
 import { createInterface } from "node:readline"
@@ -35,8 +37,10 @@ export function leadTools(db: Database) {
   return [
     tool("status", "See game gains today, capacity, results, faults, stalled jobs and tokens for about the last hour. gained counts newly exact functions per job. Use offset to page through active jobs.",
       T.Object({ offset: page.offset }, strict), a => db.transaction(() => status(db, catalog, a.offset))()),
-    tool("held", "List held patches with both readings. Use the job id to settle a patch.",
+    tool("held", "List held patches, readings and review retries. Use the job id to settle or retry a missing reading.",
       T.Object(page, strict), a => held(db, a.offset, a.limit)),
+    tool("retry_held_review", "Request fresh checks and two new readings for one held job missing only the second reading. Requires a positive first reading. Grants no approval.",
+      T.Object({ id: text, reason: note }, strict), a => retryHeldReview(new Journal(db), catalog, a.id, a.reason)),
     tool("settle_held", "Accept a held patch for a fresh import or refuse it with a clue for the next worker.",
       T.Object({ id: text, decision: T.Union([T.Literal("accept"), T.Literal("refuse")]), reason: note }, strict),
       a => settle(db, a.id, a.decision, a.reason)),
