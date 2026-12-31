@@ -21,7 +21,8 @@ export const report = Schema.Struct({
 export const refusal = Schema.Struct({
   reason: Schema.Literals(["conflict", "invalid patch", "unused file", "build failed", "invalid report", "incomparable report",
     "base mismatch", "target missed", "duplicate", "made others worse", "verification failed", "review changed patch",
-    "insufficient code gains", "repair gate failed", "code-right gate failed"]),
+    "insufficient code gains", "repair gate failed", "code-right gate failed", "wrong value or name on the current game",
+    "symbol map error on the current game", "code fall on the current game", "compiler check failed on the current game"]),
   declines: Schema.optionalKey(Schema.Array(change))
 })
 export const outcome = Schema.Union([report, refusal])

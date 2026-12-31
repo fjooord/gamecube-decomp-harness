@@ -61,6 +61,13 @@ elif op == "check":
         assert json.loads(pathlib.Path(args[args.index("--allow") + 1]).read_text()) == [row]
         result.update(falls=[dict(row, **{"from": 100}, bytes=4, approved=True),
                              dict(row, **{"from": 98.3}, function="frame", to=98.2, bytes=4)])
+    if header.exists() and header.read_text().strip() == "unmoved":
+        sys.exit("unexpected second check")
+    if header.exists() and after == 100 and header.read_text().strip() in ("wrong-value", "fewer-votes"):
+        assert args[-4:] == ["--tries", "20", "--support", "Verify the caller."]
+        reason = ("demo in demo is at 100%, but uses a different name" if header.read_text().strip() == "wrong-value"
+                  else "only the stack frame supports this edit: one vote short")
+        result.update(status="rejected", reasons=[reason], values=[], falls=[])
     if header.exists() and after == 99:
         result.update(falls=[], warnings=["Wrong value in an unfinished function."], better=[{"unit":"demo", "function":"demo", "from":90, "to":99, "change":"code"}])
     if header.exists() and header.read_text().strip() == "shared" and "+++ b/include/repair.h" in result["patch"]:

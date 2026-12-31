@@ -250,8 +250,8 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
           const candidate: Candidate = { job, unit, symbol, patch, ...(repair && { repair, facts: allRepaired(check) }) }
           if (codeRight) candidate.codeRight = 1
           if (allow) candidate.allow = allow
-          if (check.allow || ((repair || codeRight) && check.commit !== current.commit))
-            candidate.recheck = typeof check.support === "string" ? ["--support", check.support] : tries
+          if (allow || check.commit !== current.commit)
+            candidate.recheck = typeof check.support === "string" ? [...tries, "--support", check.support] : tries
           return { result: yield* build(box, "add", candidate, check.falls), dir: box.dir }
         }))
       const bundle = yield* Effect.cached(versionBundle(game, built.dir))

@@ -75,6 +75,18 @@ class CombinedBuild(unittest.TestCase):
             {"unit": "b", "symbol": "same", "before": 100, "after": 85}]})
         self.assertEqual(self.previous.read_text(), report(90, 100))
 
+    def test_facts_override_a_prior_frame_decision(self):
+        vote = "only the stack frame supports this edit: one vote short"
+        request = dict(patch="+text")
+        check = dict(request, status="rejected", score_after=100, reasons=[vote], worse=[], map_errors=[], falls=[])
+        scores = {("u", "exact"): 100, ("u", "open"): 90}
+        wrong = dict(unit="u", function="exact", state="wrong")
+        self.assertIsNone(build.match_refusal(request, dict(check, values=[dict(wrong, function="open")]), scores))
+        for extra in [dict(reasons=[vote, "other error"]), dict(values=[wrong]),
+                      dict(values=[dict(wrong, state="lost", function="open")]), dict(map_errors=["changed"]),
+                      dict(score_after=None), dict(worse=[wrong]), dict(falls=[dict(change="code")])]:
+            self.assertIsNotNone(build.match_refusal(request, dict(check, **extra), scores))
+
     def test_owner_frame_limit_at_publish_correction_and_clean_replay(self):
         permit = dict(unit="b", function="same", to=99.8, change="frame")
         gains = [{"unit": "a", "function": name, "from": 90, "to": 95, "change": "code"} for name in "xyz"]

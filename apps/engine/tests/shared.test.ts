@@ -140,7 +140,7 @@ test.skipIf(!ready)("one cause gains two matches and retains only approved falls
       for (const [value, symbol] of [["unlisted", "extra"], ["lost", "exact"]]) {
         const edit = patch("src/value.c", value)
         const listed = symbol === "exact" ? [...falls, { ...falls[0], function: symbol, from: 99.99, to: 99.9 }] : falls
-        const refused = yield* shared.integrate({ ...job, job: id, patch: edit }, { ...passed, patch: edit, falls: listed })
+        const refused = yield* shared.integrate({ ...job, job: id, patch: edit }, { ...passed, commit: original, patch: edit, falls: listed })
         expect(refused).toMatchObject({ reason: "made others worse", declines: [{ symbol }] })
         expect(shared.latest()).toBe(original)
         expect(queue()).toEqual(["waiting", "waiting", "waiting"])
@@ -151,7 +151,7 @@ test.skipIf(!ready)("one cause gains two matches and retains only approved falls
       expect(unverified._tag).toBe("Failure")
       const wrong = yield* Effect.exit(shared.integrate(candidate, { ...passed, patch: edit + "different", falls }))
       expect(wrong._tag).toBe("Failure")
-      const result = yield* shared.integrate(candidate, { ...passed, patch: edit, falls })
+      const result = yield* shared.integrate(candidate, { ...passed, commit: original, patch: edit, falls })
       expect(result).toMatchObject({ exact: 4, changes: [
         { symbol: "demo", after: 100 }, { symbol: "sibling", after: 100 }, { symbol: "frame", before: 98.3, after: 98.2 }
       ] })
@@ -402,7 +402,7 @@ for (const change of ["unrelated", "void", "fall", "frame"]) test.skipIf(!ready)
               usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }
             const previous = j.start(other)
             await Effect.runPromise(shared.integrate({ ...other, job: previous, patch: next }, {
-              patch: next, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
+              commit: shared.latest(), patch: next, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
             }))
             j.end(previous, "passed", {})
             parent = shared.latest()
@@ -551,7 +551,7 @@ test.skipIf(!ready)("a refused combination moves the same worker to the latest c
       const other = { symbol: "other", unit: "demo", source: "src/other.c" }
       const second = j.start({ ...other, commit: before })
       const change = patch(other.source, "right")
-      const checked = { patch: change, status: "passed" as const, score_before: 90, score_after: 100, reasons: [],
+      const checked = { commit: shared.latest(), patch: change, status: "passed" as const, score_before: 90, score_after: 100, reasons: [],
         review: { verdict: "natural" } }
       const firstBuild = yield* shared.integrate({ ...other, job: second, patch: change }, checked)
       j.end(second, "passed", {})
@@ -713,7 +713,7 @@ test.skipIf(!ready)("a three-way merge that absorbs an edit gets a fresh check a
       const { id, snapshot } = yield* shared.dispatch({ ...job, origin: "import" })
       const previous = j.start(other)
       yield* shared.integrate({ ...other, job: previous, patch: change }, {
-        patch: change, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
+        commit: shared.latest(), patch: change, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
       })
       j.end(previous, "passed", {})
       const newest = shared.latest()
@@ -1146,7 +1146,7 @@ for (const kind of ["exact", "code right", "size-only repair"]) test.skipIf(!rea
       if (code_right) expect(held(j.db).items[0].second.why).toContain("not exact")
       const previous = j.start(other)
       yield* shared.integrate({ ...other, job: previous, patch: advance }, {
-        patch: advance, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
+        commit: shared.latest(), patch: advance, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
       })
       j.end(previous, "passed", {})
       const moved = shared.latest()
@@ -1205,7 +1205,7 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("code right via " +
         expect(input.patch).toBe(whole)
         previous = j.start(other)
         await Effect.runPromise(shared.integrate({ ...other, job: previous, patch: next }, {
-          patch: next, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
+          commit: shared.latest(), patch: next, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
         }))
         j.end(previous, "passed", {})
         return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Register change." }),
@@ -1292,7 +1292,7 @@ test.skipIf(!ready)("owner allows one frame loss on an exact import across a mov
       const shared = yield* sharedGame(j, game, image, undefined, file)
       const { id, snapshot } = yield* shared.dispatch({ ...job, origin: "import" })
       const advance = patch(other.source, "right")
-      const check = { patch: advance, status: "passed" as const, score_before: 90, score_after: 100,
+      const check = { commit: shared.latest(), patch: advance, status: "passed" as const, score_before: 90, score_after: 100,
         fresh: true, reasons: [], review: { verdict: "natural" } }
       const candidate = { ...other, job: previous, patch: advance }
       expect((yield* Effect.exit(shared.integrate(candidate, { ...check, allow: imported.allow! })))._tag).toBe("Failure")
@@ -1330,3 +1330,34 @@ test.skipIf(!ready)("owner allows one frame loss on an exact import across a mov
     await expect(Effect.runPromise(verify(j.db, game, image, true))).rejects.toThrow("Missing or inconsistent import approval")
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
+
+for (const header of ["wrong-value", "fewer-votes", "unmoved"]) test.skipIf(!ready)(
+  "an exact match checks facts on a moved header, keeping the original frame decision: " + header, async () => {
+    const dir = mkdtempSync("./test-moved-match-")
+    const game = mkdtempSync(resolve(dir, "game-"))
+    const j = new Journal(resolve(dir, "test.db"))
+    try {
+      const patch = fixture(game, false, true)
+      await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+        const shared = yield* sharedGame(j, game, image)
+        const other = { ...job, symbol: "concurrent", source: "src/concurrent.cpp" }
+        const before = shared.latest()
+        const incoming = patch("include/repair.h", header) + patch(other.source, "right")
+        const check = { status: "passed" as const, score_before: 90, score_after: 100, reasons: [],
+          commit: before, review: { verdict: "natural" } }
+        const previous = j.start(other)
+        const { id } = yield* shared.dispatch(job)
+        expect(yield* shared.integrate({ ...other, job: previous, patch: incoming },
+          { ...check, patch: incoming })).toHaveProperty("report")
+        j.end(previous, "passed", {})
+        const parent = shared.latest()
+        const edit = patch("src/value.c", "right")
+        const result = yield* shared.integrate({ ...job, job: id, patch: edit }, { ...check,
+          commit: header === "unmoved" ? parent : before, patch: edit, support: "Verify the caller." }, ["--tries", "20"])
+        if (header === "wrong-value") {
+          expect(result).toEqual({ reason: "wrong value or name on the current game" })
+          expect(shared.latest()).toBe(parent)
+        } else expect(result).toMatchObject({ exact: 2 })
+      })))
+    } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+  }, 60000)

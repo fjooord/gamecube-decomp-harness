@@ -197,6 +197,34 @@ def code_right_scores(item, changes):
                     for c in changes))
 
 
+def match_refusal(request, check, scores):
+    # gc reports some hidden operand differences only in reasons. The only
+    # rejection waived here is the frame vote already judged on this patch.
+    refused = "compiler check failed on the current game"
+    if not check or check.get("score_after") is None:
+        return refused
+    if check.get("formatted") or edits(check.get("patch", "")) != edits(request["patch"]):
+        return "review changed patch"
+    reasons = check["reasons"]
+    if check.get("map_errors"):
+        return "symbol map error on the current game"
+    if (any(" is at 100%, but " in r for r in reasons) or
+            any(v["state"] == "lost" or (v["state"] == "wrong" and scores.get((v["unit"], v["function"])) == 100)
+                for v in check.get("values", []))):
+        return "wrong value or name on the current game"
+    if check.get("worse"):
+        return "made others worse"
+    if any(f.get("change") == "code" for f in check.get("falls", [])):
+        return "code fall on the current game"
+    if check["score_after"] != 100:
+        return "target missed"
+    if check["status"] == "passed" and not reasons:
+        return None
+    if check["status"] == "rejected" and len(reasons) == 1 and reasons[0].startswith("only the stack frame supports "):
+        return None
+    return refused
+
+
 def still_approved(request, check, changes, paths):
     # Only gc can distinguish a change to instructions from a frame movement.
     # The report from the full link must agree with its measurement.
@@ -398,7 +426,11 @@ def measure(request):
             if gate.returncode and mode == "replay":
                 raise ValueError("Could not run the compiler gate during correction")
             check = json.loads(gate.stdout) if not gate.returncode else {}
-            if not still_approved(request, check, result["changes"], paths):
+            if repair is None and not request.get("codeRight") and not request.get("allow"):
+                reason = match_refusal(request, check, after)
+                if reason:
+                    return dict(reason=reason)
+            elif not still_approved(request, check, result["changes"], paths):
                 reason = "code-right gate failed" if request.get("codeRight") else "repair gate failed"
                 return dict(reason=reason if mode == "replay" else "review changed patch")
             if request.get("allow") or (mode == "replay" and repair is not None):

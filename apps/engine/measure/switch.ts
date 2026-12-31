@@ -86,7 +86,7 @@ function plan(db: Database, file: string) {
 
 type Plan = Effect.Success<ReturnType<typeof plan>>
 
-function replay(box: Sandbox, script: string, { patches, first, prefix }: Plan, base: Measurement, file?: string) {
+function replay(box: Sandbox, script: string, { patches, first, prefix, prior }: Plan, base: Measurement, file?: string) {
   return Effect.gen(function* () {
     if (file) {
       const prior = yield* Schema.decodeUnknownEffect(prepared)(yield* readJson(file))
@@ -107,11 +107,18 @@ function replay(box: Sandbox, script: string, { patches, first, prefix }: Plan, 
           facts: [...JSON.parse(sizes ?? "[]"), ...JSON.parse(gameValues ?? "[]")] })), prefix }), 1800)
     const results = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(outcome)))(raw)
     if (results.length !== patches.length) return yield* Effect.fail(new Error("Incomplete switch results"))
-    return patches.map(({ job, patch, symbol }, i) => {
+    let parent = base.revision, unchecked = 0
+    const rows = patches.map(({ job, patch, symbol, repair, codeRight, allow, parent: original }, i) => {
       const result = results[i]
       if ("reason" in result) console.warn("Not integrated", job, symbol, result.reason)
+      else {
+        if (!repair && !codeRight && !allow && original !== parent) unchecked++
+        parent = result.revision
+      }
       return { job, hash: hash(patch), result }
     })
+    if (prior) console.log(`Ordinary matches carried to a new parent without another compiler check: ${unchecked}`)
+    return rows
   })
 }
 

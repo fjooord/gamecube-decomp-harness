@@ -270,6 +270,9 @@ When the last worker releases an old version, the engine removes its copy.
 
 After a natural review, `finish` waits for its turn to apply the patch to the latest commit in a private builder.
 If a clean merge changes the added or removed lines, the engine checks and reviews the new diff again.
+If only the parent moved, the publisher repeats `gc check` for an ordinary exact match.
+A lost frame vote alone does not reverse the review. A new wrong name or value at 100%, a map error or a code loss blocks publication.
+Corrections log how many ordinary matches moved to a different parent without another compiler check.
 Ninja builds and links the game. The engine compares all functions and rejects unused files, conflicts, failed builds,
 incomparable reports and missed targets. Only an [owner-approved import](#import-outside-patches) can reopen an exact function.
 For matches and repairs, an unfinished function may lose points only if the passed check for this patch lists its unit and symbol in `falls`.
