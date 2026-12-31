@@ -14,12 +14,12 @@ export function signal(db: Database, catalog: Catalog) {
 export function status(db: Database, catalog: Catalog, offset = 0) {
   const hour = Date.now() - 3600000
   const { waiting, ...cursor } = signal(db, catalog)
-  const settings = db.query<{ workers: number; owner: number | null; owner_start?: string }, []>("SELECT * FROM lead_settings").get()!
+  const settings = db.query<{ workers: number; per_file?: number; owner: number | null; owner_start?: string }, []>("SELECT * FROM lead_settings").get()!
   const { busy } = db.query<{ busy: number }, []>("SELECT count(*) busy FROM job WHERE ended IS NULL").get()!
   const recent = catalog.refused.filter(r => r.at >= hour)
   return {
     game: catalog.progress(), online: sameOwner(settings.owner, settings.owner_start ?? null),
-    workers: settings.workers, busy, free: Math.max(0, settings.workers - busy), waiting, cursor,
+    workers: settings.workers, per_file: settings.per_file ?? 1, busy, free: Math.max(0, settings.workers - busy), waiting, cursor,
     lastHour: {
       results: db.query(`SELECT status,count(*) jobs FROM job WHERE ended>=? GROUP BY status`).all(hour),
       classes: db.query(`SELECT class,count(*) jobs FROM (SELECT ${reviewClass} class FROM job WHERE ended>=?)

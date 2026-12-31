@@ -302,7 +302,9 @@ node_modules/.bin/engine import --from patches.json --workers 5
 
 Every entry becomes a job with its source filename and note. It runs the real check, review and shared build without a worker conversation.
 With a persistent engine on the same journal, the command queues the file and returns. Its worker count and review mode apply.
-Use the same `--fake` setting. Up to four online imports can run together, one per source file.
+Use the same `--fake` setting. Up to four online imports can run together.
+They share the lead's `per_file` limit with workers. It defaults to 1 and can go up to 3 through `set_workers`.
+The persistent queue uses free files first, then the least busy files. Batch mode keeps one worker per file.
 Distinct patches for the same function wait for each other. The queue skips pending duplicates and targets that already match.
 A nudge saves a clue. An unsure verdict saves a patch for inspection. A rejected import ends with the reason in its journal.
 Only the reviewer contacts Token Gateway. For an offline test, use a separate journal and `--fake apps/engine/tests/nothing.json`.
@@ -314,6 +316,19 @@ Use a copy of the recording and a new output path. The test uses 20 scripted CLI
 ```sh
 bun apps/engine/tests/replay-matches.ts recording.db proof.db
 ```
+
+To measure concurrent matches in the same file, use up to 128 distinct targets in the import format.
+Choose fewer than 20 files with several matches each. Use the same ordered input and prepared game for each limit.
+
+```sh
+bun apps/engine/tests/replay-files.ts matches.json two.sqlite 2
+bun apps/engine/tests/replay-files.ts matches.json three.sqlite 3
+```
+
+These tests use the persistent queue with 20 slots, scripted CLIs and the real shared build.
+`missed` counts saved patches that did not apply before checking. `submitted` counts jobs that reached integration.
+`stale` counts first submissions after another job for that source file published a match on a newer revision.
+`collisions` counts refusals among those first submissions. The list of all refusals includes any rechecks.
 
 ## Verify the shared game
 
