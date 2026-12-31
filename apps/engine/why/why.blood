@@ -351,7 +351,7 @@ priv fn explain_stack(c: Case, mut a: WhyAnswer) needs { std.sys.Process } {
         let (least, room) = frame_room(c.record, c.now.code, c.target, y - x)
         a.value = room
         if a.value.contains(MORE_ABOVE) {
-            a.edit = if x < y { "Give a name to a value that ours calculates in place. A declared variable takes room also when the code stays equal." }
+            a.edit = if x < y { "The original declares one more variable, or one with a larger type. Look at the types first: the final check refuses an edit that only adds a variable." }
                 else { "Take away a declared variable: write its value where it is used." }
         } else if least > 16 { a.edit = "${a.edit} One pasted call takes 4 to 12 bytes most often, so look for more than one." }
     }
