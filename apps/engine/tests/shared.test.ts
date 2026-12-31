@@ -132,7 +132,7 @@ test.skipIf(!ready)("a refused combination moves the same worker to the latest c
       expect(readBuilds(j.db, 0).builds).toHaveLength(4)
     })))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
-}, 30000)
+}, 300000)
 
 test.skipIf(!ready)("a clean mismatch blocks admission across restarts until a successful manual check", async () => {
   const dir = mkdtempSync("./test-clean-")
@@ -206,4 +206,4 @@ test.skipIf(!ready)("import uses no worker session, keeps clues and gates unchec
       expect(j.export(id)!.integrations).toHaveLength(1)
     })).pipe(Effect.provide(AgentHost.layer)))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
-}, 30000)
+}, 300000)

@@ -44,6 +44,10 @@ elif op == "keep":
         value.write_text(value.read_text().replace(edit["old"], edit["new"]))
     result = dict(kept=True, files=[source])
 elif op == "check":
+    fail = pathlib.Path("/tmp/fail-check-once")
+    if fail.exists():
+        fail.unlink()
+        sys.exit("git add -A: fatal: unable to create threaded lstat: Resource temporarily unavailable")
     after = scores[value.read_text().strip()]
     status = "nothing" if after == 90 else "passed" if after > 90 else "rejected"
     result = dict(status=status, score_before=90, score_after=after, better=[], worse=[], map_errors=[],
