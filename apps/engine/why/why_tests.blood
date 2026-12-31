@@ -276,7 +276,8 @@ test "where the original has more room in the frame" {
         (20, 32, 20, 32, ""),
         (20, 32, 28, 40, "the original has 8 bytes more below `pos`: $pasted"),
         (20, 32, 16, 28, "ours has 4 bytes more below `pos`: $pasted"),
-        (20, 32, 20, 44, "the original has 12 bytes more between `pos` and `mtx`: a variable that is declared between them"),
+        (20, 32, 20, 44, "the original has 12 bytes more between `pos` and `mtx`: a variable that is declared between them, or a larger type of `pos` in the original"),
+        (20, 32, 20, 28, "ours has 4 bytes more between `pos` and `mtx`: a variable that is declared between them, or a smaller type of `pos` in the original"),
         (20, 32, 68, 20, "the original has `pos` above `mtx`, ours below it. A variable that is declared later stands lower"),
         // `this` is an argument, so nothing is declared between it and `pos`.
         (8, 20, 8, 24, "the original has 4 bytes more between `this` and `pos`: $pasted"),
@@ -289,8 +290,8 @@ test "how much room the original has when no gap shows it" {
     let .Some(record) = read_record(FRAME, "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
     // The variables of ours end at 80, so a frame of 8 bytes more has room for 1 to 8.
     let cases: Vec<(u32, u32, i64, i64, str)> = [
-        (20, 20, 8, 1, "the original has 1 to 8 bytes more above `pos`: most often a variable that the function declares before it"),
-        (20, 20, -8, -15, "ours has 8 to 15 bytes more above `pos`: most often a variable that the function declares before it"),
+        (20, 20, 8, 1, "the original has 1 to 8 bytes more above `pos`: most often a variable that the function declares before it, or a larger type of `pos` in the original"),
+        (20, 20, -8, -15, "ours has 8 to 15 bytes more above `pos`: most often a variable that the function declares before it, or a smaller type of `pos` in the original"),
         (12, 12, 8, 1, "the original has 1 to 8 bytes more above the variables of the pasted `TActor::getPosition`: most often a variable that the function declares"),
         // `this` is an argument, and `@8` has no name.
         (8, 16, 24, 17, "the original has 17 to 24 bytes more for variables and temporaries. No instruction shows where"),
