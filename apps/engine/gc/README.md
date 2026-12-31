@@ -183,7 +183,7 @@ The report compares instructions and skips what they point to. So a function at 
 A row has `unit`, `function`, `original`, `before`, `now` and `state`. `before` is null when an instruction of the function was wrong before the edit.
 
 - A repaired value proves only itself. When the frame of the same function moves too, or another function gets exact by its frame, that needs [its own proof](#what-a-stack-frame-can-prove).
-- `lost` also works in a function with wrong instructions, as long as the edit changes only what its instructions use. When the edit changes the instructions of an unfinished function as well, `gc check` cannot tell which value belongs where and says nothing.
+- `lost` also works in a function with wrong instructions, as long as the edit changes only what its instructions use. When the edit changes the instructions of an unfinished function as well, `values` has no row for it, and only the warning under "A wrong value in an unfinished function" can tell.
 
 In the game at a100887be, 12,458 functions have the right instructions and 11,063 of them are at 100%. 6 of those used something wrong that changes how the game plays, all in text that people wrote. Of 88 wrong numbers, names and strings put into functions at 99.6% or more, the check refuses all 86 that change the object.
 
