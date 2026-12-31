@@ -9,6 +9,7 @@ tool = sys.argv[1]
 NEXT = "15ffa7ee5fa9a29f19189bc630e52a0c7d056ae4"
 CARD, CARD_H = "src/System/CardManager.cpp", "include/System/CardManager.hpp"
 JUMP, SLIP = "src/Player/MarioJump.cpp", "\tif (mStatusTimer > 120 && mPosition.y - mGroundHeight > 500.0f)\n"
+GUIDE, SHOW = "src/GC2D/Guide.cpp", "\tunk128[0]->getPane()->show();\n\tunk128[1]->getPane()->show();\n"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
 git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
 
@@ -56,6 +57,10 @@ CASES = {
     "a new variable that moves the stack the same way, to 100%": (
         lambda: edit(JUMP, SLIP, "\tu32 room = 0;\n" + SLIP),
         lambda a: a["reasons"] == ["the edit only changes the stack frame"] and a["better"][0]["to"] == 100,
+    ),
+    "a loop in place of two equal lines that moves the stack, to 100%": (
+        lambda: edit(GUIDE, SHOW, "\tfor (int i = 0; i < 2; ++i)\n\t\tunk128[i]->getPane()->show();\n"),
+        lambda a: a["status"] == "passed" and [b["function"] for b in a["better"]] == ["resetObjects__6TGuideFv"] and a["better"][0]["to"] == 100,
     ),
     "an inline getter that only moves the stack, and no function is at 100%": (
         lambda: edit("src/Player/MarioRun.cpp", "&& mWaterGun->isEmitting()", "&& getWaterGun()->isEmitting()"),

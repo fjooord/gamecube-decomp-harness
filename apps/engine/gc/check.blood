@@ -140,15 +140,15 @@ priv fn map_errors(files: Vec<str>) -> Vec<str> needs { std.sys.Process } fails 
 
 /// True when the changed sources declare more local variables than the base. A new variable moves the stack by itself.
 priv fn adds_variable(files: Vec<str>, revision: str) -> bool needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
-    let before: u64 = 0
-    let after: u64 = 0
+    let before = ""
+    let after = ""
     for f in files {
         if !is_source(f) { continue }
         // A new file is not in the base: git answers nothing.
-        before += local_variables(std.text.from_utf8_lossy(std.sys.run_bytes(command("git", ["show", "$revision:$f"], WORK), 0)?.stdout))
-        if std.sys.Fs.exists("$WORK/$f")? { after += local_variables(std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f")?)) }
+        before.push("${std.text.from_utf8_lossy(std.sys.run_bytes(command("git", ["show", "$revision:$f"], WORK), 0)?.stdout)}\n")
+        if std.sys.Fs.exists("$WORK/$f")? { after.push("${std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f")?)}\n") }
     }
-    after > before
+    adds_local(local_variables(before), local_variables(after))
 }
 
 /// Looks into every object that the edit changed, for what the scores do not say.

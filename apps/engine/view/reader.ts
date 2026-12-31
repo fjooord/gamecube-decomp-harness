@@ -7,6 +7,8 @@ export type Item = {
   source: string
   model?: string
   thinking?: string
+  note?: string
+  wait?: "box" | "gateway"
   started: number
   ended: number | null
   place: number
@@ -33,6 +35,24 @@ export type Item = {
 }
 export type Entry = { seq: number; at: number; kind: string; data: string }
 type Usage = { at: number; input: number; cached: number; output: number }
+type Target = { id: number; unit: string; symbol: string; note: string | null; state: string; job: string | null }
+
+// The lead can change capacity and add or remove work without any worker
+// events. Read bounded slices in one snapshot, even on an empty poll.
+function readLead(db: Database) {
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get()) return
+  return db.transaction(() => {
+    const settings = db.query<{ workers: number; waiting: number }, []>(`SELECT workers,
+      (SELECT count(*) FROM lead_target WHERE state='waiting') waiting FROM lead_settings`).get()
+    if (!settings) return
+    const columns = "SELECT id,unit,symbol,note,state,job FROM lead_target"
+    return {
+      ...settings,
+      latest: db.query<Target, []>(columns + " ORDER BY id DESC LIMIT 20").all(),
+      queued: db.query<Target, []>(columns + " WHERE state='waiting' ORDER BY id LIMIT 20").all()
+    }
+  })()
+}
 
 export function outcome(row: Item) {
   if (row.status === "failed" || row.status === "interrupted") return "Failed"
@@ -107,6 +127,7 @@ export class Reader {
         unit: d.unit,
         symbol: d.symbol,
         source: d.source,
+        ...(d.note && { note: d.note }),
         started: at,
         ended: null,
         place,
@@ -160,10 +181,23 @@ export class Reader {
       row.replies = 0
     }
     if (kind === "initial") row.initial = d.score
-    if (kind === "retry" || kind === "review-retry") row.reason = String(d.reason ?? d.error ?? "")
+    if (row.wait && (kind === "container" || kind === "initial" || kind === "closed" || kind === "review" ||
+        kind === "review-unreadable" || kind === "answer" || kind === "call" || kind === "write-up" ||
+        (kind === "message" && d.role === "assistant"))) {
+      delete row.wait
+      row.reason = ""
+      row.step = kind === "review-unreadable" ? "Code review" : "Looking"
+    }
+    if (kind === "sandbox-wait") {
+      row.wait = "box"
+      row.step = "Waiting for box"
+    }
+    if (kind === "retry" || kind === "review-retry") {
+      row.wait = "gateway"
+      row.reason = String(d.reason ?? d.error ?? "")
+    }
     if (kind === "retry") row.step = "Model retry " + d.attempt
     if (kind === "review-retry") row.step = "Review retry " + d.attempt
-    if (kind === "message" && d.role === "assistant" && row.step.startsWith("Model retry")) row.step = "Looking"
     if (kind === "message" && d.role === "user" && row.initial === null) {
       const first = d.content?.[0]?.text?.match(/^First diff: (.+)$/m)
       if (first) {
@@ -250,6 +284,7 @@ export class Reader {
       this.cursor = this.places = this.last = after = 0
     }
     this.refresh()
+    const lead = !this.snapshot && !this.replay ? readLead(this.db) : undefined
     const now = replay?.clock ?? (this.snapshot && this.last ? this.last : Date.now())
     const first = this.rows.values().next().value?.started ?? now
     const since =
@@ -288,7 +323,8 @@ export class Reader {
       // A trace or an incremental response can omit other running jobs.
       activeCount: this.active.size,
       places: this.places,
-      waiting: this.waiting,
+      ...(lead && { lead }),
+      waiting: lead?.waiting ?? this.waiting,
       inferred: this.inferred,
       gate: this.gate || this.recorded > 0,
       afterRun: row ? row.afterRun : this.recorded > 0 && this.recorded === this.rows.size,

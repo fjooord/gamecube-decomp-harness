@@ -167,23 +167,40 @@ priv fn check_statement(file: str, ts: Vec<Token>, s: Statement, uses: Map<str, 
     if is_static && inner != .Type && !file.ends_with(".h") && !file.ends_with(".hpp") && used < 2 && !in_game(name) { out.push("$at adds the static `$name`, and nothing uses it") }
 }
 
-/// How many local variables the functions of a file declare. Parameters do not count.
-pub fn local_variables(source: str) -> u64 {
+/// What the functions of a file declare. Parameters do not count. `counters` are the local variables that count the passes of a loop.
+pub struct Locals { all: i64, counters: i64, statements: i64 }
+
+/// True when an edit declares more local variables than before. The counter of a loop is free when the loop replaces repeated statements.
+pub fn adds_local(before: Locals, after: Locals) -> bool {
+    let loops = std.num.min(after.counters - before.counters, before.statements - after.statements)
+    after.all - before.all > std.num.max(loops, 0)
+}
+
+pub fn local_variables(source: str) -> Locals {
     let ts = tokens(source)
-    let all: u64 = 0
+    let all: i64 = 0
+    let counters: i64 = 0
+    let count: i64 = 0
     for s in statements(ts) {
+        // The head of a `for` holds two `;` and is no statement.
+        if s.in_body && ts[s.to].text == ";" { count += if ts[s.from..s.to].any({ t => t.text == "for" }) { -1 } else { 1 } }
         if s.inner != .Body || s.from >= s.to || is_statement(ts[s.from].text) { continue }
         // `for (int i = 0;`
         let from = if ts[s.from].text == "for" { s.from + 2 } else { s.from }
         let words: u64 = 0
         let depth: u64 = 0
-        let names: u64 = 0
+        let names: i64 = 0
         for i in from..s.to {
             let t = ts[i].text
             if names == 0 && depth == 0 && (t == "=" || t == "(" || t == "[" || t == ",") {
                 // One word is a call or a plain statement, not a declaration.
                 if words < 2 { break }
                 names = 1
+            }
+            // `i < a->b` is no template.
+            if names == 0 && t == "-" && word_at(ts, i + 1) == ">" {
+                words = 0
+                break
             }
             if t == "(" || t == "[" || t == "<" { depth += 1 }
             else if t == ")" || t == "]" || t == ">" { if depth > 0 { depth -= 1 } }
@@ -197,9 +214,37 @@ pub fn local_variables(source: str) -> u64 {
         }
         if names == 0 && words >= 2 && ts[s.to].text == ";" { names = 1 }
         all += names
+        if names == 1 && ts[s.from].text == "for" && counts_passes(ts, s) { counters += 1 }
     }
-    all
+    Locals { all, counters, statements: count }
 }
+
+/// `for (int i = 0; i < n; ++i)` with `i` in its body. Not when the numbers say that it runs once.
+priv fn counts_passes(ts: Vec<Token>, head: Statement) -> bool {
+    if word_at(ts, head.to - 2) != "=" { return false }
+    let name = word_at(ts, head.to - 3)
+    let end = head.to + 1
+    while end < ts.len() && word_at(ts, end) != ";" { end += 1 }
+    let step = "${word_at(ts, end + 1)}${word_at(ts, end + 2)}${word_at(ts, end + 3)}"
+    if word_at(ts, head.to + 1) != name || word_at(ts, end + 4) != ")" || (step != "++$name" && step != "$name++" && step != "--$name" && step != "$name--") { return false }
+    let equal = word_at(ts, head.to + 3) == "="
+    let first: Option<i64> = try std.num.parse_i64(word_at(ts, head.to - 1))
+    let last: Option<i64> = try std.num.parse_i64(word_at(ts, end - 1))
+    if end == head.to + (if equal { 5 } else { 4 }) && first is .Some(a) && last is .Some(b) {
+        let passes = std.num.max(a - b, b - a) + (if equal && word_at(ts, head.to + 2) != "!" { 1 } else { 0 })
+        if passes < 2 { return false }
+    }
+    let depth: u64 = 0
+    for i in end + 5..ts.len() {
+        let t = ts[i].text
+        if t == name { return true }
+        if t == "(" || t == "{" { depth += 1 } else if (t == ")" || t == "}") && depth > 0 { depth -= 1 }
+        if depth == 0 && (t == ";" || t == "}") { return false }
+    }
+    false
+}
+
+priv fn word_at(ts: Vec<Token>, i: u64) -> str { if i < ts.len() { ts[i].text.clone() } else { "" } }
 
 priv fn is_statement(word: str) -> bool {
     word == "return" || word == "delete" || word == "new" || word == "else" || word == "goto" || word == "case" || word == "using" || word == "typedef" || word == "throw"
