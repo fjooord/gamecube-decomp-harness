@@ -57,7 +57,6 @@ A new edit is one generator in `edits.py`: it yields `Edit(cost, label, patches)
 
 ## Limits
 
-- Only files below `src/` and `include/` are searched. The project does not let agents work on libraries, so a function of `libs/` gets `nothing` at once, and `text` says why.
 - A function where only the stack frame differs is left alone. `text` says so.
 - An inline function in a header is never changed. When its body is wrong, all functions that use it stay open.
 - Only files of GC/1.2.5, as for `why`.

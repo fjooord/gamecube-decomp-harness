@@ -102,8 +102,7 @@ def find_function(root, symbol, lines):
     name = symbol.split("__")[0]
     owner = re.match(r"(?:.*?__)?(?:Q\d)?\d+([A-Za-z_]\w*)", symbol)
     owner = owner[1] if owner else ""
-    # Lines alone are not enough: the function can come from a header, and lines there have the same numbers.
-    best, most = None, 1
+    best, most = None, 0
     for node in definitions(root):
         first = head(node).decode("utf-8", "replace")
         inside = sum(node.start_point[0] < n <= node.end_point[0] + 1 for n in lines)
