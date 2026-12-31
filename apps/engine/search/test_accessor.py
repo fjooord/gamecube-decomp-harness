@@ -114,6 +114,10 @@ void ff(TFoo* foo) { g(foo); }
         self.assertEqual(self.left_out(header, header.replace(b"1", b"2"), "include/Foo.hpp"), ["run__4TFooFv"])
         self.assertEqual(self.left_out(b"", self.OLD), ["__ct__4TFooFv", "__dt__4TFooFv", "run__4TFooFv", "run__4TBarFv", "execute__9TNerveFooCFP24TSpineBase<10TLiveActor>", "ff__FP4TFoo", "__sinit_foo_cpp"])
 
+    def test_a_function_that_moved_with_something_it_uses(self):
+        changed = by_workers({}, {}, {}, {("foo", "run__4TFooFv")})
+        self.assertEqual([changed(u, "run__4TFooFv") for u in ("foo", "bar")], [True, False])
+
     def test_names_of_the_compiler(self):
         for symbol, wanted in (("@80@__dt__4TFooFv", ("~TFoo", "TFoo")), ("__mi__Q29JGeometry8TVec3<f>CFv", ("operator", "TVec3")), ("main", ("main", "")), ("load__Q26JDrama4TFooFv", ("load", "TFoo"))):
             self.assertEqual(name_in_object(symbol), wanted)

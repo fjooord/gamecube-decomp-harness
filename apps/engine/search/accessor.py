@@ -396,8 +396,7 @@ class Twin:
             raise Wrong("the game does not build: " + made.stdout[-600:])
         for folder in ("src", "include"):
             shutil.copytree(WORK / BUILD / folder, WORK / keep / folder)
-        report = json.loads((WORK / BUILD / "report.json").read_text())
-        return {(u["name"], f["name"]): f.get("fuzzy_match_percent", 0.0) for u in report["units"] for f in u.get("functions", ())}
+        return read_scores(WORK / BUILD / "report.json")
 
 
 def places_of(mistake, sites, data):
@@ -552,16 +551,24 @@ def changed_functions(old, new):
             for n in definitions(parse(mask(new))) if lines & set(range(n.start_point[0], n.end_point[0] + 1))}
 
 
-def by_workers(texts, people, sources):
-    """Tells of (unit, function) if its code is not what people wrote. The function stands in the source of its unit or in a header."""
+def by_workers(texts, people, sources, moved=()):
+    """Tells of (unit, function) if its code is not what people wrote. The function stands in the source of its unit or in a header.
+    `moved` has those with another score than then: this run changed something that they use."""
     changed = {p: changed_functions(people.get(p, b""), data) for p, data in texts.items() if data != people.get(p)}
 
     def tell(unit, symbol):
+        if (unit, symbol) in moved:
+            return True
         if symbol.startswith("__sinit_"):
             return sources.get(unit) in changed
         name, owner = name_in_object(symbol)
         return any((name, x) in found for p, found in changed.items() if p == sources.get(unit) or p.endswith((".h", ".hpp")) for x in (owner, ""))
     return tell
+
+
+def read_scores(path):
+    """{(unit, function): score} of a report."""
+    return {(u["name"], f["name"]): f.get("fuzzy_match_percent", 0.0) for u in json.loads(path.read_text())["units"] for f in u.get("functions", ())}
 
 
 def judge(better, worse):
@@ -584,7 +591,7 @@ def tell(out, name, member):
     if out["left_out"] is None:
         start += f"The prepared game has no copy of what people wrote ({PEOPLE}), so functions that this run changed count too. "
     elif out["left_out"]:
-        start += f"{out['left_out']} more functions do not count, because their code changed since people wrote it. "
+        start += f"{out['left_out']} more functions do not count, because they or what they use changed since people wrote them. "
     return start + {
         "refuted": "A real accessor holds everywhere, so this one is refuted. Do not keep it at the places where it helps.",
         "holds": "No function speaks against it, so the accessor holds.",
@@ -627,10 +634,11 @@ def run(a):
     better, worse = compare((now, "build/now"), built[put])
     both = compare(built["member"], built["accessor"]) if len(built) > 1 else (better, worse)
     left_out = None
-    if (WORK / PEOPLE / "src").is_dir():
+    if (WORK / PEOPLE / "report.json").is_file():
         people = {p: (WORK / PEOPLE / p).read_bytes() for p in game.text if (WORK / PEOPLE / p).is_file()}
         sources = {u["name"]: u.get("metadata", {}).get("source_path") for u in json.loads((WORK / "objdiff.json").read_text())["units"]}
-        changed = by_workers(game.text, people, sources)
+        then = read_scores(WORK / PEOPLE / "report.json")
+        changed = by_workers(game.text, people, sources, {key for key in now if now[key] != then.get(key)})
         old = tuple([c for c in side if not changed(c["unit"], c["function"])] for side in both)
         left_out = sum(map(len, judge(*both)[1:])) - sum(map(len, judge(*old)[1:]))
         both = old
