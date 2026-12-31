@@ -40,7 +40,7 @@ and process start time. It removes abandoned homes that belong to the current us
 The engine serializes tool calls per conversation. Workers see 16 tools throughout the job.
 Images with `/opt/gc/accessor` also offer `test_accessor`. Give it a member such as `TPoint::mValue`
 or a global name, and an existing getter or setter name without parentheses.
-It compares uses across the game in a disposable copy, records one test and stops after 180 seconds.
+It compares uses across the game in a disposable copy, records one test and stops after 300 seconds.
 A tool that belongs to the other phase returns a one-sentence refusal.
 A reviewer has its own conversation and only six tools. It can call `read`, `grep`, `glob`, `diff`, `draft` and `why`.
 

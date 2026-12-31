@@ -129,7 +129,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
   const target = targetArgs(job)
   const testAccessor = ({ member, accessor }: Static<typeof accessorArgs>) => Effect.gen(function* () {
     const start = Date.now()
-    const answer = yield* box.exec(["/opt/gc/accessor", "--member", member, "--with", accessor], "", 180).pipe(
+    const answer = yield* box.exec(["/opt/gc/accessor", "--member", member, "--with", accessor], "", 300).pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(accessorResult)), Effect.result)
     const tested = { id: accessor, member, accessor, ms: Date.now() - start, error_kind: null, ...version() }
     const idea = `Use ${accessor} for ${member}`, expect = "The accessor holds across the game."

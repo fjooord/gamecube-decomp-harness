@@ -100,7 +100,7 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
         expect(data.answers.at(-1)?.text).toContain("Coding tools are off")
       }
     }
-    expect(probes).toEqual([[["/opt/gc/accessor", "--member", member, "--with", accessor], "", 180]])
+    expect(probes).toEqual([[["/opt/gc/accessor", "--member", member, "--with", accessor], "", 300]])
     const target = ["check", "--function", job.symbol, "--unit", job.unit]
     expect(checks).toEqual([target, [...target, "--tries", "3"]])
   } finally { j.db.close() }
@@ -362,7 +362,7 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
   })
 
   test("write-up timeout ends a hung child and keeps a partial gain", async () => {
-    const { events, result } = await run([edit("base", "stack"), call("finish", { reason: "Done", out_of_ideas: true }), { waitMs: 1800 }],
+    const { events, result } = await run([edit("base", "stack"), call("finish", { reason: "Done", out_of_ideas: true }), { waitMs: 3000 }],
       { ...config, writeUpMs: 150 })
     expect(result.status).toBe("passed")
     expect(result.check?.score_after).toBe(99)
