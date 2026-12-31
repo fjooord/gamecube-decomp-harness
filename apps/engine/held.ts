@@ -36,7 +36,7 @@ export function settle(db: Database, id: string, decision: string, reason: strin
     const { patch, second, code_right, repair, support, commit } = JSON.parse(row.data)
     const journal = new Journal(db)
     const indexed = db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get()
-    if (indexed) db.run("UPDATE lead_target SET state='obsolete' WHERE state='waiting' AND unit=? AND symbol=?",
+    if (indexed) db.run("UPDATE lead_target SET state='obsolete' WHERE state='waiting' AND imported IS NULL AND unit=? AND symbol=?",
       [row.unit, row.symbol])
     if (decision === "accept") {
       if (!indexed)

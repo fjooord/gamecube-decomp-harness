@@ -575,6 +575,23 @@ test("audited tricks and dependent failures wait for an explicit retry, keep the
   await start(true, 0)
 })
 
+test("settling a hold retires a waiting worker but keeps another import for that function", async () => {
+  for (const decision of ["accept", "refuse"]) {
+    const { db, journal, dir } = setup()
+    prepare(db, dir)
+    const id = journal.start(first)
+    journal.event(id, "review", { verdict: "held", patch: "held edit" })
+    journal.end(id, "held", {})
+    const imported = JSON.stringify({ patch: "independent edit", note: "retry", from: "changes.json" })
+    for (const item of [null, imported])
+      db.run("INSERT INTO lead_target(unit,symbol,source,imported) VALUES(?,?,?,?)", [first.unit, first.symbol, first.source, item])
+    await client(db)("settle_held", { id, decision, reason: "Reviewed the held edit" })
+    expect(db.query("SELECT state,imported FROM lead_target ORDER BY id LIMIT 2").all()).toEqual([
+      { state: "obsolete", imported: null }, { state: "waiting", imported }
+    ])
+  }
+})
+
 test("held targets stay closed until an audit refusal leaves its reason in worker history", async () => {
   const { db, journal, dir } = setup()
   prepare(db, dir)
