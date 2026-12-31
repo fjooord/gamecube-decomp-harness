@@ -201,10 +201,18 @@ priv fn run_compiler(u: Unit, tree: str, more: [str], made: str, real: bool, too
     }
 }
 
-/// The parts of the compiler's output with an error. A file can have many warnings before the first one.
+/// The parts of the compiler's output with an error. A file can have many warnings before the first one, and only the first part of a file
+/// says which file it is.
 pub fn only_errors(output: str) -> str {
     let out = ""
-    for part in "\n$output".split("\n### ") { if part.contains("Error:") { out.push("### ${part.trim()}\n") } }
+    let place = ""
+    for part in "\n$output".split("\n### ") {
+        let lines = part.lines()
+        let named = lines.filter({ l => l.starts_with("#") && ["File: ", "In: ", "From: "].any({ w => l[1..].trim().starts_with(w) }) })
+        if !named.is_empty() { place = "${std.text.join(named, "\n")}\n" }
+        if !part.contains("Error:") { continue }
+        out.push("### ${lines[0]}\n${if named.is_empty() { place } else { "" }}${std.text.join(lines[1..].to_vec(), "\n").trim()}\n")
+    }
     if out == "" { output.clone() } else { out }
 }
 
