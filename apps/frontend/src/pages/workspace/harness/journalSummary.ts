@@ -82,6 +82,7 @@ export const codeRightLabel = "Right code, stack still wrong";
 // Only the recheck on the published parent can approve a reopened match.
 // A requested allowance, an isolated check or a partial-score drop is insufficient.
 export function approvedFalls(m: Measurement) {
+  if (m.auditProof) return [];
   const approved = new Set<string>();
   for (const f of m.rechecked?.falls ?? []) {
     if (!f || typeof f !== "object" || !("approved" in f) || f.approved !== true ||
@@ -92,6 +93,18 @@ export function approvedFalls(m: Measurement) {
   return m.changes.filter(c => c.before === 100 && c.after < 100 &&
     approved.delete(JSON.stringify([c.unit, c.symbol, c.after])));
 }
+
+// A correction can affect several functions, including ones already below 100%.
+// Match the linked report, not the requested losses in the imported patch.
+export function auditFalls(m: Measurement) {
+  if (!m.auditProof) return [];
+  const losses = new Set(m.auditProof.falls.map(f => JSON.stringify([f.unit, f.function, f.from, f.to])));
+  return m.changes.filter(c => c.after < c.before && losses.delete(JSON.stringify([c.unit, c.symbol, c.before, c.after])));
+}
+export const auditJobs = (s: Snapshot) => new Set(s.builds.flatMap(b =>
+  "report" in b.result && b.result.auditProof ? [b.job] : []));
+export const auditLabel = "Taken out by the audit";
+export const scoreChange = (c: Change) => c.unit + " · " + c.symbol + " · " + c.before + "% → " + c.after + "%";
 
 export function repairedFacts(m: Measurement) {
   let sizes = 0, values = 0;
@@ -150,7 +163,9 @@ export function confirmedChanges(s: Snapshot, found: (...fields: string[]) => bo
       count += exact.length;
       matches.push({ ...target, job, seq, changes });
     }
+    const corrected = auditFalls(result);
     for (const c of visible) {
+      if (corrected.includes(c)) continue;
       if (c.after < c.before) breakages.push({ ...c, job, seq });
       else if (!repair && nearer(c)) {
         gainCount++;
@@ -198,13 +213,14 @@ export function lastHour(s: Snapshot) {
     measured.start.at <= since && measured.points.length &&
     measured.points.every(b => b.result.total === measured.start.result.total) ? measured.exact : null;
   const jobs = new Map(s.rows.map(r => [r.id, r]));
-  let fromImports = 0, fromRechecks = 0, fromSearch = 0, unknown = 0;
+  let fromImports = 0, fromRechecks = 0, fromSearch = 0, fromAudit = 0, unknown = 0;
   if (rate !== null && measured) {
     let previous = measured.start.result.exact;
     for (const b of measured.points) {
       const delta = b.result.exact - previous;
       const job = jobs.get(b.job);
-      if (job?.importFile) fromImports += delta;
+      if (b.result.auditProof) fromAudit += delta;
+      else if (job?.importFile) fromImports += delta;
       else if (job?.recheckOf) fromRechecks += delta;
       else if (job?.searchSolved) fromSearch += delta;
       else if (!job) unknown += delta;
@@ -212,7 +228,7 @@ export function lastHour(s: Snapshot) {
     }
   }
   return {
-    rate, fromImports, fromRechecks, fromSearch, unknown, jobs: done.length,
+    rate, fromImports, fromRechecks, fromSearch, fromAudit, unknown, jobs: done.length,
     imports: done.filter(r => r.importFile).length, rechecks: done.filter(r => r.recheckOf).length,
     searches: done.filter(r => r.searchSolved).length,
     natural: uniqueTargets(done.filter(r => r.savedNatural)),
@@ -248,10 +264,13 @@ export function summary(s: Snapshot) {
   const checked = finished.filter(r => r.exact);
   const held = s.rows.filter(r => r.status === "held").length;
   const measured = progress(s.builds, s.since);
+  const corrections = measured?.points.filter(b => b.result.auditProof)
+    .map(b => ({ ...b, losses: auditFalls(b.result) })) ?? [];
+  const corrected = corrections.flatMap(b => b.losses);
   // The selector's historical targets omit stack-only differences. This is
   // the whole report, including functions with no source to queue.
   const below100 = measured ? measured.latest.result.total - measured.latest.result.exact : null;
   const workers = active.length ? active : finished.filter(row => s.afterRun || !row.afterRun);
   const models = [...new Set(workers.map(workerModel).filter(Boolean))].join(", ");
-  return { active, finished, saved, checked, held, measured, below100, models };
+  return { active, finished, saved, checked, held, measured, below100, models, corrections, corrected };
 }

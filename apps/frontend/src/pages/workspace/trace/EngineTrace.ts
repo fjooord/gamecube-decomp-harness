@@ -1,7 +1,7 @@
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { TestProgressPanel } from "../harness/subphases/run/components/progress-panel";
-import { approvedFalls, codeRightLabel, finished, finishedLabel, formatScore, gateLabel, heldReason, judgeAnswers, nearer, originLabel, repairedFacts, repairLabel, reviewLabel, sharedRepair, stamp, withdrawalReason,
+import { approvedFalls, auditFalls, auditLabel, codeRightLabel, finished, finishedLabel, formatScore, gateLabel, heldReason, judgeAnswers, nearer, originLabel, repairedFacts, repairLabel, reviewLabel, scoreChange, sharedRepair, stamp, withdrawalReason,
   workerModel, type Item, type Snapshot } from "../harness/journalSummary";
 import { InfoRows, PanelSection, PanelTitle, Pill } from "@/components/primitives";
 import { asArray, asObject, text } from "@/lib/format";
@@ -16,6 +16,26 @@ export function compilerDeclines(falls: unknown) {
   return asArray(falls).map(asObject).map(f => {
     const kind = f.change === "frame" ? "Stack offset" : f.change === "code" ? "Code" : "Type not recorded";
     return kind + " · " + f.unit + " · " + f.function + " " + pct(f.from) + " → " + pct(f.to) + " · " + f.bytes + " bytes";
+  });
+}
+
+// The pending event names the measured parts even if the final verdict omits
+// that list. The two answers are independent and can arrive in different orders.
+export function framePartAnswers(parts: unknown, first: unknown, second: unknown, pending = false) {
+  const answers = [first, second].map(judge => asArray(asObject(judge).frame_parts).map(asObject));
+  return asArray(parts).map(asObject).filter(part => text(part.id)).map(part => {
+    const location = [text(part.file), typeof part.line === "number" ? part.line : ""].filter(Boolean).join(":");
+    const readings = answers.map((rows, i) => {
+      const matches = rows.filter(r => r.id === part.id);
+      const answer = matches[0];
+      const fact = text(answer?.fact).trim();
+      const where = text(answer?.where).trim();
+      const detail = pending && i === 1 ? "Checking" : !matches.length ? "No answer recorded"
+        : matches.length > 1 ? "Multiple answers recorded" : !fact ? "Unreadable answer"
+        : /^none\.?$/i.test(fact) ? "No outside evidence" : fact + " · " + (where || "Source missing");
+      return "Judge " + (i + 1) + " · " + detail;
+    });
+    return [[part.id, location].filter(Boolean).join(" · "), ...readings].join("\n");
   });
 }
 
@@ -72,6 +92,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   const repair = build && "report" in build.result && sharedRepair(build.result);
   const measurement = !withdrawn && build && "report" in build.result ? build.result : undefined;
   const falls = measurement ? approvedFalls(measurement) : [];
+  const audit = measurement?.auditProof;
   const facts = measurement ? repairedFacts(measurement) : "";
   const integrated = !build ? (job.integration?.reason ? "Previously refused · " + job.integration.reason : "")
     : "reason" in build.result ? "Not integrated · " + build.result.reason
@@ -88,6 +109,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   let count = 0;
   let latestCheck = "";
   let judgeReason = "";
+  let pendingParts: unknown;
+  const pendingReview = job.verdict === "pending" ? s.events.findLast(e => e.kind === "review-pending")?.seq : undefined;
   const scores = job.initial === null ? [] : [{ seq: 0, at: job.started, value: job.initial }];
   const timeline = s.events.map(({ at, seq, kind, data }) => {
     if (kind === "message" || kind === "system" || kind === "start") return null;
@@ -118,7 +141,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
         const label = (s.correction && Number(d.seq) <= s.correction.through ? "Rebuilt #" : "Shared build #") + d.seq;
         if (decision.reason) return row(label + " refused", text(decision.reason), "text-warn");
         if (withdrawn) return row("Earlier build #" + d.seq + " · withdrawn", "", "text-warn");
-        return row(label + (decision.codeRight ? " · " + codeRightLabel : decision.repair === true ? " · shared repair integrated" : " integrated"),
+        return row(label + (decision.auditProof ? " · Audit correction" : decision.codeRight ? " · " + codeRightLabel : decision.repair === true ? " · shared repair integrated" : " integrated"),
           decision.exact + "/" + decision.total + " exact", "text-up");
       }
       case "facts": {
@@ -163,9 +186,17 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
             d.patch ? fold("Diff", text(d.patch)) : null,
           ));
       }
-      case "review-pending": return row("First judge finished", "Waiting for the second judge", "text-soft");
+      case "review-pending": {
+        pendingParts = d.frameParts;
+        const parts = seq === pendingReview ? framePartAnswers(pendingParts, d.first, undefined, true) : [];
+        return row("First judge finished", "Waiting for the second judge", "text-soft",
+          parts.length ? fold("Stack-only parts (" + parts.length + ")", parts.join("\n\n")) : undefined);
+      }
       case "settled": return row(d.decision === "accept" ? "Audit accepted · queued for recheck" : "Audit refused", text(d.reason));
-      case "review":
+      case "review": {
+        const parts = d.first ? framePartAnswers(d.frameParts ?? pendingParts, d.first, d.second) : [];
+        pendingParts = undefined;
+        if (d.takeout && d.by === "audit") return row(auditLabel, text(d.why), "text-soft");
         if (job.judgeClass && d.class === job.judgeClass) judgeReason = text(d.why);
         if (d.withdrawn && !d.class) return row("Withdrawn · fake", text(d.why, "Judge reason not recorded"), "text-warn");
         return row([d.withdrawn ? "Withdrawn" : d.correction ? "Gate correction" : withdrawn ? "Earlier gate" : "Gate", d.verdict, reviewLabel(d.class, d.by)].filter(Boolean).join(" · "),
@@ -177,8 +208,10 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
                 ["Judge " + (i + 1), answer.model, reviewLabel(answer.class, null) || answer.verdict || "No answer recorded",
                   answer.why, ...asArray(answer.lines), answer.hint && "Hint · " + answer.hint].filter(Boolean).join(" · "));
             }) : null,
+            parts.length ? fold("Stack-only parts (" + parts.length + ")", parts.join("\n\n")) : null,
             d.patch ? fold("Diff", text(d.patch)) : null,
           ));
+      }
       case "retry":
       case "review-retry": return row(kind === "retry" ? "Model gateway retry" : "Review gateway retry",
         "Attempt " + d.attempt + (d.ms ? " · " + d.ms + " ms" : ""), "text-warn");
@@ -201,7 +234,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   if (check.status || latestCheck) rows.push(["Compiler check", check.status ? `${check.status} · ${pct(check.score_after)}` : latestCheck]);
   if (s.repairGains !== undefined) rows.push(["Independent code gains",
     s.repairGains + " at compiler check · template copies count once"]);
-  if (job.verdict) rows.push(["Gate", gateLabel(job) || job.verdict]);
+  if (audit) rows.push(["Audit correction", audit.before + "% → " + audit.after + "%"]);
+  else if (job.verdict) rows.push(["Gate", gateLabel(job) || job.verdict]);
   if (job.final !== null) rows.push(["Saved", pct(job.final)]);
   if (integrated && !withdrawn) rows.push(["Full build", integrated]);
   if (facts) rows.push(["Rechecked", facts]);
@@ -218,7 +252,11 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
         h.strong.class("text-fg").children(job.recheckOf ? "Recheck note" : job.importFile ? "Import note" : "Lead note"),
         "\n", job.note,
       ) : null,
-      withdrawn || job.judgeClass || job.hint || job.readings || job.audit ? h.div.class("mb-3 wrap-anywhere leading-relaxed").children(
+      audit && measurement ? h.div.class("mb-3 wrap-anywhere leading-relaxed").children(
+        h.strong.class("text-fg").children(auditLabel),
+        job.audit?.reason ? " · " + job.audit.reason : null,
+        auditFalls(measurement).map((c, i) => h.div.key(String(i)).class("text-soft").children(scoreChange(c))),
+      ) : withdrawn || job.judgeClass || job.hint || job.readings || job.audit ? h.div.class("mb-3 wrap-anywhere leading-relaxed").children(
         h.strong.class(withdrawn || heldReason(job) ? "text-warn" : "text-fg").children(
           [gateTitle, gateLabel(job) || job.verdict].filter(Boolean).join(" · ")),
         gateReason ? " · " + gateReason : null,
