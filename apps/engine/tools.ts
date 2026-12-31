@@ -196,6 +196,7 @@ type CheckOptions = {
   verifyMatch?: boolean
   reviewFrames?: string
   allow?: Approval
+  logArgs?: string[]
   importSupport?: string
   repair?: boolean
   partial?: "auto" | "code_right" | "code_gain"
@@ -272,7 +273,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     // Only an import has this private builder. Write anew after any refresh.
     const permit = "/tmp/engine-allow.json"
     if (allow) yield* box.exec(["sh", "-ec", 'umask 077; cat > "$1"', "allow", permit], JSON.stringify(allow.rows))
-    const args = ["check", ...target, ...tries, ...support, ...(allow ? ["--allow", permit] : [])]
+    const args = ["check", ...target, ...tries, ...support, ...(options.logArgs ?? []), ...(allow ? ["--allow", permit] : [])]
     const { check: scored, mismatch } = yield* confirmed(box, args,
       target, options, !retry || !!reviewFrames, origin ? undefined : partial)
     let result: Check = { ...scored, ...version(), ...(allow && { allow }), ...(origin && { origin }), ...(importSupport && { support: importSupport }) }

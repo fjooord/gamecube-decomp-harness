@@ -51,6 +51,15 @@ elif op == "keep":
         value.write_text(value.read_text().replace(edit["old"], edit["new"]))
     result = dict(kept=True, files=[source])
 elif op == "check":
+    if "--support" in args and args[args.index("--support") + 1] == "Check the named fact.":
+        assert args[args.index("--fact") + 1] == "include/repair.h:1"
+        log = pathlib.Path(args[args.index("--log") + 1])
+        assert log.read_bytes() == b'{"body":"original"}\n'
+        try:
+            log.open("ab").close()
+            raise AssertionError("The log must be read only.")
+        except OSError:
+            pass
     fail = pathlib.Path("/tmp/fail-check-once")
     if fail.exists():
         fail.unlink()

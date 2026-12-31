@@ -53,8 +53,10 @@ export const imports = Schema.NonEmptyArray(Schema.Struct({
   ...job, patch: Schema.NonEmptyString, note: Schema.String,
   allow: Schema.optionalKey(approval), takeout: Schema.optionalKey(takeout),
   repair: Schema.optionalKey(Schema.Boolean), code_right: Schema.optionalKey(Schema.Boolean), code_gain: Schema.optionalKey(Schema.Boolean),
+  fact: Schema.optionalKey(signedText.check(Schema.isPattern(/^(?!--)[^\0\r\n]+$/), Schema.isMaxCodePoints(500))),
   support: Schema.optionalKey(Schema.String.check(Schema.isPattern(/\S/), Schema.isPattern(/^[^\0]*$/), Schema.isMaxCodePoints(1500)))
 }).check(
+  Schema.makeFilter(row => !row.fact || !!row.support || "A named fact needs support explaining what it shows."),
   Schema.makeFilter(row => !row.code_gain || !(row.repair || row.code_right || row.allow || row.takeout) ||
     "A code gain cannot be a repair, code right, an approved loss or an audit removal."),
   Schema.makeFilter(row => !row.takeout || !(row.allow || row.code_right || row.repair || row.support) ||
@@ -97,11 +99,11 @@ export const importJobs = Effect.fn("engine.importJobs")(function* (file: string
     const index = yield* Schema.decodeUnknownEffect(project)(yield* readJson(`${game}/objdiff.json`))
     for (const u of index.units) if (u.metadata?.source_path) sources.set(u.name, u.metadata.source_path)
   }
-  return yield* Effect.forEach(rows, ({ patch, note, support, repair, code_right, code_gain, allow, takeout, ...target }) => Effect.gen(function* () {
+  return yield* Effect.forEach(rows, ({ patch, note, support, fact, repair, code_right, code_gain, allow, takeout, ...target }) => Effect.gen(function* () {
     const source = repair ? sources.get(target.unit) : target.source
     if (!source || (source !== target.source && !patch.split("\n").includes("+++ b/" + target.source)))
       return yield* Effect.fail(new Error("A shared repair needs its target source or one of the edited files"))
-    return { ...target, source, imported: { patch, note, ...(takeout && { takeout }), ...(allow && { allow }),
+    return { ...target, source, imported: { patch, note, ...(fact && { fact }), ...(takeout && { takeout }), ...(allow && { allow }),
       ...(repair && { repair }), ...(code_right && { code_right }), ...(code_gain && { code_gain }), ...(support && { support }), from: basename(file) } }
   }))
 })

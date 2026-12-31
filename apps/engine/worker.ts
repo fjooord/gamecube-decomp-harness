@@ -17,6 +17,7 @@ import { sandbox, type Sandbox, type SandboxConfig, type SandboxError } from "./
 import type { SharedGame } from "./measure"
 import type { Journal } from "./store"
 import { tools, type Check, type Progress } from "./tools"
+import { importLog, logArgs, logDirectory } from "./tries"
 import { repairSearch } from "./repair"
 
 export class WorkerError extends Data.TaggedError("WorkerError")<{ message: string; cause?: unknown }> {}
@@ -75,7 +76,7 @@ export type WorkerConfig = SandboxConfig & ModelConfig & {
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
-  imported?: { patch: string; note: string; allow?: Approval; takeout?: Takeout; support?: string; repair?: boolean; code_right?: boolean; code_gain?: boolean; extracted?: boolean; factsRetry?: boolean; settledJob?: string; reviewFrames?: boolean }
+  imported?: { patch: string; note: string; from?: string; fact?: string; allow?: Approval; takeout?: Takeout; support?: string; repair?: boolean; code_right?: boolean; code_gain?: boolean; extracted?: boolean; factsRetry?: boolean; settledJob?: string; reviewFrames?: boolean }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
@@ -121,10 +122,19 @@ export const work = Effect.fn("engine.work")(function* (
       return yield* new WorkerError({ message: "Update gc. This image cannot measure frame parts." })
     return support
   })
+  const incoming = config.imported
+  const evidence = incoming && incoming.extracted === undefined
+    ? yield* importLog(journal.db, incoming.fact, incoming.settledJob ?? (incoming.factsRetry || incoming.reviewFrames !== undefined ? incoming.from : undefined))
+    : {}
+  if (incoming) {
+    const { note, patch, allow, support, repair, code_right, code_gain } = incoming
+    journal.event(id, "import", { note, patch, allow, support, repair, code_right, code_gain, ...evidence })
+  }
+  const triesDirectory = yield* logDirectory(journal.db, evidence)
   let privateCheck = !!config.imported
   const open = (version: Pick<SandboxConfig, "game" | "bundle">) => Effect.gen(function* () {
     const box = yield* (config.open && !privateCheck ? config.open(version.game ?? "", version.bundle)
-      : sandbox({ ...config, ...version, profile: privateCheck ? "build" : "worker" }))
+      : sandbox({ ...config, ...version, triesDirectory, profile: privateCheck ? "build" : "worker" }))
     return { box, support: yield* probe(box) }
   })
   let base = config.game
@@ -194,7 +204,7 @@ export const work = Effect.fn("engine.work")(function* (
   })
   const recheck = (patch: string, args: string[], stock = false, gain = false) => Effect.gen(function* () {
     if (!base) return yield* new WorkerError({ message: "Missing pinned game" })
-    const clean = yield* sandbox({ game: base, image: config.image, commandSeconds: config.commandSeconds })
+    const clean = yield* sandbox({ game: base, image: config.image, commandSeconds: config.commandSeconds, triesDirectory })
     yield* probe(clean)
     yield* stage(clean, patch)
     const checked = yield* clean.gc(stock ? [...args, "--parts"] : args)
@@ -263,7 +273,7 @@ export const work = Effect.fn("engine.work")(function* (
     ...(config.shared && (!config.imported || config.imported.code_right || config.imported.code_gain) &&
       { partial: !config.imported ? "auto" as const : config.imported.code_gain ? "code_gain" as const : "code_right" as const }),
     ...(!config.imported && config.shared && { tryRepair }),
-    recheckPatch: recheck, verifyMatch: !!config.shared && !config.imported,
+    logArgs: logArgs(evidence), recheckPatch: recheck, verifyMatch: !!config.shared && !config.imported,
     facts: check => Effect.gen(function* () {
       if (script && (!base || !config.factsTool)) return yield* scriptedFacts()
       if (!base || !config.factsTool || config.factsTool === "false") return
@@ -277,7 +287,6 @@ export const work = Effect.fn("engine.work")(function* (
   const held = { status: "held", stoppedBy: "held", check: undefined }
   if (config.imported) {
     const { patch, note } = config.imported
-    journal.event(id, "import", { note, patch, allow: config.imported.allow, support: config.imported.support, repair: config.imported.repair, code_right: config.imported.code_right, code_gain: config.imported.code_gain })
     const applied = yield* (config.imported.repair || config.imported.code_right || config.imported.code_gain || config.imported.allow ? stage(box, patch)
       : box.exec(["sh", "-ec", "git apply --3way - && git reset -q"], patch)).pipe(Effect.result)
     if (applied._tag === "Failure") {

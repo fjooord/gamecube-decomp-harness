@@ -648,7 +648,8 @@ def replay(patches, prefix):
                 if measure(dict(mode="prefix")).get("report") != digest:
                     raise ValueError("Cannot reproduce the repair parent")
             prepare()
-            item = dict(item, recheck=["--support", item["support"]] if item.get("support") else [])
+            support = ["--support", item["support"]] if item.get("support") else []
+            item = dict(item, recheck=support + item.get("logArgs", []))
         result = dict(reason="duplicate") if target in seen and not item.get("takeout") else measure(dict(item, mode="replay"))
         if "reason" in result:
             git("reset", "--hard", "-q", "HEAD")

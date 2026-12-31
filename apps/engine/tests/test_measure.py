@@ -135,6 +135,9 @@ class CombinedBuild(unittest.TestCase):
               patch.object(build, "measure", return_value=dict(reason="new frame part")) as measure):
             self.assertEqual(build.replay([item], []), [dict(reason="new frame part")])
             measure.assert_called_once_with(dict(item, mode="replay", recheck=[]))
+            logged = dict(item, support="The original symbol", logArgs=["--log", "/tries/original", "--fact", "helper"])
+            build.replay([logged], [])
+            measure.assert_called_with(dict(logged, mode="replay", recheck=["--support", logged["support"], *logged["logArgs"]]))
 
     def test_refusals_never_advance_the_baseline(self):
         self.assertEqual(self.attempt(report(100, 100), 1)["reason"], "build failed")
