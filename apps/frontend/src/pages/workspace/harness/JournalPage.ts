@@ -9,7 +9,7 @@ import { WORKSPACE_SECTIONS, WorkspaceSection } from "@/routing";
 import { EngineTrace } from "../trace/EngineTrace";
 import { EngineProgressPanel } from "./subphases/run/components/progress-panel";
 import { EngineWorkTables } from "./subphases/run/components/work-tables";
-import { activity, buildQueue, codePercent, correctionLabel, formatScore, lastHour, originLabel, signed, stamp, summary, uniqueTargets, type Snapshot } from "./journalSummary";
+import { activity, buildQueue, codePercent, correctionLabel, formatScore, lastHour, originLabel, signed, stamp, summary, uniqueTargets, verificationLabel, type Snapshot } from "./journalSummary";
 
 const Message = UiSchema.TaggedEnum({
   Search: { text: Schema.String },
@@ -27,7 +27,7 @@ type Link = (id: string) => string;
 
 function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
   if (!s.lead) return null;
-  const { latest, queued, waiting } = s.lead;
+  const { latest, queued, waiting, waitingImports } = s.lead;
   const hour = lastHour(s);
   const targets = (title: string, rows: typeof latest, total?: number) => h.details.key(title).class("min-w-0").children(
     h.summary.class("cursor-pointer text-soft hover:text-fg").children(
@@ -46,16 +46,20 @@ function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
       h.span.class(hour.rate === null ? "text-dim" : hour.rate < 0 ? "text-down" : "text-up")
         .attr("title", "Net change in exact functions in full builds over the last 60 minutes")
         .children(hour.rate === null ? "Full-build rate unavailable" : signed(hour.rate) + " exact functions/h"),
-      hour.rate !== null ? h.span.children(signed(hour.rate - hour.fromImports - hour.unknown) + " from workers · " +
-        signed(hour.fromImports) + " from imports" + (hour.unknown ? " · " + signed(hour.unknown) + " unknown" : "")) : null,
-      h.span.children(num(hour.jobs) + " finished" + (hour.imports ? " (" + num(hour.imports) + " imports)" : "")),
+      hour.rate !== null ? h.span.children(signed(hour.rate - hour.fromImports - hour.fromSearch - hour.unknown) + " from workers · " +
+        signed(hour.fromImports) + " from imports" + (hour.fromSearch || hour.searches ? " · " + signed(hour.fromSearch) + " from search" : "") +
+        (hour.unknown ? " · " + signed(hour.unknown) + " unknown" : "")) : null,
+      h.span.children(num(hour.jobs) + " finished" + (hour.imports ? " (" + num(hour.imports) + (hour.imports === 1 ? " import)" : " imports)") : "")),
       h.span.children(num(hour.natural) + " natural functions"),
       h.span.children(num(hour.nudges) + " nudges"),
-      h.span.children(num(hour.failed) + " failed or interrupted"),
+      hour.searches ? h.span.children(num(hour.searches) + " solved by search") : null,
+      h.span.children(num(hour.failed) + " failed"),
+      h.span.children(num(hour.interrupted) + " interrupted"),
     ),
     latest.length ? h.div.class("grid gap-2 @min-[650px]:grid-cols-2").children(
-      targets("Latest lead additions", latest),
+      targets("Latest additions", latest),
       waiting ? targets("Waiting targets", queued, waiting) : null,
+      waitingImports ? h.span.class("text-dim").children(num(waitingImports) + (waitingImports === 1 ? " queued import" : " queued imports")) : null,
     ) : null,
   );
 }
@@ -102,7 +106,7 @@ function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, revie
         h.th.key(label).children(label)))),
       h.tbody.children(rows.map(r => h.tr.key(r.id).class("row-rhythm-1").children(
         h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).class("text-fg underline").children(r.symbol),
-          r.importFile ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(originLabel(r)) : null),
+          r.importFile || r.searchSolved ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(originLabel(r)) : null),
         h.td.children(num(r.tests)), h.td.children(formatScore(r.best)), h.td.children(formatScore(r.final)),
         h.td.children(r.verdict || (r.exact ? "No verdict" : "–")), h.td.children(r.ended === null ? r.step : r.status),
       ))),
@@ -236,6 +240,15 @@ export const JournalPage = definition.make({
         ) : recording ? h.span.class("text-[11px] text-dim").children(activity(s) + recording) : null,
         s.correction && !detail && (section === "harness" || section === "overview")
           ? h.div.key("correction").class("border-l-2 border-line2 pl-3 text-xs text-soft").children(correctionLabel(s)) : null,
+        s.verification !== undefined && !detail && (section === "harness" || section === "overview")
+          ? h.details.key("verification").class("min-w-0 text-xs").children(
+            h.summary.class("cursor-pointer " + (s.verification?.blockedAt ? "text-down" : !s.verification || s.verification.failures ? "text-warn" : "text-soft"))
+              .children(verificationLabel(s, measured?.latest.seq)),
+            s.verification?.recent.map(c => h.div.key(String(c.id)).class("mt-1 break-words border-t border-line py-1 text-dim")
+              .children(stamp(c.at) + " · " + (c.manual ? "Manual" : "Automatic") + " · #" + c.build + " · " +
+                c.revision.slice(0, 12) + " · " + c.status + (c.ms ? " · " + (c.ms / 1000).toFixed(1) + "s" : "") +
+                (c.differences ? " · " + c.differences + " differences" : ""))),
+          ) : null,
         content(),
       ),
     );

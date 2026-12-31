@@ -18,7 +18,20 @@ export const awayFromTools = (s: Snapshot, r: Item) =>
   r.replies >= 2 && s.now - (r.lastCall ?? r.started) >= 180_000;
 export const uniqueTargets = (rows: Item[]) => new Set(rows.map(r => JSON.stringify([r.unit, r.symbol]))).size;
 export const workerModel = (row: Item) => [row.model, row.thinking].filter(Boolean).join(" · ");
-export const originLabel = (row: Item) => row.importFile ? "Import · " + row.importFile : "Worker";
+export const originLabel = (row: Item) => row.importFile ? "Import · " + row.importFile : row.searchSolved ? "Search" : "Worker";
+
+export function verificationLabel(s: Snapshot, latest?: number) {
+  const v = s.verification;
+  if (v === undefined) return "";
+  if (!v) return "Clean build verification unavailable";
+  const check = v.recent[0];
+  if (!check) return "No clean build recorded";
+  const label = "Clean build #" + check.build + " · " + check.status + " · " + stamp(check.at);
+  if (v.blockedAt) return "Integration stopped at #" + v.blockedAt + " · " + label;
+  if (v.failures) return label + " · " + v.failures + " of 3 errors";
+  if (latest && latest > v.covered) return label + " · Newer builds unverified";
+  return label;
+}
 
 export function correctionLabel(s: Snapshot) {
   const c = s.correction;
@@ -40,22 +53,25 @@ export function lastHour(s: Snapshot) {
   const rate = s.state === "ok" && measured && measured.start.at <= since && measured.points.length &&
     measured.points.every(b => b.result.total === measured.start.result.total) ? measured.exact : null;
   const jobs = new Map(s.rows.map(r => [r.id, r]));
-  let fromImports = 0, unknown = 0;
+  let fromImports = 0, fromSearch = 0, unknown = 0;
   if (rate !== null && measured) {
     let previous = measured.start.result.exact;
     for (const b of measured.points) {
       const delta = b.result.exact - previous;
       const job = jobs.get(b.job);
       if (job?.importFile) fromImports += delta;
+      else if (job?.searchSolved) fromSearch += delta;
       else if (!job) unknown += delta;
       previous = b.result.exact;
     }
   }
   return {
-    rate, fromImports, unknown, jobs: done.length, imports: done.filter(r => r.importFile).length,
+    rate, fromImports, fromSearch, unknown, jobs: done.length, imports: done.filter(r => r.importFile).length,
+    searches: done.filter(r => r.searchSolved).length,
     natural: uniqueTargets(done.filter(r => r.savedNatural)),
     nudges: done.filter(r => r.verdict === "nudge").length,
-    failed: done.filter(r => r.status === "failed" || r.status === "interrupted").length,
+    failed: done.filter(r => r.status === "failed").length,
+    interrupted: done.filter(r => r.status === "interrupted").length,
   };
 }
 /** A saved check is pending only until its own integration decision. Pending

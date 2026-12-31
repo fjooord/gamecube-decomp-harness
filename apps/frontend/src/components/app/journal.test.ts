@@ -3,7 +3,7 @@ import { Effect, Fiber, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
-import { awayFromTools, buildQueue, correctionLabel, lastHour, summary, uniqueTargets } from "@/pages/workspace/harness/journalSummary";
+import { awayFromTools, buildQueue, correctionLabel, lastHour, originLabel, summary, uniqueTargets, verificationLabel } from "@/pages/workspace/harness/journalSummary";
 import { journalKey, journalStatus, journalStream, mergeJournal, type JournalState } from "./journal";
 
 // The reader's database is server-only. Use recorded response shapes in browser tests.
@@ -21,8 +21,19 @@ const blank = (): Snapshot => ({
 
 describe("the dashboard journal", () => {
   it("shows current lead capacity independently of historical places and the chart period", () => {
-    const s = { ...blank(), activeCount: 90, lead: { workers: 100, waiting: 40, latest: [], queued: [] } };
+    const s = { ...blank(), activeCount: 90, lead: { workers: 100, waiting: 40, waitingImports: 0, latest: [], queued: [] } };
     expect(journalStatus({ key: "", range: "all", snapshot: s, offline: false }).label).toBe("LIVE · 90/100 busy · 40 waiting");
+  });
+
+  it("shows which build passed a clean check and when that result no longer covers the latest build", () => {
+    const recent = [{ id: 1, status: "verified" as const, build: 7, at: 100, ms: 900, differences: 0, manual: 0, revision: "a" }];
+    const verification = { blockedAt: 0, covered: 7, failures: 0, recent };
+    const s = { ...blank(), verification };
+    expect(verificationLabel(s, 7)).toContain("Clean build #7 · verified");
+    expect(verificationLabel(s, 8)).toContain("Newer builds unverified");
+    verification.blockedAt = 6;
+    expect(verificationLabel(s, 7)).toContain("Integration stopped at #6");
+    expect(verificationLabel(blank())).toBe("");
   });
 
   it("measures signed net functions over a full hour and keeps retry jobs out of the rate", () => {
@@ -44,14 +55,17 @@ describe("the dashboard journal", () => {
   it("attributes signed changes to accepted imports, separately from workers and the correction", () => {
     const s = { ...blank(), now: 4_000_000, beforeCorrection: 64,
       correction: { at: 330_000, through: 1, nudges: 14, unsure: 0 } };
-    s.rows.push(item("worker", 510_000), { ...item("file", 720_000), importFile: "input.json" });
+    s.rows.push(item("worker", 510_000), { ...item("file", 720_000), importFile: "input.json" },
+      { ...item("search", 810_000), searchSolved: true });
     const report = (seq: number, at: number, job: string, exact: number) => ({
       seq, at, job, hash: "", result: { exact, total: 100, matchedBytes: 10, codeBytes: 20, report: "test", changes: [] },
     });
     s.builds.push(report(1, 300_000, "", 50), report(2, 500_000, "worker", 51),
       { seq: 3, at: 600_000, job: "file", hash: "", result: { reason: "conflict" } },
       report(4, 700_000, "file", 54), report(5, 710_000, "file", 53));
-    expect(lastHour(s)).toMatchObject({ rate: 3, fromImports: 2, imports: 1, unknown: 0 });
+    s.builds.push(report(6, 800_000, "search", 55));
+    expect(lastHour(s)).toMatchObject({ rate: 5, fromImports: 2, imports: 1, fromSearch: 2, searches: 1, unknown: 0 });
+    expect(s.rows.map(originLabel)).toEqual(["Worker", "Import · input.json", "Search"]);
     expect(correctionLabel(s)).toContain("64 → 50 exact");
     expect(correctionLabel(s)).toContain("14 marked as nudges");
   });

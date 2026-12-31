@@ -52,6 +52,9 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       case "initial": return row("Initial " + pct(d.score));
       case "sandbox-wait": return row("Waiting for box", [d.reason, d.retryMs ? "Retry in " + d.retryMs + " ms" : ""].filter(Boolean).join(" · "), "text-warn");
       case "container": return row("Box ready");
+      case "search": return row(d.solved ? "Solved by search" : "Search · " + text(d.status),
+        [typeof d.score === "number" ? pct(d.score) : "", text(d.reason), typeof d.ms === "number" ? d.ms + " ms" : ""]
+          .filter(Boolean).join(" · "), d.solved ? "text-up" : "text-soft");
       case "import": return row("Imported patch", job.importFile);
       case "import-error": return row("Import failed", text(raw), "text-down");
       case "version": return row("Updated checkout", text(d.commit).slice(0, 12) + " · " + pct(d.score));

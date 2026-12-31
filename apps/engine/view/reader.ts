@@ -9,6 +9,7 @@ export type Item = {
   thinking?: string
   note?: string
   importFile?: string
+  searchSolved?: boolean
   commit?: string
   integration?: { seq: number; reason?: string }
   wait?: "box" | "gateway"
@@ -50,10 +51,12 @@ function readLead(db: Database) {
     if (!settings) return
     // Older queues predate imports. Never send the patch in the imported column.
     const hasImports = db.query("SELECT 1 FROM pragma_table_info('lead_target') WHERE name='imported'").get()
+    const waitingImports = hasImports ? db.query<{ n: number }, []>(
+      "SELECT count(*) n FROM lead_target WHERE state='waiting' AND imported IS NOT NULL").get()!.n : 0
     const file = hasImports ? "json_extract(imported,'$.from')" : "NULL"
     const columns = `SELECT id,unit,symbol,note,state,job,${file} importFile FROM lead_target`
     return {
-      ...settings,
+      ...settings, waitingImports,
       latest: db.query<Target, []>(columns + " ORDER BY id DESC LIMIT 20").all(),
       queued: db.query<Target, []>(columns + " WHERE state='waiting' ORDER BY id LIMIT 20").all()
     }
@@ -106,7 +109,7 @@ export class Reader {
 
   private refresh() {
     const query = this.db.query<Entry & { job: string }, [number]>(`
-      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version')
+      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version','search')
         THEN data ELSE 'null' END data FROM event WHERE rowid>? ORDER BY rowid LIMIT 500`)
     for (;;) {
       const batch = query.all(this.cursor)
@@ -257,6 +260,10 @@ export class Reader {
       row.step = d.result.reason ? "Build refused" : "Integrated"
     }
     if (kind === "version") row.commit = d.commit
+    if (kind === "search") {
+      row.step = d.solved ? "Search solved" : "Looking"
+      if (d.solved && row.integration && !row.integration.reason) row.searchSolved = true
+    }
     if (kind === "answer" && d.name === "finish") {
       const check = this.result(job)?.check
       if (check?.status === "passed") row.final = check.score_after
@@ -266,6 +273,8 @@ export class Reader {
     if (kind === "write-up-error") row.step = "Write-up failed"
     if (kind === "closed") {
       const record = this.result(job)
+      if (record?.origin === "search" || record?.check?.origin === "search" && record.check.integrated)
+        row.searchSolved = true
       row.status = d.status
       row.ended = at
       row.final = record?.check?.status === "passed" ? record.check.score_after : null

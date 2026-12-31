@@ -2,6 +2,32 @@ import { test, expect } from "bun:test"
 import { Database } from "bun:sqlite"
 import { recorder } from "../measure"
 import { verifications } from "../measure/verify"
+import { readVerification } from "../measure/history"
+
+test("the read-only viewer observes in-place completion, mismatches and manual recovery without exposing errors", () => {
+  const db = new Database(":memory:")
+  expect(readVerification(db)).toBeUndefined()
+  recorder(db, "first")
+  const checks = verifications(db)
+  const done = checks.begin(5, "abc", false)
+  expect(readVerification(db)?.recent[0].status).toBe("started")
+  done({ revision: "abc", equal: false, differences: [{ unit: "u", symbol: "v", before: 100, after: 90 }] })
+  expect(readVerification(db)).toMatchObject({ blockedAt: 5, recent: [{ status: "mismatch", differences: 1 }] })
+  const ok = { revision: "abc", equal: true, differences: [] }
+  checks.begin(4, "abc", true)(ok)
+  checks.begin(6, "def", false)(ok)
+  expect(readVerification(db)?.blockedAt).toBe(5)
+  checks.begin(6, "def", true)(ok)
+  expect(readVerification(db)).toMatchObject({ blockedAt: 0, covered: 6 })
+  for (let i = 1; i <= 3; i++) {
+    checks.begin(7, "ghi", false)({ error: "private diagnostic" })
+    const reading = readVerification(db)!
+    expect(reading.failures).toBe(i)
+    expect(!!reading.blockedAt).toBe(checks.blocked())
+    expect(JSON.stringify(reading)).not.toContain("private diagnostic")
+  }
+  db.close()
+})
 
 test("only a new match after the cooldown can trigger a clean verification", () => {
   const history = new Database(":memory:")
