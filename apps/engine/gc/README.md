@@ -105,7 +105,7 @@ It takes 3 or more wrong places, at least 2 more than the edit has separate chan
 
 Two changes in one patch would speak for each other: the functions that one puts right hide the ones that the other breaks. And a change that only moves frames could ride along with a repair of the code. So the check takes each shared change out of the patch alone, leaves all others in, and builds the files that can feel it once more.
 
-A shared change is an inline function or another part of a header or a `.tpp`, a function of a source file that is pasted into others, or a replacement at every place of the game. What calls a new function goes out together with it. An edit inside a normal function is no shared change, and neither is a helper that only the edited function calls.
+A shared change is an inline function or another part of a header or a `.tpp`, a function of a source file that is pasted into others, or a replacement at every place of the game. Two functions are two changes, also when they have one name in different classes or with other parameters. `operator=` and `operator-` are two names. What calls a new function goes out together with it, and when others share that caller, it has its own vote too. An edit inside a normal function is no shared change, and neither is a helper that only the edited function calls.
 
 | Without the change | Then |
 |---|---|

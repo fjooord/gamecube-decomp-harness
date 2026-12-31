@@ -51,8 +51,25 @@ pub fn read_users(deps: str, files: Vec<str>, own: str) -> Vec<(str, str)> {
 
 priv fn words_of(text: str) -> Vec<str> { tokens(text).filter({ t => starts_word(t.text) && t.text.len() > 1 }).map({ t => t.text.clone() }) }
 
+/// The whole name of an operator that a line declares, such as `operator=`, `operator()` or `operator ArrType*`, or "".
+pub fn operator_in(line: str) -> str {
+    let ts = token_texts(line)
+    let .Some(at) = ts.find_index({ t => t == "operator" }) else { return "" }
+    let end = at + 1
+    // The first pair of brackets can be the name.
+    if end + 1 < ts.len() && ts[end] == "(" && ts[end + 1] == ")" { return "operator()" }
+    let name = "operator"
+    while end < ts.len() && ts[end] != "(" {
+        name.push(if starts_word(ts[end]) && is_word(name.byte(name.len() - 1)) { " ${ts[end]}" } else { ts[end].clone() })
+        end += 1
+    }
+    if end < ts.len() { name } else { "" }
+}
+
 /// The name that a line declares: of a class, or of a function with a body or a list of parameters. "" for a statement.
 priv fn declared(line: str) -> str {
+    let op = operator_in(line)
+    if op != "" { return op }
     let words = words_of(line.split("(")[0])
     let kinds: Vec<str> = ["class", "struct", "union", "enum"]
     for i in 1..words.len() { if kinds.contains(words[i - 1]) { return words[i].clone() } }
