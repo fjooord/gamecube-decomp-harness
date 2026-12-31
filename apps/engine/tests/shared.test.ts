@@ -470,7 +470,8 @@ test.skipIf(!ready)("a repair measurement fault belongs to the child and leaves 
       expect(result.check?.score_after).toBe(95)
       expect(result.check?.integrated).toBeUndefined()
       expect(j.export(id)!.answers.find(a => a.name === "finish")?.error).toBe(false)
-      const child = j.db.query<{ id: string }, []>("SELECT id FROM job WHERE status='rejected'").get()!
+      const child = j.db.query<{ id: string }, []>(`SELECT id FROM job WHERE status='rejected'
+        AND EXISTS (SELECT 1 FROM event WHERE job=id AND kind='facts')`).get()!
       expect(j.db.query("SELECT retry_of FROM lead_target WHERE state='waiting'").get()).toEqual({ retry_of: child.id })
       expect(j.export(child.id)!.facts).toMatchObject([1, 2].map(attempt => ({ attempt, failed: "falls" })))
     })).pipe(Effect.provide(AgentHost.layer)))
