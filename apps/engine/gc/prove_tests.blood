@@ -1,0 +1,45 @@
+namespace gc
+
+priv fn getter(gives: str, lines: Vec<u64>) -> OwnGetter { OwnGetter { text: "x.cpp:2 calls `getX()`", class: "T", name: "getX", gives: gives.clone(), file: "x.cpp", lines: lines.clone() } }
+
+test "the field in place of the getter, only at the new places of the own object" {
+    let cases: Vec<(str, str, str)> = [
+        ("mX", "use(getX(), getX());", "use(mX, mX);"),
+        ("mX", "use(this->getX(), a->getX(), b.getX(), T::getX(), forgetX());", "use(mX, a->getX(), b.getX(), T::getX(), forgetX());"),
+        ("mX.y", "use(getX() + 1);", "use(mX.y + 1);"),
+        ("&mX", "use(*getX());", "use(*(&mX));"),
+    ]
+    for (gives, line, wanted) in cases { assert put_field("getX();\n$line\r\ngetX();\n", getter(gives, [2])) == "getX();\n$wanted\r\ngetX();\n" }
+}
+
+test "a place in the stack is no wrong code" {
+    let cases: Vec<(str, str, str, u64)> = [
+        ("arg", "stw r31, 0x1c(r1)", "stw r31, 0x14(r1)", 0), ("arg", "stwu r1, -0x20(r1)", "stwu r1, -0x18(r1)", 0), ("arg", "addi r3, r1, 0x8", "addi r3, r1, 0xc", 0),
+        ("arg", "stw r31, 0x1c(r1)", "stw r30, 0x1c(r1)", 1), ("arg", "lwz r0, 0x58(r5)", "lwz r0, 0x58(r6)", 1), ("arg", "addi r3, r4, 0x8", "addi r3, r4, 0xc", 1),
+        ("op", "add r3, r4, r5", "sub r3, r4, r5", 1), ("symbol", "bl a", "bl b", 0), ("constant", "lfs f1, a", "lfs f1, b", 0),
+    ]
+    for (kind, target, ours, wanted) in cases { assert wrong_code([Row { i: 0, kind: kind.clone(), target: .Some(target.clone()), ours: .Some(ours.clone()) }]) == wanted }
+    assert wrong_code([Row { i: 0, kind: "insert", target: .None, ours: .Some("lwz r3, 0x8(r1)") }]) == 1
+}
+
+test "only instructions prove a getter" {
+    let cases: Vec<(FieldTrial, bool, str)> = [
+        (FieldTrial { with_getter: 0, with_field: .Some(5), same: false }, true, "with `mX` in its place 5 of f differ from the original"),
+        (FieldTrial { with_getter: 2, with_field: .Some(5), same: false }, true, "differ from the original, and 2 with the getter"),
+        (FieldTrial { with_getter: 0, with_field: .Some(0), same: false }, false, "only the stack frame of f changes"),
+        (FieldTrial { with_getter: 3, with_field: .Some(3), same: true }, false, "nothing changes in f"),
+        (FieldTrial { with_getter: 5, with_field: .Some(2), same: false }, false, "f is nearer to the original"),
+        (FieldTrial { with_getter: 0, with_field: .None, same: false, error: "illegal access" }, false, "does not compile, so nothing proves the getter: illegal access"),
+        (FieldTrial { with_getter: 0, with_field: .None, same: false }, false, "x.cpp:2 calls `getX()`"),
+    ]
+    for (t, wanted, part) in cases {
+        let (text, proved) = verdict_of(getter("mX", [2]), t, "f")
+        assert proved == wanted && text.ends_with(part)
+    }
+}
+
+test "the first mistake of the compiler" {
+    let said = "### mwcceppc.exe Compiler:\n#    File: src\\a.cpp\n# ---------------\n#       7: use(mX);\n#   Error:     ^^\n#   illegal access to protected/private member\n### mwcceppc.exe Compiler:\n#   Error: ^\n#   expression syntax error\n"
+    assert first_mistake(said) == "illegal access to protected/private member"
+    assert first_mistake("the compiler took too long") == "the compiler took too long"
+}

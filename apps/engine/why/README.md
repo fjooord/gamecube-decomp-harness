@@ -44,7 +44,7 @@ A choice of the compiler is no source. `real_code` names source that makes it, f
 
 Most of these differences come from an inline function that ours writes out by hand. The pasted code gives the compiler one more variable for the object, so it shares, moves and counts other things. The second cause is a change in place: the compiler never shares a value that it changes in place.
 
-`like.py build` makes the table `build/gc-base/inlines.tsv` when the game is prepared: for each of the 8,495 inline functions the members and globals it touches, the functions it calls, its operators, how often finished code calls it and two of those places. A function with its body in a source file keeps that place, and only a later line of the same file gets its name. `real` looks for the functions whose parts all stand within 3 lines of each other in ours. Rare parts count more, an operator that ours does not have counts against it, and so does the distance from the place of the answer. The weights are set on one group of hidden cases and measured on another one.
+`like.py build` makes the table `build/gc-base/people/inlines.tsv` when the game is prepared, and only from code that people wrote (see [draft](../draft/README.md)): for each of the 8,495 inline functions the members and globals it touches, the functions it calls, its operators, how often finished code calls it and two of those places. A function with its body in a source file keeps that place, and only a later line of the same file gets its name. `real` looks for the functions whose parts all stand within 3 lines of each other in ours. Rare parts count more, an operator that ours does not have counts against it, and so does the distance from the place of the answer. The weights are set on one group of hidden cases and measured on another one.
 
 Some forms are fakes by the rules of the game, so `real_code` leaves them out:
 
@@ -69,7 +69,7 @@ It says nothing for a value that ours reads again, for a call that ours does not
 
 ## Where the stack frame has another room
 
-For `stack only` all code is right. The frame alone proves no source, so `why` says where the room is, as a diagnosis, and `edit` says to stop without other evidence. [What a stack frame can prove](../gc/README.md#what-a-stack-frame-can-prove) has the one exception.
+For `stack only` all code is right. The frame alone proves no source, so `why` says where the room is, as a diagnosis, and `edit` says to stop without other evidence. [What a stack frame can prove](../gc/README.md#what-a-stack-frame-can-prove) has the three exceptions.
 
 `value` says where the original has more or less room than ours. When other code differs too, the first such place stands in `also`. For example:
 
@@ -151,6 +151,16 @@ The forms that need no forced compile:
 | `fadds f1,f1,f25` for `fadds f1,f25,f1` | One of the two is made in another way. To exchange them in the text changed nothing in 5 of 5 trials |
 | `mr r4,r3` for `addi r4,r3,0` | The same copy. The code beside it is another one |
 
+A variable that only stands for the address of a local matrix gets advice of its own. The compiler puts the address in at each use and does not count the uses, so more uses do not keep the variable. A cast on the way does. "Helps" means that this step is gone from the answer and that fewer instructions differ:
+
+| The source | 10 states of live workers, 4 functions |
+|---|---|
+| `MtxPtr p = m;`, or a class with `operator ArrType*() { return mMtx; }` | What ours had in all 10 |
+| `p = (MtxPtr)&m;` where the variable is there already | Helps in 7 of 7 |
+| `MtxPtr p = (MtxPtr)&m;` as a new variable, for an object that goes to a pasted function | Helps in 3 of 3 |
+| A class with `return (ArrType*)mMtx;` or `return (ArrType*)this;` | Helps in 10 of 10 |
+| The cast in the argument of the pasted function | Helps in 0 of 3 |
+
 The compiler makes each copy as `mr`. Before it schedules for the second time, it writes `addi x,y,0` for a copy with a simple integer instruction right before or after it. That was so for 1,397 of 1,409 copies in 5 files.
 
 A try takes 3 to 20 ms of a CPU. One process compiles the file up to this function and then makes a copy of itself for each choice, 4 at a time.
@@ -188,7 +198,7 @@ Forced choices: `r class value rank` is the pick order, `o 0 id place` the place
 
 - Only files of GC/1.2.5 can be recorded. For others it says `cannot tell`.
 - With 1 CPU, `gc why` answers in 1.3 seconds in the middle and in 3.5 seconds for 90% of the states of live workers where code differs. The longest took 5.9 seconds. It needs about 60 MB of memory.
-- `real_code` needs `inlines.tsv`. A game that was prepared before this file existed gives no `real_code`.
+- `real_code` needs `build/gc-base/people/inlines.tsv`. Without it `real_code` says so. It can still name an operator such as `+=`.
 - For a whole block in the original's order, a proof says that only this order is wrong. It does not say which source makes it, and `cannot_tell` says so.
 - A proof says that the choice is right. It does not say that one edit gives it: an edit can also move other values.
 

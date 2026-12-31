@@ -36,7 +36,14 @@ m2c cannot read 2 of the 600. For the 590 open functions without a change, the r
 
 ## like: how this game writes the same instructions elsewhere
 
-`like.py build` runs one time in `prepare-game.sh`, in about 10 seconds on 8 cores. It compiles every GC/1.2.5 file with the recorder of [why](../why/README.md), which tells the source line of each instruction, and stores the patterns of 5, 7, 10 and 14 instructions of 8,250 matched functions in `build/gc-base/like.pickle`. From the same compiles it writes `build/gc-base/inlines.tsv`, what each inline function of the game does, for the `real_code` of `gc why`. Registers, members and symbols get numbers in the order they appear, so a member that is read twice still shows. For a function, `draft` looks up the original's patterns around each place where ours has other instructions. It returns only code that shares rare names with this function, at most 2 hits for each of 3 places.
+`like.py build` runs one time in `prepare-game.sh`, in about 10 seconds on 8 cores. It compiles every GC/1.2.5 file with the recorder of [why](../why/README.md), which tells the source line of each instruction, and stores the patterns of 5, 7, 10 and 14 instructions of 8,250 matched functions in `build/gc-base/people/like.pickle`. From the same compiles it writes `build/gc-base/people/inlines.tsv`, what each inline function of the game does, for the `real_code` of `gc why`. Registers, members and symbols get numbers in the order they appear, so a member that is read twice still shows. For a function, `draft` looks up the original's patterns around each place where ours has other instructions. It returns only code that shares rare names with this function, at most 2 hits for each of 3 places.
+
+The index holds only code that people wrote, next to a copy of its sources:
+
+- It is made once, from the upstream revision that the game is prepared from. A shared game changes its base with each match of a worker, but never `build/gc-base/people`. So a place in `matched` is a line of that copy, and the file in `/work` can have it some lines higher or lower.
+- Before this, the index was made again from the shared game. On 30 December 2026, after 360 files had changed, it had 428 inline functions that no person wrote, with 867 calls, for example `TCardLoad::getBookmarkInfo()` with 6. 1,296 of the 8,495 real ones had another count, such as `J2DPane::hide()` with 280 in place of 90.
+- `like.py build` stops when the base is not in the history of the people's revision, `PEOPLE` in `gc/fakes.blood`. For a newer upstream revision, raise `PEOPLE` first, build the image, and prepare the game with it.
+- A game that was prepared before this has no such folder. Then `like` is empty and `note` says why. An index at the old place, `build/gc-base/like.pickle`, is not read.
 
 ```json
 {"ours": "53: mNoteEffectMtxPtr = getModel()->getAnmMtx(tab->getIndex(jointName));",

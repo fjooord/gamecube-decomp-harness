@@ -416,7 +416,7 @@ def check(unit, function, path, new, cores):
         with tempfile.NamedTemporaryFile(suffix=".cpp") as f:
             f.write(new)
             f.flush()
-            made = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "sh", HERE / "check.sh", f.name, path, TOOLS / "gc", unit, function, str(cores)], capture_output=True, text=True)
+            made = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "sh", HERE / "twin.sh", "sh", HERE / "check.sh", f.name, path, TOOLS / "gc", unit, function, str(cores)], capture_output=True, text=True)
     try:
         result = json.loads(made.stdout)
     except ValueError:

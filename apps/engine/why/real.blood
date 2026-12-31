@@ -18,10 +18,12 @@ priv struct Form { name: str, text: str, score: f64 }
 const SPREAD: i64 = 3
 /// Below this, a form that fits is wrong more often than right.
 const ENOUGH: f64 = 0.5
+/// The code that people wrote, and the table of it. The base itself can hold matches of workers.
+const PEOPLE_CODE_AT: str = "/work/build/gc-base/people"
 
 priv fn read_inlines() -> Vec<Inline> needs { std.sys.Fs } {
     let out: Vec<Inline> = []
-    for line in (std.sys.Fs.read_text("$BASE/inlines.tsv") ?? "").lines() {
+    for line in (std.sys.Fs.read_text("$PEOPLE_CODE_AT/inlines.tsv") ?? "").lines() {
         let w = line.split("\t")
         if w.len() < 6 { continue }
         let parts = items(w[2])
@@ -50,6 +52,7 @@ priv fn class_of(part: str) -> str {
 }
 
 priv fn has_word(text: str, word: str) -> bool {
+    if word == "" { return false }
     let at: u64 = 0
     while (try text.find_from(word, at)).ok() is .Some(i) {
         at = i + word.len()
@@ -139,13 +142,13 @@ priv fn inline_forms(c: Ours, at: i64) -> Vec<Form> needs { std.sys.Fs } {
     out
 }
 
-/// The text of `path:line` in the base. None when the base has no such line in a normal file.
+/// The text of `path:line` in the people's code. None when that has no such line in a normal file.
 priv fn cited(place: str) -> Option<str> needs { std.sys.Fs } {
     let w = place.split(":")
     if w.len() != 2 || w[0].split("/").contains("..") { return .None }
-    let .Some(stat) = (try std.sys.Fs.stat("$BASE/${w[0]}")).ok() else { return .None }
+    let .Some(stat) = (try std.sys.Fs.stat("$PEOPLE_CODE_AT/${w[0]}")).ok() else { return .None }
     if stat.kind != .File { return .None }
-    let lines = std.text.from_utf8_lossy(std.sys.Fs.read("$BASE/${w[0]}") ?? []).lines()
+    let lines = std.text.from_utf8_lossy(std.sys.Fs.read("$PEOPLE_CODE_AT/${w[0]}") ?? []).lines()
     let n = std.num.parse_u64(w[1]) ?? 0
     if n > 0 && n <= lines.len() { .Some(lines[n - 1].trim().clone()) } else { .None }
 }
@@ -203,8 +206,9 @@ pub fn real_code(c: Ours, a: WhyAnswer) -> Vec<str> needs { std.sys.Fs } {
     all.sort_by({ (x: Form, y: Form) -> Ordering => if x.score > y.score { .Less } else if x.score < y.score { .Greater } else { x.name.cmp(y.name) } })
     let names: Vec<str> = []
     let out: Vec<str> = []
+    if !(std.sys.Fs.exists("$PEOPLE_CODE_AT/inlines.tsv") ?? false) { out.push("The prepared game has no table of the inline functions that people wrote, so none is named here.") }
     for f in all {
-        if f.score < ENOUGH || out.len() == 2 { break }
+        if f.score < ENOUGH || names.len() == 2 { break }
         // The same function for another type is the same form.
         if names.contains(f.name) { continue }
         names.push(f.name.clone())

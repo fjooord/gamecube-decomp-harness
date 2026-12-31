@@ -1,7 +1,7 @@
 """Proof 2 of the contract: what `gc check` answers. Runs in a sandbox on a game prepared at 103286f4, the parent of two real improvements:
 python3 checks.py GC [CASE...]
 """
-import json, subprocess, sys, time
+import json, os, shutil, subprocess, sys, time
 
 from real import gc
 
@@ -13,6 +13,10 @@ GUIDE, SHOW = "src/GC2D/Guide.cpp", "\tunk128[0]->getPane()->show();\n\tunk128[1
 PHYSICS, FLOOR, GROUND = "src/Player/MarioPhysics.cpp", "\t\tf32 floorY;\n", "\t\tconst TBGCheckData* ground;\n"
 WANWAN, TARGET, CLAMP = "src/Enemy/bosswanwan.cpp", "\tJGeometry::TVec3<f32> pos = mCurrentTarget.getPoint();\n\n\tpos.sub(mPosition);\n", "diff = (diff > -turnSpeed) ? diff : -turnSpeed;"
 FRAME, OWN = "only the stack frame supports this edit", "calls `getPosition()` for `mPosition`, a field of its own class"
+POINT, POSITION = "include/Enemy/PathNode.hpp", "\t\t\treturn unk0->getPosition();\n\n\t\treturn unk4;\n"
+HOOK, GRAPH = "src/Enemy/riccohook.cpp", "self->unk124->unk0 == nullptr || self->unk124->unk0->isDummy()"
+ANIMALS, ANIMALS_H, CLIP = "src/Animal/AnimalManager.cpp", "include/Animal/AnimalManager.hpp", "clipEnemies__18TAnimalManagerBaseFPQ26JDrama9TGraphics"
+SUPPORT = "include/Enemy/PathNode.hpp:50 in 15ffa7ee reads the field itself"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
 git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
 
@@ -26,6 +30,34 @@ def edit(path, old, new):
     text = open(f"/work/{path}", encoding="utf-8").read()
     assert text.count(old) >= 1, (path, old)
     open(f"/work/{path}", "w", encoding="utf-8").write(text.replace(old, new, 1))
+
+
+def read_the_field():
+    """An inline function that many files paste in. The temporary of getPosition() is too much in 11 functions."""
+    edit(POINT, POSITION, POSITION.replace("getPosition()", "mPosition"))
+
+
+def mend_the_hook():
+    """The one finished function that falls with it."""
+    edit(HOOK, GRAPH, GRAPH.replace("self->unk124->unk0", "self->getTracer()->getGraph()"))
+
+
+def forget_people():
+    """A history that has only the base, as when the game starts from another repository."""
+    base = git("rev-parse", "HEAD").strip()
+    shutil.move("/work/.git", "/tmp/whole.git")
+    git("init", "-q")
+    git("config", "core.checkStat", "minimal")
+    git("fetch", "-q", "--depth", "1", "file:///tmp/whole.git", base)
+    # Only HEAD and the index: a file that git writes again is new for ninja.
+    git("update-ref", "--no-deref", "HEAD", base)
+    git("reset", "-q")
+
+
+def remember_people():
+    if os.path.exists("/tmp/whole.git"):
+        shutil.rmtree("/work/.git")
+        shutil.move("/tmp/whole.git", "/work/.git")
 
 
 def says(answer, *parts):
@@ -63,7 +95,7 @@ CASES = {
     ),
     "a loop in place of two equal lines that moves the stack, to 100%": (
         lambda: edit(GUIDE, SHOW, "\tfor (int i = 0; i < 2; ++i)\n\t\tunk128[i]->getPane()->show();\n"),
-        lambda a: a["reasons"] == ["only the stack frame supports this edit"] and a["better"][0]["to"] == 100,
+        lambda a: says(a, FRAME) and len(a["reasons"]) == 1 and a["better"][0]["to"] == 100 and a["falls"] == [],
     ),
     "two declarations that change places, and the original has both variables there": (
         lambda: edit(PHYSICS, FLOOR + GROUND, GROUND + FLOOR),
@@ -77,9 +109,46 @@ CASES = {
         lambda: edit("src/Player/MarioRun.cpp", "&& mWaterGun->isEmitting()", "&& getWaterGun()->isEmitting()"),
         lambda a: says(a, "MarioRun.cpp:", "calls `getWaterGun()` for `mWaterGun`, a field of its own class", FRAME) and len(a["reasons"]) == 2,
     ),
+    "one change that puts the places right in 11 functions, after 20 tries": (
+        lambda: (read_the_field(), mend_the_hook()),
+        lambda a: a["status"] == "passed" and a["worse"] == [] and len(a["falls"]) == 19 and all(f["to"] < f["from"] < 100 and f["change"] == "frame" for f in a["falls"])
+        and {b["change"] for b in a["better"]} == {"frame"} and 5 < sum(b["family"] is not None for b in a["better"]) < len(a["better"])
+        and "11 of 28 functions with a wrong place come right by place (6 without copies)" in a["evidence"][0] and "after 20 tries" in a["evidence"][0]
+        and len(a["evidence"]) <= 12 and sum(map(len, a["evidence"])) < 2400,
+        ["--tries", "20"],
+    ),
+    "the same, and nobody says how many tries it took": (
+        lambda: (read_the_field(), mend_the_hook()),
+        lambda a: says(a, FRAME, "the limit is once in 50", "so 200 are assumed") and a["falls"] == [] and len(a["worse"]) == 19,
+    ),
+    "the same without the repair of a finished function that falls": (
+        read_the_field,
+        lambda a: says(a, "TNerveRHGraphWander", "went from 100%") and len(a["reasons"]) == 1 and len(a["worse"]) == 1 and len(a["falls"]) == 19 and "1 finished function falls" in a["evidence"][0],
+        ["--tries", "20"],
+    ),
+    "one change in 11 functions, after too many tries for the frame alone, with support": (
+        lambda: (read_the_field(), mend_the_hook()),
+        lambda a: a["status"] == "passed" and len(a["falls"]) == 19 and a["evidence"][0] == SUPPORT and "The frame alone does not prove this edit" in a["evidence"] and sum(map(len, a["evidence"])) < 2400,
+        ["--support", SUPPORT],
+    ),
+    "with support, and a finished function falls": (
+        read_the_field,
+        lambda a: says(a, "TNerveRHGraphWander", "went from 100%") and len(a["reasons"]) == 1,
+        ["--support", SUPPORT],
+    ),
     "a getter that people really call in its own class, and a clamp that the code shows, to 100%": (
         lambda: (edit(WANWAN, TARGET, TARGET.replace("mCurrentTarget", "getCurrentTarget()")), edit(WANWAN, CLAMP, "diff = MsMax(diff, -turnSpeed);")),
         lambda a: a["status"] == "passed" and a["better"][0]["to"] == 100 and len(a["warnings"]) == 1 and "calls `getCurrentTarget()` for `mCurrentTarget`" in a["warnings"][0],
+    ),
+    "an own getter that the instructions prove": (
+        lambda: (edit(ANIMALS_H, "\tvoid loadSaveParams_(const char*);\n", "\tvoid loadSaveParams_(const char*);\n\tf32 getViewClipNear() const { return mViewClipNear; }\n\tconst f32& getViewClipFar() const { return *mViewClipFarPtr; }\n"),
+                 edit(ANIMALS, "mViewClipNear, *mViewClipFarPtr", "getViewClipNear(), getViewClipFar()"), edit(ANIMALS, "actor->mPosition;", "actor->getPosition();")),
+        lambda a: any("calls `getViewClipNear()`" in w and "But instructions prove this getter: with `mViewClipNear` in its place" in w for w in a["warnings"]) and not any("getViewClipNear" in r for r in a["reasons"]),
+        ["--function", CLIP],
+    ),
+    "an own getter, and the history does not have the people's revision": (
+        lambda: (forget_people(), edit(CARD, "s32 writeCount   = mWriteCount;", "s32 writeCount   = getWriteCount();")),
+        lambda a: any(NEXT in w and "not counted" in w for w in a["warnings"]) and any(w.endswith("`mWriteCount`, a field of its own class") for w in a["warnings"]) and not any("getWriteCount" in r for r in a["reasons"]),
     ),
     "an own getter of a class that the source itself declares": (
         lambda: edit(CARD, "s32 writeCount   = mWriteCount;", "s32 writeCount   = getWriteCount();"),
@@ -118,19 +187,26 @@ CASES = {
 }
 
 bad = 0
-for name, (change, right) in CASES.items():
+for name, (change, right, *more) in CASES.items():
     if any(sys.argv[2:]) and name not in sys.argv[2:]:
         continue
     git("checkout", "-q", "HEAD", "--", ".")
     change()
     before = git("diff")
     start = time.time()
-    answer = gc(tool, "check", "--function", INIT)
+    options = more[0] if more else []
+    answer = gc(tool, "check", *([] if "--function" in options else ["--function", INIT]), *options)
     took = time.time() - start
+    remember_people()
     ok = "error" not in answer and right(answer)
     bad += not ok
     print("ok " if ok else "BAD", f"{took:5.1f} s", f"{name}: {answer.get('status')}", "; ".join(answer.get("reasons", []))[:230].replace("\n", " "))
     if not ok:
         print("   ", json.dumps(answer)[:1500])
 git("checkout", "-q", "HEAD", "--", ".")
+for words, code in ((["--help"], 0), (["check", "--help"], 0), (["check", "--function", INIT, "--support", " "], 2), (["check", "--support"], 2)):
+    run = subprocess.run([tool, *words], cwd="/work", capture_output=True, text=True)
+    ok = run.returncode == code and (code or "--tries N" in run.stdout)
+    bad += not ok
+    print("ok " if ok else "BAD", " ".join(["gc", *words]), "ends with", run.returncode, "" if ok else run.stdout)
 sys.exit(bool(bad))

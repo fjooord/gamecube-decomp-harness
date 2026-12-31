@@ -32,7 +32,7 @@ def pack(original, output):
     git("merge-base", "--is-ancestor", start, end)
     # Include all changed objects, even those whose functions had unchanged
     # scores. Transfer each file once and populate both trees at the receiver.
-    files = [BUILD / "report.json", Path(".ninja_deps"), Path(".ninja_log"), BASE / "inlines.tsv", BASE / "like.pickle"]
+    files = [BUILD / "report.json", Path(".ninja_deps"), Path(".ninja_log")]
     for folder in (BUILD / "src", BUILD / "include"):
         files.extend(p for p in sorted(folder.rglob("*")) if p.is_file())
     changed = git("diff", "--no-renames", "--name-only", "-z", start, end).decode().split("\0")[:-1]
