@@ -153,7 +153,8 @@ function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, text: string, search:
       h.summary.class("cursor-pointer normal-case tracking-normal " + (r.verdict === "natural" ? "text-soft" : "text-warn"))
         .children(label, r.readings?.second ? " · 2 judges" : null),
       reason ? h.div.class("mt-1 text-soft").children(reason) : null,
-      answers.map((answer, i) => h.div.key(String(i)).class("mt-1 text-soft").children(answer)),
+      answers.map((answer, i) => h.div.key(String(i)).class("mt-2 max-h-36 overflow-auto text-soft")
+        .attr("tabindex", "0").children(answer)),
       r.audit?.from ? h.a.class("underline").attr("href", href(r.audit.from)).children("Original judge answers") : null,
       r.hint ? h.div.class("mt-1 text-soft").children("Hint · " + r.hint) : null,
     );
