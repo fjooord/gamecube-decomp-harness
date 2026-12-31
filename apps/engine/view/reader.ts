@@ -5,6 +5,8 @@ export type Item = {
   unit: string
   symbol: string
   source: string
+  model?: string
+  thinking?: string
   started: number
   ended: number | null
   place: number
@@ -63,9 +65,21 @@ export class Reader {
     this.replay = !!db.query("SELECT 1 FROM sqlite_master WHERE name='replay'").get()
   }
 
+  // Restoring an earlier backup can keep the first job but remove or replace
+  // the event we last sent. Check its job and timestamp before reading deltas.
+  resume(db: Database) {
+    if (this.cursor) {
+      const tail = db.query<{ job: string }, [number, number]>(
+        "SELECT job FROM event WHERE rowid=? AND at=?").get(this.cursor, this.last)
+      if (!tail || this.rows.get(tail.job)?.revision !== this.cursor) return false
+    }
+    this.db = db
+    return true
+  }
+
   private refresh() {
     const query = this.db.query<Entry & { job: string }, [number]>(`
-      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable')
+      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable')
         THEN data ELSE 'null' END data FROM event WHERE rowid>? ORDER BY rowid LIMIT 500`)
     for (;;) {
       const batch = query.all(this.cursor)
@@ -122,6 +136,10 @@ export class Reader {
     if (!row) return
     row.last = at
     row.revision = seq
+    if (kind === "model" && typeof d?.model === "string") {
+      row.model = d.model
+      if (typeof d.thinking === "string") row.thinking = d.thinking
+    }
     if (kind === "reviewer" || kind === "review") this.gate = true
     if (((kind === "message" && d.role === "assistant") || kind === "review" || kind === "review-unreadable") && d.usage) {
       const u = d.usage

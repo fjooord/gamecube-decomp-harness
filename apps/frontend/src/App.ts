@@ -365,10 +365,19 @@ type Up = Component.Update<AppModel, AppMessage, never, AppProps>;
 /** A helper's step: it may run any of the App's Commands. */
 type Out = Component.Step<AppModel, AppMessage, never, LoadConfig | RefreshDashboard | SendAction | PushRoute>;
 
+// Release the previous trace as soon as its subscription changes, even offline.
+const changeRoute = ($: Up, route: AppRoute) => {
+  const { journal } = $.model;
+  const key = journalKey(route);
+  return journal && journal.key !== key
+    ? $.evolve({ route, journal: { key, range: journal.range, snapshot: null, offline: false } })
+    : $.evolve({ route });
+};
+
 /** Go to a route: push its URL and, when its game changes, reload the config. */
 const navigate = ($: Up, route: AppRoute): Out => {
   const gameChanged = needsConfig($.model, route);
-  const next = $.evolve({ route }).run(PushRoute.make({ route }));
+  const next = changeRoute($, route).run(PushRoute.make({ route }));
   return gameChanged
     ? next.evolve({ config: null, runDetails: null, errorMessage: "" }).run(LoadConfig.make(gameIdArgs(route)))
     : next;
@@ -465,7 +474,7 @@ export const AppNoDeps = AppDef.make({
     FailedDashboardStream: ($, { reason }) => $.evolve({ errorMessage: reason }),
     ChangedLocation: ($, { route }) => {
       const gameChanged = needsConfig($.model, route);
-      const next = $.evolve({ route });
+      const next = changeRoute($, route);
       return gameChanged ? next.evolve({ config: null, runDetails: null, errorMessage: "" }).run(LoadConfig.make(gameIdArgs(route))) : next;
     },
     ReceivedDevReload: ($) => $.run(ReloadPage.make({})),
@@ -606,8 +615,7 @@ export const AppNoDeps = AppDef.make({
     const sidebarTrack = model.sidebarCollapsed ? "52px" : railWidth;
     // The details track yields before the center track drops below 480px.
     const detailsRailWidth = `min(${model.detailsWidth}px, 56vw, calc(100vw - ${sidebarTrack} - 480px))`;
-    const journal = model.journal && model.journal.key !== journalKey(route)
-      ? { ...model.journal, snapshot: null } : model.journal;
+    const journal = model.journal;
     const pageProps: WorkspacePageProps = {
       ...(journal ? { journal } : {}),
       route,

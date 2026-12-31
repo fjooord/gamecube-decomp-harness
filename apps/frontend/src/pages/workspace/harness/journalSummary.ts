@@ -17,6 +17,7 @@ export const activity = (s: Snapshot) => s.replay ? (s.finished ? "Replay ended"
 export const awayFromTools = (s: Snapshot, r: Item) =>
   r.replies >= 2 && s.now - (r.lastCall ?? r.started) >= 180_000;
 export const uniqueTargets = (rows: Item[]) => new Set(rows.map(r => JSON.stringify([r.unit, r.symbol]))).size;
+export const workerModel = (row: Item) => [row.model, row.thinking].filter(Boolean).join(" · ");
 /** A saved check is pending only until its own integration decision. Pending
  * retries of a function count once, irrespective of the selected time range. */
 export function buildQueue(s: Snapshot) {
@@ -38,5 +39,7 @@ export function summary(s: Snapshot) {
   const saved = finished.filter(r => r.savedNatural);
   const checked = finished.filter(r => r.exact);
   const measured = progress(s.builds, s.since);
-  return { active, finished, saved, checked, measured };
+  const workers = active.length ? active : finished.filter(row => s.afterRun || !row.afterRun);
+  const models = [...new Set(workers.map(workerModel).filter(Boolean))].join(", ");
+  return { active, finished, saved, checked, measured, models };
 }

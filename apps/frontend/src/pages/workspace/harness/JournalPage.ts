@@ -95,7 +95,7 @@ export const JournalPage = definition.make({
     const job = detail ? s.rows[0] : undefined;
     const href = (id: string) => "/harness/run/attempt/" + encodeURIComponent(id) + "?range=" + journal.range;
     const open = (section: WorkspaceSection, history = false) => Message.Open({ section, history });
-    const { measured, active, finished, saved, checked } = summary(s);
+    const { measured, active, finished, saved, checked, models } = summary(s);
     const metric = measured?.latest.result;
     const { pending, reasons } = buildQueue(s);
     const title = WORKSPACE_SECTIONS.find(i => i.id === section)?.label ?? "Harness";
@@ -148,6 +148,7 @@ export const JournalPage = definition.make({
         chart(),
         InfoRows(h, { rows: [
           ["Active", num(active.length) + " workers"],
+          ...(models ? [["Worker model", models] as [string, string]] : []),
           ["Finished", num(finished.length) + " jobs on " + num(uniqueTargets(finished)) + " functions"],
           ["100% tests", num(finished.reduce((sum, r) => sum + r.perfectTests, 0)) + " attempts in finished jobs"],
           ["100% checks", num(uniqueTargets(checked)) + " functions passed a compiler check"],
@@ -163,6 +164,7 @@ export const JournalPage = definition.make({
           h.div.class("flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2 text-xs text-soft").children(
             h.div.class("flex flex-wrap items-center gap-3").children(
               h.strong.class("text-up").children(num(active.length) + " active"),
+              models ? h.span.class("text-fg").children(models) : null,
               h.span.children(num(finished.length) + " finished"),
               h.span.children(num(checked.length) + " compiler-checked at 100%"),
               s.gate ? h.span.children(num(uniqueTargets(saved)) + " natural") : !measured || s.builds.length <= 1 ? h.span.children("Gate not recorded") : null,

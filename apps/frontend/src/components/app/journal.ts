@@ -52,12 +52,18 @@ export function journalStream(key: string, range: string) {
       const start = midnight(snapshot?.replay || snapshot?.snapshot ? snapshot.now : Date.now());
       let next = await fetchAt(start);
       if (range === "today" && midnight(next.now) !== start) next = await fetchAt(midnight(next.now));
-      snapshot = mergeJournal(snapshot, next);
-      return { snapshot, key, range, offline: false };
+      return next;
     },
     catch: () => "Journal unavailable",
   });
   return Stream.tick("3 seconds").pipe(Stream.mapEffect(() => poll.pipe(
+    // Include the response body and local-midnight correction in the deadline.
+    // Only a completed poll can advance either cursor.
+    Effect.timeout("15 seconds"),
+    Effect.map(next => {
+      snapshot = mergeJournal(snapshot, next);
+      return { snapshot, key, range, offline: false };
+    }),
     Effect.catch(() => Effect.succeed({ snapshot, key, range, offline: true })),
   )));
 }

@@ -1,6 +1,6 @@
 import type { Html } from "@effect/ui/html";
 import { TestProgressPanel } from "../harness/subphases/run/components/progress-panel";
-import { formatScore, stamp, type Item, type Snapshot } from "../harness/journalSummary";
+import { formatScore, stamp, workerModel, type Item, type Snapshot } from "../harness/journalSummary";
 import { InfoRows, PanelSection, PanelTitle, Pill } from "@/components/primitives";
 import { asArray, asObject, text } from "@/lib/format";
 
@@ -93,6 +93,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   });
   const check = asObject(asObject(s.result).check);
   const rows: [string, string][] = [];
+  if (job.model) rows.push(["Worker model", workerModel(job)]);
   if (job.initial !== null) rows.push(["Initial", pct(job.initial)]);
   if (job.best !== null) rows.push(["Best test", pct(job.best)]);
   if (check.status || latestCheck) rows.push(["Compiler check", check.status ? `${check.status} · ${pct(check.score_after)}` : latestCheck]);
