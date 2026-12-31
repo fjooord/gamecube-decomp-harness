@@ -12,6 +12,21 @@ test("Opus and Astra use their own context limits and use Opus xhigh for review"
   expect(reviewerEffort("gpt-6.3-astra")).toBe("high")
 })
 
+test("the judge can classify a verdict and cannot pair a trick with natural", async () => {
+  const input = reviewInput({ symbol: "a", source: "file", unit: "unit" }, "patch", "claim", "old", "new")
+  const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }
+  for (const value of ["supported", "plausible", "trick"]) {
+    const verdict = value === "trick" ? "nudge" : "natural"
+    const expected = { class: value, evidence: "Line 3", verdict, why: "Read the field", lines: ["x"], ...(value === "trick" && { hint: "Use the getter" }) }
+    let n = 0
+    const result = await Effect.runPromise(review(input, async () => ({ usage, text: JSON.stringify(
+      ++n === 1 && value === "trick" ? { ...expected, hint: null, verdict: "natural" } : expected)
+    }), () => {}))
+    expect(result).toMatchObject(expected)
+    expect(n).toBe(value === "trick" ? 2 : 1)
+  }
+})
+
 test("both models retry transport failures but stop on invalid requests and aborts", async () => {
   for (const message of ["400 Bad Request", "invalid_request_error", "context_length_exceeded",
     "The prompt is too long", "AbortError", "403 Forbidden"]) expect(retryable(message)).toBe(false)

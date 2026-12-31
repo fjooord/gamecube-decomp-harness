@@ -4,10 +4,14 @@ import { contextFor } from "./model"
 import type { Reviewer } from "./review"
 
 const schema = JSON.stringify({
-  type: "object", additionalProperties: false, required: ["verdict", "lines", "why"],
+  // Codex requires every key in a strict schema. Null preserves the
+  // optional fields for a judge that gives only a verdict and a reason.
+  type: "object", additionalProperties: false, required: ["verdict", "lines", "why", "class", "evidence", "hint"],
   properties: {
     verdict: { type: "string", enum: ["natural", "nudge", "unsure"] },
-    lines: { type: "array", items: { type: "string" } }, why: { type: "string" }
+    lines: { type: "array", items: { type: "string" } }, why: { type: "string" },
+    class: { type: ["string", "null"], enum: ["supported", "plausible", "trick", null] },
+    evidence: { type: ["string", "null"] }, hint: { type: ["string", "null"] }
   }
 })
 

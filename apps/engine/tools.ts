@@ -3,7 +3,7 @@ import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
 import { Effect, Layer, ManagedRuntime, Schema } from "effect"
 import { targetArgs, type Job } from "./queue"
-import { review, reviewInput, type Input, type Reviewer, type Verdict } from "./review"
+import { decisionFields, review, reviewInput, type Input, type Reviewer, type Verdict } from "./review"
 import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { SharedGame } from "./measure"
@@ -158,15 +158,16 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const decision = response.success
         journal.event(id, "review", { function: job.symbol, patch, ...version(), ...(origin && { origin }), ...decision })
         const { verdict, lines, why } = decision
+        const details = { ...decisionFields(decision), lines }
         if (verdict === "nudge") {
-          clues.set(patch, { verdict, lines, why })
-          state.clue = { verdict, lines, why, patch }
+          clues.set(patch, details)
+          state.clue = { ...details, patch }
           if (out_of_ideas) state.stop = "clue"
-          return { status: "clue", verdict, lines, why, message: state.stop ? "Clue saved. Coding is over." :
+          return { status: "clue", ...details, message: state.stop ? "Clue saved. Coding is over." :
             "Clue saved. The rest matches. Remove the forced lines and run why. Find the type, inline, member, order or constant that makes the same compiler choice." }
         }
         if (origin && verdict === "unsure") return { status: "unsure", why }
-        result = { ...result, review: { verdict, lines, why } }
+        result = { ...result, review: details }
         if (shared && verdict === "natural") {
           const began = Date.now()
           const merged = yield* shared.integrate({ job: id, unit: job.unit, symbol: job.symbol, patch }, result)

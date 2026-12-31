@@ -169,7 +169,8 @@ export const work = Effect.fn("engine.work")(function* (
     guidance = yield* search(job, id, journal, () => box, config.commit, claim => Effect.gen(function* () {
       const response = yield* checkFinish(claim, false, true, "search")
       const reason = typeof response === "string" ? response :
-        "why" in response && typeof response.why === "string" ? "Reviewer: " + response.why :
+        "why" in response && typeof response.why === "string" ? "Reviewer: " + response.why +
+          ("hint" in response && response.hint ? "\nHint: " + response.hint : "") :
         "reason" in response && typeof response.reason === "string" ? "Shared game: " + response.reason :
         "reasons" in response && Array.isArray(response.reasons) ? response.reasons.join(" ") : ""
       return { solved: !!state.best?.integrated, reason }

@@ -17,10 +17,24 @@ Choose unsure when you cannot tell. Judge the changes, not pre-existing quirks. 
 Return only JSON: {"verdict":"natural"|"nudge"|"unsure","lines":[],"why":"One short sentence about the decisive evidence."} For a nudge put short excerpts of the forced lines in the array.`
 
 const text = Schema.String.check(Schema.isPattern(/\S/))
+export const reviewFields = {
+  class: Schema.optionalKey(Schema.NullOr(Schema.Literals(["supported", "plausible", "trick"]))),
+  evidence: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  hint: Schema.optionalKey(Schema.NullOr(Schema.String))
+}
 const verdict = Schema.Struct({
-  verdict: Schema.Literals(["natural", "nudge", "unsure"]), lines: Schema.Array(text), why: text
+  verdict: Schema.Literals(["natural", "nudge", "unsure"]), lines: Schema.Array(text), why: text, ...reviewFields
 })
 export type Verdict = typeof verdict.Type
+export function consistent(v: Omit<Verdict, "lines">) {
+  if (v.hint && v.verdict !== "nudge") return false
+  return !v.class || (v.class === "trick" ? v.verdict === "nudge" : v.verdict === "natural")
+}
+
+export function decisionFields(v: Omit<Verdict, "lines">) {
+  return { verdict: v.verdict, why: v.why, ...(v.class && { class: v.class }),
+    ...(v.evidence && { evidence: v.evidence }), ...(v.hint && { hint: v.hint }) }
+}
 
 // The hunk anchors disambiguate overloads. Sunshine definitions have top-level braces.
 function excerpt(file: string, symbol: string, anchor: number) {
@@ -72,8 +86,8 @@ export const review = Effect.fn("engine.review")(function* (input: Input, reques
     if (response._tag === "Success") {
       const { text, ...metadata } = response.success
       const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(verdict))(text, { onExcessProperty: "error" })
-      if (decoded._tag === "Some" && (decoded.value.verdict !== "nudge" || decoded.value.lines.length))
-        return { ...decoded.value, ...metadata, attempt, ms: Date.now() - start }
+      if (decoded._tag === "Some" && consistent(decoded.value) && (decoded.value.verdict !== "nudge" || decoded.value.lines.length))
+        return { ...decisionFields(decoded.value), lines: decoded.value.lines, ...metadata, attempt, ms: Date.now() - start }
       onUnreadable(attempt, response.success)
       // Each raw reply already owns its usage. The fallback makes no model call.
       if (++unreadable === 3)
