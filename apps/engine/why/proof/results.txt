@@ -127,3 +127,25 @@ Before and after with the same recorder and 2 CPUs for each search:
 
 `addi x,y,0` stands for a copy that has a simple integer instruction right before or after it, `mr` for each other one: so for 1,397 of
 1,409 copies in 5 files.
+
+The order of the original, forced on whole blocks, on the functions and cases with state `order`, before and after:
+
+  144 finished functions with one small thing undone
+    proved                              42, now 58. One of the 16 comes from the time limit
+    a part                              17, now 25
+    names a line, nothing forced fits   85, now 33
+    names no line                        0, now 28
+  79 of these got no forced choice at all in the first run. The hint names the statement that was changed:
+    before                              61 of 79
+    now                                 50 of 55, and 24 name no line
+    of these the proved ones            13 of 13
+  22 functions that are open in the game and that live workers asked about
+    proved                               5, now 6
+    a part                               1, now 4
+    names a line, nothing forced fits   16, now 7
+    names no line                        0, now 5
+  The rule that names no line when more than two instructions of a block moved was set on the same 79 cases. No other cases checked it.
+  In 77 of these 79 a value lost its variable or its inline function, so the edit in the answer fits them better than it fits unknown code.
+  With a time limit ten times as long, 84 of the 85 answers that the search gave before are the same. The other one takes 37 s and hits that
+  limit too. With the normal limit some answers change from run to run, before and after this change.
+  ms per call, median 1450 before and 1570 after, most 3890 and 3960, with one core for each call.
