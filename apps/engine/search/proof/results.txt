@@ -8,7 +8,16 @@ Each function had 24 s and 4 compiles at once, 4 functions ran together, and `gc
 | instructions | 396 | 53 (13%) | 4.3 s | 10.0 s | 157 |
 | all | 782 | 166 (21%) | 4.7 s | 10.5 s | 176 |
 
-120 patches have one edit, 34 two, 9 three and 3 four. 23 give all code of the original, 143 leave a difference in the stack frame.
+34 of the 782 are library functions, which the command does not search any more. Without them:
+
+| Class | Functions | Solved | Median | 90% | Compiles, median |
+|---|---|---|---|---|---|
+| registers | 237 | 71 (30%) | 5.2 s | 14.5 s | 191 |
+| order | 121 | 39 (32%) | 4.4 s | 9.2 s | 176 |
+| instructions | 390 | 53 (14%) | 4.3 s | 10.0 s | 157 |
+| all | 748 | 163 (22%) | 4.8 s | 10.5 s | 176 |
+
+Of the 166 patches, 120 have one edit, 34 two, 9 three and 3 four. 23 give all code of the original, 143 leave a difference in the stack frame.
 10 more matches were refused, and 5 functions could not be read. The others took 20 s and 1,398 compiles in the median.
 
 Not measured since then:

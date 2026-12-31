@@ -60,6 +60,9 @@ class Bench:
         if "error" in start:
             raise (Wrong if start["wrong_call"] else Cannot)(start["error"])
         self.source, self.file = start["source"], Path(start["file"])
+        if not self.source.startswith(("src/", "include/")):
+            self.close()
+            raise Cannot("the project does not let agents work on libraries (libs/)")
 
     def read(self):
         line = self.process.stdout.readline()
@@ -75,6 +78,7 @@ class Bench:
 
     def close(self):
         self.process.stdin.close()
+        self.process.stdout.close()
         self.process.wait()
 
 

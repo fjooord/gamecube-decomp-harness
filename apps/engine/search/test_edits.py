@@ -1,5 +1,8 @@
 """What the edits make of a function, and what they must never make. Run: python3 -m unittest, with tree-sitter on the path."""
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import edits
 import source
@@ -82,6 +85,18 @@ class Source(unittest.TestCase):
     def test_code_that_the_build_switches_off_is_not_read(self):
         code = b"#if defined(VERSION_GMSP01) || 0\nint f(\n#else\nint f(int x)\n#endif\n{ return 1; }\n"
         self.assertEqual(len(source.definitions(source.parse(source.mask(code)))), 1)
+
+
+class Libraries(unittest.TestCase):
+    def test_a_library_is_never_searched(self):
+        with tempfile.TemporaryDirectory() as tools:
+            fake = Path(tools, "measure")
+            fake.write_text("""#!/bin/sh\necho '{"source": "libs/JSystem/src/JKernel/JKRHeap.cpp", "file": "x"}'\ncat > /dev/null\n""")
+            fake.chmod(0o755)
+            with mock.patch.object(search, "TOOLS", Path(tools)):
+                answer = search.search("unit", "function", 24, 1, True)
+        self.assertEqual((answer["status"], answer["patch"], answer["tries"]), ("nothing", None, 0))
+        self.assertIn("the project does not let agents work on libraries (libs/)", answer["text"])
 
 
 class Patch(unittest.TestCase):
