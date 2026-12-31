@@ -39,7 +39,18 @@ A variant of `gc test` has an `id` and one of two forms. `gc keep --edits` takes
 - **Other files:** when an edit of a header makes the function better or brings it to 100%, `gc test` also compiles other files that hold the header, also through another header. `ninja -t deps` knows them. Files that name what changed come first: the function or class around it, and the functions of the same header that call it. The search stops at the first file with a loss, or after 2.2 seconds for all variants of the call. An object that is the same as in the base cannot lose. The others are scored and compared with the report of the base, so a loss can also come from an edit that is already kept. A file that does not compile any more counts as a loss. A file with no matching code is not counted. The Blood compiler decides, and `gc check` stays the final word. It also sees lost data.
 - **`stack_only`** says that the code is done: only distances from `r1` differ. Everything else is compared by what it does. A constant counts by its value and a variable or function by its name, because their places depend on the other functions of the file. A static table inside a function counts by its values too. `stack` holds the one rule, and [why](../why/README.md) uses the same.
 - **Constants without a relocation:** the compiler can keep the start of all constants in one register. `follow` finds what each register holds on every way through the function, so `lfs f0,36(r31)` also counts by the value that it reads.
-- **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function and the matched data of every file with the base, compares the changed objects, and runs the game's own symbol check. An edit that only moves the stack frame passes when it brings a function to 100% and adds no local variable, as a right inline call does. The counter of a loop is no new variable when the loop replaces repeated statements. The base is `/work/build/gc-base`, which `prepare-game.sh` makes. `prepare-game.sh` also prints the `podman run` options of a sandbox, which mount the base read-only.
+- **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function and the matched data of every file with the base, compares the changed objects, and runs the game's own symbol check. It refuses an edit that only moves the stack frame, also at 100%: a getter, a temporary and a padding give the same frame, so the frame alone does not say what the authors wrote. The base is `/work/build/gc-base`, which `prepare-game.sh` makes. `prepare-game.sh` also prints the `podman run` options of a sandbox, which mount the base read-only.
+
+## What a stack frame can prove
+
+One thing: the order of two declarations. In all 144 pairs of 96 finished functions, the variable that is declared later stands lower. So `gc check` accepts an edit of the frame when all of this is true, and then `evidence` names the places:
+
+- The edit changes only the order of declarations in one block. A declaration passes at most 3 other statements.
+- Every function that gets better comes to 100%.
+- In each of them, two variables that the code uses changed their order, and both stand where the original has them now.
+- Every pair that changes its order holds a variable that the code uses. A variable that the optimizer removed only makes room, as a padding does.
+
+For variables of a pasted function the order is the other way round, and the edit moves the frame of every caller. Such an edit is refused here.
 
 ## Files
 
