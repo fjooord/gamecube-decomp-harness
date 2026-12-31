@@ -15,10 +15,11 @@ const saved = { status: "passed", score_after: 100, review: { verdict: "natural"
 const base: Measurement = { report: "initial", exact: 10, total: 20, matchedBytes: 200, codeBytes: 400, changes: [] }
 const candidate = { ...target, job: "id", patch: "diff" }
 
-test("only closed, saved, exact natural checks enter the build, including failed write-ups", () => {
+test("only exact or published natural checks can restore a build, including failed write-ups", () => {
   const j = new Journal(":memory:")
   for (const check of [{ ...saved, review: null }, { ...saved, status: "rejected" },
-    { ...saved, score_after: 99 }, { ...saved, patch: "" }, { ...saved, review: { verdict: "unsure" } },
+    { ...saved, score_after: 99 }, { ...saved, score_after: 99, code_gain: true, fresh: true },
+    { ...saved, score_after: 99, code_gain: true, integrated: "unconfirmed" }, { ...saved, patch: "" }, { ...saved, review: { verdict: "unsure" } },
     { ...saved, review: { verdict: "nudge" } }]) {
     const id = j.start(target)
     j.event(id, "review", { verdict: "natural" })
@@ -31,7 +32,7 @@ test("only closed, saved, exact natural checks enter the build, including failed
   const at = j.db.query<{ n: number }, []>("SELECT max(rowid) n FROM event").get()!.n
   expect(candidates(j.db).map(c => c.job)).toEqual([one])
   j.end(two, "interrupted", {})
-  expect(candidates(j.db, at)).toEqual([{ job: two, unit: target.unit, symbol: target.symbol, patch: saved.patch, codeRight: null }])
+  expect(candidates(j.db, at)).toEqual([{ job: two, unit: target.unit, symbol: target.symbol, patch: saved.patch, codeRight: null, codeGain: null }])
   j.db.close()
 })
 

@@ -1332,6 +1332,10 @@ test.skipIf(!ready)("code gain uses both judges, stays open across restart and a
     const patch = fixture(game, false, true)
     prepare(j.db, game)
     const factsTool = factsKit(dir)
+    const verdicts = resolve(dir, "verdicts.json"), plan = resolve(dir, "plan.json")
+    j.end(j.start(target), "nothing", {})
+    writeFileSync(verdicts, "[]")
+    let second = ""
     for (const mode of ["worker", "import"]) {
       const worker = mode === "worker"
       const gain = { bytes: 100, before: worker ? 2.5 : 1, after: worker ? 1 : 0.5 }
@@ -1340,8 +1344,9 @@ test.skipIf(!ready)("code gain uses both judges, stays open across restart and a
       const imported = worker ? undefined : (await Effect.runPromise(importJobs(file, game)))[0].imported
       if (!worker) expect(imported?.code_gain).toBe(true)
       await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-        const shared = yield* sharedGame(j, game, image)
+        const shared = yield* sharedGame(j, game, image, undefined, worker ? verdicts : undefined)
         const { id, snapshot } = yield* shared.dispatch(target)
+        if (!worker) second = id
         let reads = 0
         const judge = async () => {
           reads++
@@ -1350,7 +1355,8 @@ test.skipIf(!ready)("code gain uses both judges, stays open across restart and a
         }
         const result = yield* work(target, id, j, { ...config, shared, ...snapshot, factsTool, search: false,
           ...(imported && { imported }) }, () => {}, worker ? [
-          call("edit", { path: target.source, old: "base", replacement: "gain" }), finish, { text: "Done" }
+          call("edit", { path: target.source, old: "base", replacement: "gain" }), finish,
+          call("edit", { path: target.source, old: "gain", replacement: "slight" }), finish, { text: "Done" }
         ] : [], judge, judge)
         const data = j.export(id)!
         expect(result.check).toMatchObject({ code_gain: true, fresh: true, integrated: shared.latest(), gain })
@@ -1364,6 +1370,12 @@ test.skipIf(!ready)("code gain uses both judges, stays open across restart and a
       expect(catalog.open(target)?.score).toBe(worker ? 96 : 98)
       await Effect.runPromise(verify(j.db, game, image, true))
     }
+    writeFileSync(verdicts, JSON.stringify([{ job: second, verdict: "nudge", why: "Remove the second change." }]))
+    await Effect.runPromise(prepareSwitch(j, game, image, verdicts, plan))
+    expect(JSON.parse(readFileSync(plan, "utf8")).rows).toMatchObject([{ result: { exact: 0, codeGain: { before: 2.5, after: 1 } } }])
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, verdicts, plan)))
+    expect(j.history(target)).toContainEqual(expect.objectContaining({ wrongInstructionsAfter: 1 }))
+    await Effect.runPromise(verify(j.db, game, image, true))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
 

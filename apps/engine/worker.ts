@@ -121,9 +121,10 @@ export const work = Effect.fn("engine.work")(function* (
       return yield* new WorkerError({ message: "Update gc. This image cannot measure frame parts." })
     return support
   })
+  let privateCheck = !!config.imported
   const open = (version: Pick<SandboxConfig, "game" | "bundle">) => Effect.gen(function* () {
-    const box = yield* (config.open && !config.imported ? config.open(version.game ?? "", version.bundle)
-      : sandbox({ ...config, ...version, profile: config.imported ? "build" : "worker" }))
+    const box = yield* (config.open && !privateCheck ? config.open(version.game ?? "", version.bundle)
+      : sandbox({ ...config, ...version, profile: privateCheck ? "build" : "worker" }))
     return { box, support: yield* probe(box) }
   })
   let base = config.game
@@ -406,8 +407,15 @@ Already tried: ${JSON.stringify(history)}${earlier && earlier.score > first.scor
     yield* Scope.close(active, Exit.void)
     active = yield* Scope.fork(codingScope)
     const next = yield* config.shared.checkout.pipe(Scope.provide(active))
-    const clean = yield* sandbox({ ...config, ...next, profile: "build" }).pipe(Scope.provide(active))
-    yield* probe(clean)
+    // Any retry after a concurrent publication also stays in the private builder.
+    privateCheck = true
+    const { box: clean } = yield* open(next).pipe(Scope.provide(active))
+    if (next.commit !== state.commit) {
+      const raw = yield* clean.gc(["diff", ...targetArgs(job)])
+      const original = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
+      state.firstDiff = original.rows
+      state.stackOnly = original.stack_only
+    }
     const applied = yield* stage(clean, saved.patch).pipe(Effect.result)
     if (applied._tag === "Success") {
       base = next.game
@@ -415,7 +423,8 @@ Already tried: ${JSON.stringify(history)}${earlier && earlier.score > first.scor
       delete state.stop
       yield* checkGain(clean)
       if (!state.stop && stop) state.stop = stop
-    } else journal.event(id, "import-error", applied.failure.message)
+    } else journal.event(id, "check", { reason: "Best saved patch on the current game.", commit: next.commit,
+      score_before: null, score_after: null, patch: saved.patch, status: "rejected", reasons: [applied.failure.message] })
   }
   if (state.stop === "held") return held
   if (state.stop === "repair-held") return { status: state.best ? "passed" : "nothing", stoppedBy: state.stop, check: state.best }

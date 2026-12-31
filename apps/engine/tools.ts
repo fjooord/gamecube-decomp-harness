@@ -165,9 +165,12 @@ function confirmed(box: Sandbox, args: string[], target: string[], options: Chec
         reasons.push("The target needs a gain below 100%.")
       if (gain) {
         if (!verified.gain) reasons.push("Stock MWCC did not confirm a gain of three wrong instructions or half the remaining errors.")
-        if (verified.frame_parts?.length || !codeGains(verified.better).some(r => r.function === target[1] && r.unit === target[3]))
-          reasons.push("The target needs better code and no frame-only edits.")
-        if ([verified.sizes, verified.values].some(rows => Array.isArray(rows) && rows.some(row => row.state === "lost")))
+        if (!codeGains(verified.better).some(r => r.function === target[1] && r.unit === target[3]))
+          reasons.push("The target needs a code improvement.")
+        if (verified.frame_parts?.length)
+          reasons.push("Only the frame supports edits at " + verified.frame_parts.map(p => p.file + ":" + p.line).join(", ") + ".")
+        if ((Array.isArray(verified.map_errors) && verified.map_errors.length) ||
+            [verified.sizes, verified.values].some(rows => Array.isArray(rows) && rows.some(row => row?.state === "lost")))
           reasons.push("A code gain cannot lose a size, value or name.")
       } else if (verified.stack_only !== true) reasons.push("Stock MWCC did not confirm that only the stack differs.")
       if (verified.falls?.length || !Array.isArray(verified.worse) || verified.worse.length)
