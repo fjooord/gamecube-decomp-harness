@@ -1,14 +1,14 @@
 import { isHeld } from "../held"
 import type { Database } from "bun:sqlite"
 import { Cause, Effect, Exit, type Fiber, Scope } from "effect"
-import type { Approval } from "../jobs"
+import type { Approval, Takeout } from "../jobs"
 import type { Job } from "../queue"
 import { Catalog, key } from "./report"
 import { prepare, sameOwner } from "./schema"
 import { started } from "../agent-home"
 import { Journal } from "../store"
 
-export type Pending = Job & { imported?: { patch: string; note: string; from: string; allow?: Approval; settledJob?: string; support?: string; repair?: boolean; code_right?: boolean } }
+export type Pending = Job & { imported?: { patch: string; note: string; from: string; allow?: Approval; takeout?: Takeout; settledJob?: string; support?: string; repair?: boolean; code_right?: boolean } }
 type Reservation = Omit<Job, "note" | "retryOf"> & {
   targetId: number; note: string | null; budget: number | null; imported: string | null; retryOf: string | null
 }
@@ -101,7 +101,8 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
         db.run("UPDATE lead_target SET state='obsolete' WHERE id=?", [targetId])
         continue
       }
-      if (catalog.open(target)?.source !== target.source) {
+      const candidate = imported && JSON.parse(imported).takeout ? catalog.targets.get(key(target)) : catalog.open(target)
+      if (candidate?.source !== target.source) {
         const exact = catalog.targets.get(key(target))?.score === 100
         db.run("UPDATE lead_target SET state=? WHERE id=?", [exact ? "done" : "obsolete", targetId])
         continue
