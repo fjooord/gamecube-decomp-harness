@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
 import { imports } from "../jobs"
+import { Journal } from "../store"
+import { tools } from "../tools"
+import type { Input } from "../review"
+import { emptyUsage } from "../gateway"
 import { codeGains, countGains, repairSearch, repairProof } from "../repair"
 import type { Check } from "../tools"
 
@@ -77,4 +81,32 @@ test("require three separate code gains without an unapproved decline", () => {
   for (const extra of [{ patch: body }, { status: "rejected" as const }, { score_after: 100 }, { worse: [gain] },
     { falls: [{ ...gain, change: "frame" as const, from: 95, to: 94, bytes: 4 }] }])
     expect(repairProof({ ...check, ...extra })).toBeUndefined()
+})
+
+test("a supported repair import that finishes the target gets ordinary whole-patch match review", async () => {
+  const j = new Journal(":memory:")
+  try {
+    const job = { source: "src/target.cpp", unit: "demo", symbol: "target" }
+    const id = j.start(job), support = "Trace all callers.", patch = header + body + caller
+    const falls = [{ unit: "demo", function: "other", from: 90, to: 89.91, bytes: 0, change: "code" }]
+    const seen: Input[] = []
+    const box = { name: "private", exec: () => Effect.succeed("source"), gc: (args: string[]) => {
+      expect(args.slice(-2)).toEqual(["--support", support])
+      return Effect.succeed(JSON.stringify({ status: "passed", patch, score_before: 90, score_after: 100,
+        reasons: [], falls, repair: true }))
+    } }
+    const { checkFinish } = tools(job, id, j, box, {
+      firstDiff: [], writing: false, budgetMs: 10, deadline: 0, repeats: 0
+    }, async input => {
+      seen.push(input)
+      return { text: JSON.stringify({ verdict: "natural", lines: [], why: "All callers checked." }), usage: emptyUsage() }
+    }, () => {}, { repair: true, importSupport: support })
+    await Effect.runPromise(checkFinish("Shared edit", true, true))
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ patch, support: { claim: support }, facts: { falls } })
+    expect(seen[0].repair).toBeUndefined()
+    const saved = j.export(id)!.result.check
+    expect(saved).toMatchObject({ patch, score_after: 100, fresh: true, support, falls, review: { verdict: "natural" } })
+    expect(saved.repair).toBeUndefined()
+  } finally { j.db.close() }
 })

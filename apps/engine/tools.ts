@@ -208,8 +208,11 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     state.refused = false
     // Only a private import (including an isolated part of a worker patch)
     // can submit a repair. Never trust flags supplied by a worker's scorer.
-    const proof = options.repair && repairProof(result)
-    if (options.repair) {
+    // A supported import can finish its own target as well. In that case
+    // review and record the whole patch as an ordinary match.
+    const repair = options.repair && !(importSupport && result.score_after === 100)
+    const proof = repair && repairProof(result)
+    if (repair) {
       result = proof ? { ...result, fresh: true, repair: true }
         : { ...result, status: "rejected", reasons: [...result.reasons,
           "A shared repair needs three independent code gains, no unapproved losses and an unfinished target."] }
