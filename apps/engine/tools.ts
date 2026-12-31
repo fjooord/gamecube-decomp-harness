@@ -83,7 +83,7 @@ print("Updated", path)`
 export const callbacks = ManagedRuntime.make(Layer.empty)
 export function tools(job: Job, id: string, journal: Journal, box: Sandbox, state: Progress,
   reviewer: Reviewer, unavailable: (down: boolean) => void, shared?: SharedGame,
-  refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string }, unknown>) {
+  refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>) {
   const version = () => state.commit ? { commit: state.commit } : {}
   function tool<P extends TSchema>(phase: "coding" | "writing" | "both", name: string,
     description: string, parameters: P, action: (input: Static<P>) => Effect.Effect<unknown, unknown>) {
@@ -117,7 +117,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
   })
 
   const clues = new Map<string, Verdict>()
-  const checkFinish = (reason: string, out_of_ideas = false, terminal = false) => Effect.gen(function* () {
+  const recheck = Symbol("recheck")
+  const checkOnce = (reason: string, out_of_ideas: boolean, terminal: boolean, retry: boolean) => Effect.gen(function* () {
     const raw = yield* box.gc(["check", ...target])
     let result: Check = { ...yield* Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw), ...version() }
     state.unchecked = false
@@ -169,9 +170,11 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
               state.stop = "rejected"
               return { status: "rejected", ...merged, message: "A clean build failed. Integration is paused. The patch is saved for inspection." }
             }
-            const moved = refresh && !terminal ? yield* refresh(patch) : undefined
+            const changed = merged.reason === "review changed patch" && retry
+            const moved = refresh && (!terminal || changed) ? yield* refresh(patch) : undefined
             if (moved) box = moved.box
             state.deadline += Date.now() - began
+            if (changed && moved?.clean) return recheck
             return { status: "rejected", ...merged, ...version(), applied: moved?.applied,
               message: "Shared build refused the patch. Inspect the new checkout, fix it and try again." }
           }
@@ -199,6 +202,13 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       }
     }
     return answer
+  })
+
+  // A clean merge may absorb part of a patch. Check and review the actual
+  // remaining diff on the new base before asking for admission again.
+  const checkFinish = (reason: string, out_of_ideas = false, terminal = false) => Effect.gen(function* () {
+    const answer = yield* checkOnce(reason, out_of_ideas, terminal, true)
+    return answer === recheck ? yield* checkOnce(reason, out_of_ideas, terminal, false) : answer
   })
 
   const customTools = [

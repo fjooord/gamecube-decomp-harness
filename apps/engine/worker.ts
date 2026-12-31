@@ -80,7 +80,8 @@ export const work = Effect.fn("engine.work")(function* (
   let active = yield* Scope.fork(codingScope)
   if (config.releaseVersion) yield* Scope.addFinalizer(active, config.releaseVersion)
   const open = (version: Pick<SandboxConfig, "game" | "bundle">) =>
-    config.open && !config.imported ? config.open(version.game ?? "", version.bundle) : sandbox({ ...config, ...version, profile: "worker" })
+    config.open && !config.imported ? config.open(version.game ?? "", version.bundle)
+      : sandbox({ ...config, ...version, profile: config.imported ? "build" : "worker" })
   const box = yield* open(config).pipe(Scope.provide(active))
   journal.event(id, "container", { name: box.name })
   const raw = yield* box.gc(["diff", ...targetArgs(job)])
@@ -105,9 +106,11 @@ export const work = Effect.fn("engine.work")(function* (
     // merge at all, retain applicable hunks and .rej files for the worker.
     const applied = yield* replacement.exec(["sh", "-c", `
       p=$(mktemp); trap 'rm -f "$p"' EXIT; cat > "$p"
-      git apply --3way "$p" 2>&1 || {
+      if git apply --3way "$p" 2>&1; then
+        echo applied
+      else
         if git diff --quiet && git diff --cached --quiet; then git apply --reject "$p" 2>&1; fi
-      }
+      fi
       git reset -q
     `], patch)
     state.firstDiff = original.rows
@@ -115,7 +118,7 @@ export const work = Effect.fn("engine.work")(function* (
     state.unchecked = true
     journal.event(id, "container", { name: replacement.name })
     journal.event(id, "version", { commit: next.commit, score: original.score })
-    return { box: replacement, applied: applied.slice(0, 3000) }
+    return { box: replacement, applied: applied.slice(0, 3000), clean: applied.endsWith("applied\n") }
   })
   // Repeated retries belong to the same outage until the first complete reply.
   let waitingSince: number | undefined
@@ -141,7 +144,7 @@ export const work = Effect.fn("engine.work")(function* (
     }
   })
   const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable, config.shared,
-    config.shared && !config.imported ? refresh : undefined)
+    config.shared ? refresh : undefined)
   journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
   if (config.imported) {
     const { patch, note } = config.imported
@@ -151,7 +154,7 @@ export const work = Effect.fn("engine.work")(function* (
       journal.event(id, "import-error", applied.failure.message)
       return { status: "rejected", stoppedBy: "conflict", check: undefined }
     }
-    yield* checkFinish(note, true)
+    yield* checkFinish(note, true, true)
     if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
     const status = state.clue ? "clue" : state.best ? "passed" : state.check?.status ?? "rejected"
     return { status, stoppedBy: status, check: state.clue ? undefined : state.best ?? state.check }

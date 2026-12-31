@@ -260,3 +260,35 @@ test.skipIf(!ready)("import uses no worker session, keeps clues and gates unchec
     })).pipe(Effect.provide(AgentHost.layer)))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 300000)
+
+test.skipIf(!ready)("a three-way merge that absorbs an edit gets a fresh check and review", async () => {
+  const dir = mkdtempSync("./test-recheck-")
+  const base = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(base)
+    const other = { symbol: "other", unit: "demo", source: "src/other.c" }
+    const change = patch(other.source, "right")
+    const combined = change + patch("src/value.c", "right")
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, base, image)
+      const { id, snapshot } = yield* shared.dispatch({ ...job, origin: "import" })
+      const previous = j.start(other)
+      yield* shared.integrate({ ...other, job: previous, patch: change }, {
+        patch: change, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
+      })
+      j.end(previous, "passed", {})
+      const newest = shared.latest()
+      const result = yield* work(job, id, j, { ...config, shared, ...snapshot,
+        imported: { patch: combined, note: "Both changes" } }, () => {}, [])
+      const data = j.export(id)!
+      expect(data.integrations[0].result.reason).toBe("review changed patch")
+      expect(data.checks.map(c => c.commit)).toEqual([snapshot.commit, newest])
+      expect(data.reviews.map(c => c.commit)).toEqual([snapshot.commit, newest])
+      expect(data.reviews[0].patch).toContain("src/other.c")
+      expect(data.reviews[1].patch).not.toContain("src/other.c")
+      expect(result.check?.integrated).toBe(shared.latest())
+      expect(data.integrations[1].result.exact).toBe(2)
+    })).pipe(Effect.provide(AgentHost.layer)))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
