@@ -64,11 +64,11 @@ The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes`
 | A local that nothing reads, or a last store to a local that nothing reads after it | The value has no call | The value has a call, which the game can need |
 | `const MtxPtr& m = ...`, a reference to a value that fits a register | always | never |
 
-- Each sentence has the file and the line. For an own getter it also says in how many methods of the base people read the field, and in how many they call the getter.
+- Each sentence has the file and the line. For an own getter it also says in how many methods people read the field, and in how many they call the getter.
 - `warnings` never changes `status`.
 - A getter is a method in a class with the body `return mX;`, `return &mX;`, `return mX.y;` or `return mX[0];`. A virtual one does not count.
 - There is no type check. The class of an object comes from its declaration in the function, or from the fields of that name. When it stays unknown, there is no warning. A store before a loop, in a loop or to a variable whose address is taken is never called dead.
-- The counts come from the sources of the base. When the base takes in matches of workers, their getters count too.
+- The counts come from the newest upstream revision, `PEOPLE` in `fakes.blood`, which `gc check` takes out of the git history of `/work`. The base of a shared game also holds matches of workers, and they do not count. When the history does not have that revision, `warnings` says so and an own getter is only a warning. Raise `PEOPLE` by hand, and only to a revision of github.com/doldecomp/sms.
 
 [proof/results.txt](proof/results.txt) has how often each lint hits code that people wrote.
 
