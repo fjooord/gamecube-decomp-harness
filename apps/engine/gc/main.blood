@@ -1,7 +1,7 @@
 /// gc: tests, keeps and checks code edits for a decompilation worker. Each command prints one JSON object.
 namespace gc
 
-const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE or --edits FILE | gc form --batch FILE --unit U [--unit U ...] or --units FILE [--jobs 4] [--tries N] | gc why --function F [--unit U] | gc check --function F [--unit U] [--jobs 4] [--tries N] [--support TEXT] [--allow FILE] [--parts]. gc check answers with frame_parts and parts_measured"
+const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE or --edits FILE | gc form --batch FILE --unit U [--unit U ...] or --units FILE [--jobs 4] [--tries N] | gc why --function F [--unit U] | gc check --function F [--unit U] [--jobs 4] [--tries N] [--support TEXT] [--allow FILE] [--log FILE] [--parts]. gc check answers with frame_parts and parts_measured"
 
 /// The value of `--name`, or "".
 priv fn option(args: Vec<str>, name: str) -> str fails { Wrong } {
@@ -104,12 +104,14 @@ priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.
             // The one option without a value.
             let parts = args.contains("--parts")
             let rest: Vec<str> = args.filter({ a => a != "--parts" }).map({ a => a.clone() })
-            check_options(rest, ["--function", "--unit", "--jobs", "--tries", "--support", "--allow"])?
+            check_options(rest, ["--function", "--unit", "--jobs", "--tries", "--support", "--allow", "--log"])?
             let at_once = jobs(rest)?
             let tries: Option<u64> = if option(rest, "--tries")? == "" { .None } else { .Some(std.num.max(number(rest, "--tries", 0)?, 1)) }
             let support = option(rest, "--support")?.trim().clone()
             if support == "" && rest.contains("--support") { fail Wrong { why: "--support needs a text that names what speaks for the edit" } }
-            try { std.json.encode(check(needed(rest, "--function")?, option(rest, "--unit")?, at_once, Claim { tries, support, allow: option(rest, "--allow")?, parts }, tools, scratch)?) } catch {
+            let file = option(rest, "--log")?
+            let log: Vec<LoggedBody> = if file == "" { [] } else { read_log(file, read_text(file)?)? }
+            try { std.json.encode(check(needed(rest, "--function")?, option(rest, "--unit")?, at_once, Claim { tries, support, allow: option(rest, "--allow")?, parts, log }, tools, scratch)?) } catch {
                 NoCheck { why } | BadObject { why } => fail Wrong { why },
                 _ => ?,
             }

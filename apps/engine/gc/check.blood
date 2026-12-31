@@ -8,8 +8,8 @@ pub struct Change { unit: str, function: str, from: f64, to: f64, change: str = 
 
 /// What the caller knows about the edit. `tries` is how many edits were tested on this function before, by all workers. `support` says what
 /// speaks for the edit outside of the stack frame, or "". `allow` is the file with the falls that a person allowed, or "".
-/// `parts` asks for all parts of the patch.
-pub struct Claim { tries: Option<u64>, support: str, allow: str, parts: bool = false }
+/// `parts` asks for all parts of the patch, and `log` has the bodies that tools tried for shared texts.
+pub struct Claim { tries: Option<u64>, support: str, allow: str, parts: bool = false, log: Vec<LoggedBody> = [] }
 
 @derive(std.Json)
 pub struct CheckAnswer {
@@ -376,7 +376,7 @@ priv struct Ballot { votes: Vec<Vote> = [], texts: Vec<str> = [] }
 
 /// Judges each shared cause of the patch alone, when there are at least `least`.
 priv fn ask_votes(moved: Vec<Moved>, sizes: Vec<SizeRow>, edits: Edits, claim: Claim, least: u64, units: Vec<ProjectUnit>, at_once: u64, tools: str, scratch: str) -> Ballot needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Wrong, NoCheck, std.sys.IoError } {
-    let (votes, notes) = try { count_votes(moved, sizes, edits, claim.tries ?? TRIES, claim.support != "", least, units, at_once, tools, scratch)? } catch {
+    let (votes, notes) = try { count_votes(moved, sizes, edits, claim.tries ?? TRIES, claim.support != "", claim.log, least, units, at_once, tools, scratch)? } catch {
         Failed { why, .. } => fail NoCheck { why },
         _ => ?,
     }
@@ -504,7 +504,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let framed: Vec<u64> = if !is_ordered { [] } else { Vec.from_fn(edits.hunks.len(), { i => i }) }
     let ask = (!seen.frames_only && frames_matter(seen.moved)) || (by_fact && seen.moved.any({ m => !m.code }))
     if !proved || !worse.is_empty() || ask {
-        let ballot = if !proved || ask { ask_votes(seen.moved, repaired, edits, claim, if proved { 1 } else { 2 }, units, at_once, tools, scratch)? } else { Ballot {} }
+        let ballot = if !proved || ask { ask_votes(seen.moved, repaired, edits, claim, if proved || !claim.log.is_empty() { 1 } else { 2 }, units, at_once, tools, scratch)? } else { Ballot {} }
         if !proved || ask {
             let by_code = proved
             let proof = if by_code { Proof { proved: !ballot.votes.any({ v => !v.passed }), lacks: std.text.join(ballot.texts, ". ") } } else { frame_proof(seen.moved, better, mut worse, edits, claim, ballot) }

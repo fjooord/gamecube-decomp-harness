@@ -39,8 +39,9 @@ pub struct Fall { unit: str, function: str, from: f64, to: f64, bytes: i64, chan
 pub struct FramePlace { word: u64, at: i64, off: i64 }
 
 /// The frame of a function next to the original. `gaps` are the bytes that are missing between two places that the code uses, from low
-/// to high, and `top` those above the last one. Both leave out what is right. `alone` says that only the frame differs.
-pub struct Frame { exact: bool, alone: bool, places: Vec<FramePlace>, gaps: Vec<i64>, top: i64 }
+/// to high, and `top` those above the last one. Both leave out what is right. `alone` says that only the frame differs. `room` is how many
+/// bytes more the frame of the original has: below 0 ours is too big.
+pub struct Frame { exact: bool, alone: bool, places: Vec<FramePlace>, gaps: Vec<i64>, top: i64, room: i64 }
 
 /// How many bytes `stwu r1` takes for the frame.
 pub fn size_of(words: Vec<u32>) -> i64 {
@@ -84,7 +85,7 @@ pub fn read_frame(ours: Body, target: Body, pairs: Vec<i64>) -> Frame {
     }
     // A frame grows in steps of 8.
     let top = theirs - size - last
-    Frame { exact: how == .Same, alone: alone && places.len() == seen.len(), places, gaps, top: if top.abs() < 8 { 0 } else { top } }
+    Frame { exact: how == .Same, alone: alone && places.len() == seen.len(), places, gaps, top: if top.abs() < 8 { 0 } else { top }, room: theirs - size }
 }
 
 pub fn Frame.wrong_place(f: Frame) -> bool { f.places.any({ p => p.off != 0 }) }
@@ -106,7 +107,7 @@ pub fn loses_place(before: Frame, after: Frame) -> bool {
 /// more. Other code of it can differ from the original, before and after.
 pub struct Moved { unit: str, function: str, code: bool, from: f64, to: f64, before: Frame, after: Frame, keys: Vec<str> }
 
-pub const NO_FRAME: Frame = Frame { exact: false, alone: false, places: [], gaps: [], top: 0 }
+pub const NO_FRAME: Frame = Frame { exact: false, alone: false, places: [], gaps: [], top: 0, room: 0 }
 
 pub fn Moved.by_place(m: Moved) -> bool { m.after.exact && !m.before.exact && m.before.wrong_place() }
 
@@ -343,8 +344,9 @@ priv fn one_or(n: u64, one: str, more: str) -> str { "$n ${if n == 1 { one } els
 
 /// What one change does to the functions that share it. One that the edit changes itself does not count: there a worker can choose.
 /// `against` had a right place and lost it. `unclear` lost one too, but other code of them differs from the original. `finished` were exact:
-/// each of them refuses the edit alone.
-pub struct Counts { right: Vec<Moved> = [], by_size: u64 = 0, touched: u64 = 0, nearer: u64 = 0, farther: u64 = 0, against: Vec<str> = [], unclear: u64 = 0, finished: u64 = 0 }
+/// each of them refuses the edit alone. A vote also fills `sized`, the open functions that get right by the frame size only, `open`, all open ones
+/// that move, and `too_big`, those of them with a larger frame than the original.
+pub struct Counts { right: Vec<Moved> = [], sized: Vec<Moved> = [], open: u64 = 0, too_big: Vec<str> = [], by_size: u64 = 0, touched: u64 = 0, nearer: u64 = 0, farther: u64 = 0, against: Vec<str> = [], unclear: u64 = 0, finished: u64 = 0 }
 
 pub fn Moved.is_alone(m: Moved) -> bool { !m.code && m.before.alone && m.after.alone }
 
@@ -411,7 +413,8 @@ pub fn shared_proof(moved: Vec<Moved>, e: Edits, tries: u64, supported: bool, vo
     let right = s.right.len()
     let limits = limits_of(s, own, e.count, tries, supported)
     let voted = !votes.is_empty()
-    out.proved = if voted { !votes.any({ v => !v.passed }) } else { limits.lacks.is_empty() }
+    // A change that the frames say nothing about can stand beside a proof, but it is none.
+    out.proved = if voted { !votes.any({ v => !v.passed }) && votes.any({ v => v.by_game || !v.right.is_empty() }) } else { limits.lacks.is_empty() }
     out.by_frame = if voted { !votes.any({ v => !v.by_frame }) } else { limits.by_frame }
     if out.proved { out.falls = take_falls(moved, e, mut worse) }
     let copies = if limits.different < right { " (${limits.different} without copies)" } else { "" }

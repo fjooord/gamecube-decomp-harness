@@ -133,6 +133,12 @@ test "a function speaks for the one change that it needs" {
     let nobody = Edits { count: 0, heads: [] }
     let (first, _) = votes_of(0, effects, [true, true], [false, false], nobody)
     assert names_in(first.right) == ["aa__3TFoFv"] && first.against == ["xx__3TFoFv"] && first.touched == 4
+    // `yy` and `xx` lose 8 bytes of a frame that is too small, so none gets too big. A frame that keeps its size does not count as moved.
+    assert first.open == 4 && first.too_big.is_empty()
+    let grown = a_move("big__3TFoFv", (64, 72), [20, 24], [28, 32], [20, 28], "big")
+    let inside = a_move("in__3TFoFv", (72, 72), [20, 24], [24, 28], [20, 32], "in")
+    let (more, _) = votes_of(0, [[an_effect(grown), an_effect(inside)]], [true], [false], nobody)
+    assert more.open == 1 && more.too_big == ["big__3TFoFv"]
     // The first one is proved. So what needs both speaks for the second one now, and against it.
     let (second, own) = votes_of(1, effects, [false, true], [false, false], Edits { count: 0, heads: ["TFo::bb()"] })
     assert names_in(second.right) == ["cc__3TFoFv"] && second.against == ["yy__3TFoFv"] && names_in(own.right) == ["bb__3TFoFv"]
@@ -150,4 +156,13 @@ test "only a change of frames that passed its vote lets a function fall" {
     // A finished function never falls.
     let worse: Vec<Change> = [a_change(m, 100.0)]
     assert take_falls_of([Vote { cause, support: .Frame, effects: [an_effect(m)] }], [Moved { from: 100.0, ..m.clone() }], e, mut worse).is_empty()
+}
+
+test "a getter in a changed text does not hide the bodies that were tried for the text" {
+    let e = edits_in([("a/Node.hpp", 7, 7, "\tbool isState(u32 v) { return mState == v; }\n", "\tu16 getState() const { return mState; }\n\tbool isState(u32 v) { return getState() == v; }\n")])
+    let row = LoggedBody { path: "a/Node.hpp", name: "isState", body: "one" }
+    let log: Vec<LoggedBody> = [row.clone(), LoggedBody { body: "two", ..row.clone() }, LoggedBody { body: " one", frame_falls: ["f__3TFoFv"], ..row.clone() },
+        LoggedBody { path: "callers", name: "getState", ..row.clone() }, LoggedBody { path: "b/Other.hpp", ..row.clone() }, LoggedBody { name: "isOther", ..row }]
+    let found = tried_for(find_causes(e)[0], e, log)
+    assert found.map({ b => "${b.path} ${b.name} ${b.body}" }) == ["a/Node.hpp isState one", "a/Node.hpp isState two", "callers getState one"] && found[0].frame_falls.len() == 1
 }

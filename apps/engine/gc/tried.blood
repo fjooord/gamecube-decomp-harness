@@ -1,0 +1,97 @@
+/// What one changed text does to the whole game, and how many bodies were tried for it.
+///
+/// A frame that comes right in one function proves nothing. But a wrong body almost never puts many different functions right at once and
+/// spoils none. That shows that something is missing in this text. It does not show which words stand there. README.md has the numbers.
+namespace gc
+
+/// Fewer different functions prove nothing, however few bodies were tried.
+const GAME_FAMILIES: u64 = 6
+const GAME_FILES: u64 = 2
+/// So many finished functions must be able to move, shown by another body of the text. Else it says nothing that none of them falls.
+const GAME_WITNESSES: u64 = 3
+/// A wrong body may pass once in so many, after all that were tried.
+const GAME_ONE_IN: f64 = 100.0
+
+/// So often one wrong body puts at least `families` right and makes no frame too big, in games with the missing bytes dealt out anew.
+priv fn game_luck(families: u64) -> f64 {
+    match families {
+        0 | 1 | 2 | 3 | 4 | 5 => 1.0, 6 => 0.0036, 7 => 0.00178, 8 => 0.00091, 9 => 0.00044, 10 => 0.00024, 11 => 0.00013,
+        _ => 0.00008,
+    }
+}
+
+/// One line of the log: a body that a tool tried for a shared text, with what it did to the whole game. `path` is `callers` for a getter that
+/// was put at every place that reads the field. `frame_falls` are the finished functions that fall by their frame only. A body that does not
+/// compile has no numbers.
+@derive(std.Json)
+pub struct LoggedBody { path: str, name: str, body: str, exact: Option<u64> = .None, falls: Option<u64> = .None, frame_falls: Vec<str> = [] }
+
+/// Reads the log, one JSON object on each line.
+pub fn read_log(file: str, text: str) -> Vec<LoggedBody> fails { Wrong } {
+    let out: Vec<LoggedBody> = []
+    for line in text.lines() {
+        if line.trim() == "" { continue }
+        out.push(try { std.json.decode<LoggedBody>(line)? } catch {
+            std.json.Bad { .. } => fail Wrong { why: "each line of $file must hold {\"path\", \"name\", \"body\", \"exact\", \"falls\", \"frame_falls\"}" },
+        })
+    }
+    out
+}
+
+/// How many of these functions say something of their own. One that has another one of the list pasted in, at any depth, gets right because of
+/// that one, so it does not count. Copies count once. `pasted` has the names of the functions that the compiler pasted into each. Without them nobody knows,
+/// and the function does not count.
+pub fn count_families(all: Vec<Moved>, pasted: Vec<Option<Vec<str>>>) -> u64 {
+    let own: Vec<Moved> = []
+    for i in 0..all.len() {
+        let .Some(names) = pasted[i] else { continue }
+        if !all.any({ x => x.function != all[i].function && x.unit == all[i].unit && names.contains(x.function) }) { own.push(all[i].clone()) }
+    }
+    without_copies(own)
+}
+
+/// What one text does over the whole game. `exact` are the open functions that get right, by place or by size, `families` how many of them say
+/// something of their own, `open` all open ones that move, and `too_big` those whose frame is larger than the one of the original. `against`
+/// had a right place and lost it. `witnesses` are the finished functions that another body of the text moves.
+pub struct WholeGame { exact: Vec<Moved>, families: u64, open: u64, too_big: Vec<str>, finished: u64, against: u64, witnesses: u64, tries: u64 }
+
+/// The sentence with the counts, and what is missing for a proof.
+pub fn by_whole_game(g: WholeGame) -> (str, Vec<str>) {
+    let files: Vec<str> = []
+    for m in g.exact { add_new(mut files, [m.unit.clone()]) }
+    let chance = std.num.min(g.tries.to_f64() * game_luck(g.families), 1.0)
+    let lacks: Vec<str> = []
+    if g.families < GAME_FAMILIES { lacks.push("$GAME_FAMILIES families") } else if chance * GAME_ONE_IN >= 1.0 { lacks.push("the limit is once in ${GAME_ONE_IN.to_u64()} after all tries") }
+    if files.len() < GAME_FILES { lacks.push("$GAME_FILES files") }
+    lacks.append_move(spoiled(g))
+    let text = "${one_or(g.exact.len(), "open function becomes", "open functions become")} exact in ${one_or(files.len(), "file", "files")} (${one_or(g.families, "family", "families")}), ${g.finished} of ${g.witnesses + g.finished} finished users that can move fall, and ${g.too_big.len()} of ${g.open} open ones that move get a frame that is too big${if g.too_big.is_empty() { "" } else { " (${some_names(g.too_big, 120)})" }}. After ${one_or(g.tries, "body", "bodies")} tried for this text a wrong one does as well ${one_in(chance)}"
+    (text, lacks)
+}
+
+/// What speaks against a text, or says that nobody could speak against it.
+priv fn spoiled(g: WholeGame) -> Vec<str> {
+    let lacks: Vec<str> = []
+    if g.finished > 0 { lacks.push("no finished function may fall") }
+    if !g.too_big.is_empty() { lacks.push("no frame may get too big") }
+    if g.families < FOR_EACH_AGAINST * g.against { lacks.push("$FOR_EACH_AGAINST families for each function against it") }
+    if g.witnesses < GAME_WITNESSES { lacks.push("$GAME_WITNESSES finished users that another body moves") }
+    lacks
+}
+
+/// Every body that was tried, the best first. The judges must know how many other words do as well.
+pub fn tried_text(bodies: Vec<LoggedBody>) -> str {
+    let rows = bodies.filter({ b => b.exact is .Some(_) }).map({ b => b.clone() })
+    rows.sort_by({ (a: LoggedBody, b: LoggedBody) -> Ordering => if (a.falls ?? 0) == (b.falls ?? 0) { (b.exact ?? 0).cmp(a.exact ?? 0) } else { (a.falls ?? 0).cmp(b.falls ?? 0) } })
+    let all = rows.map({ b =>
+        let words = ""
+        for w in b.body.split(" ") {
+            if words.len() > 90 {
+                words.push(" ...")
+                break
+            }
+            words.push(if words == "" { w.clone() } else { " $w" })
+        }
+        "`$words` ${b.exact ?? 0}${if (b.falls ?? 0) == 0 { "" } else { " with ${one_or(b.falls ?? 0, "fall", "falls")}" }}"
+    })
+    "The count does not prove these words. Exact functions of each body that was tried: ${some_names(all, 800)}"
+}

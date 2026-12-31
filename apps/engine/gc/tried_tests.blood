@@ -1,0 +1,36 @@
+namespace gc
+
+priv fn family_of(name: str) -> Moved { Moved { function: "${name}__6TActorFv", ..put_right(name) } }
+
+test "a function that has another one of the list pasted in is no family of its own" {
+    let (draw, update, enter) = (family_of("draw"), family_of("update"), family_of("enter"))
+    let none: Option<Vec<str>> = .Some([])
+    let all: Vec<Moved> = [draw.clone(), update.clone(), enter.clone()]
+    assert count_families(all, [none.clone(), none.clone(), none.clone()]) == 3
+    // The compiler names every function that it pastes, also one inside of another.
+    assert count_families(all, [.Some(["calcAll__6TActorFv", "update__6TActorFv"]), none.clone(), none.clone()]) == 2
+    // The same name in another file is another function.
+    assert count_families([Moved { unit: "v", ..draw.clone() }, update.clone()], [.Some(["update__6TActorFv"]), none.clone()]) == 2
+    // Copies count once, and what cannot be recorded does not count.
+    assert count_families([update.clone(), Moved { function: "update__6TOtherFv", ..update.clone() }, enter], [none.clone(), none, .None]) == 1
+}
+
+test "when the whole game proves a text" {
+    let all: Vec<Moved> = []
+    for i in 0..10u64 { all.push(Moved { unit: if i % 2 == 0 { "u" } else { "v" }, ..put_right(NAMES[i]) }) }
+    let good = WholeGame { exact: all.clone(), families: 10, open: 25, too_big: [], finished: 0, against: 0, witnesses: 3, tries: 41 }
+    let one_file = all.map({ m => Moved { unit: "u", ..m.clone() } })
+    let cases: Vec<(WholeGame, Vec<str>)> = [
+        (good.clone(), []),
+        (WholeGame { tries: 42, ..good.clone() }, ["the limit is once in 100 after all tries"]),
+        (WholeGame { families: 6, tries: 2, ..good.clone() }, []),
+        (WholeGame { families: 6, tries: 3, ..good.clone() }, ["the limit is once in 100 after all tries"]),
+        (WholeGame { families: 5, tries: 1, ..good.clone() }, ["6 families"]),
+        (WholeGame { exact: one_file, ..good.clone() }, ["2 files"]),
+        (WholeGame { finished: 1, ..good.clone() }, ["no finished function may fall"]),
+        (WholeGame { too_big: ["aa__3TFoFv"], ..good.clone() }, ["no frame may get too big"]),
+        (WholeGame { witnesses: 2, ..good.clone() }, ["3 finished users that another body moves"]),
+        (WholeGame { against: 6, ..good.clone() }, ["2 families for each function against it"]),
+    ]
+    for (g, right) in cases { assert by_whole_game(g).1 == right }
+}

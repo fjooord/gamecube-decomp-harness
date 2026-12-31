@@ -9,7 +9,7 @@ One small Blood program that tests, keeps and checks code edits for a decompilat
 | `gc form --batch FILE --unit U ...` | Says [which text of one inline function](#which-text-of-an-inline-function-is-right) fits the files that paste it | Blood |
 | `gc why --function F` | Says which choice of the compiler makes the code differ, and what kind of edit changes it. See [why](../why/README.md) | the recorder |
 | `gc keep --patch FILE` or `--edits FILE` | Puts one change into `/work`, all of it or nothing | none |
-| `gc check --function F [--tries N] [--support TEXT] [--allow FILE] [--parts]` | The final check against the base revision | real MWCC only |
+| `gc check --function F [--tries N] [--support TEXT] [--allow FILE] [--log FILE] [--parts]` | The final check against the base revision | real MWCC only |
 
 `gc --help` prints all options and ends with 0. A wrong call ends with 2. `--unit U` names the file when a function is in more than one. `--jobs N` sets how many compiles run at once. Without it: 4, or the CPUs of the sandbox when that is less.
 
@@ -40,11 +40,11 @@ A variant of `gc test` has an `id` and one of two forms. `gc keep --edits` takes
 - **Other files:** when an edit of a header makes the function better or brings it to 100%, `gc test` also compiles other files that hold the header, also through another header. `ninja -t deps` knows them. Files that name what changed come first: the function or class around it, and the functions of the same header that call it. The search stops at the first file with a loss, or after 2.2 seconds for all variants of the call. An object that is the same as in the base cannot lose. The others are scored and compared with the report of the base, so a loss can also come from an edit that is already kept. A file that does not compile any more counts as a loss. A file with no matching code is not counted. The Blood compiler decides, and `gc check` stays the final word. It also sees lost data.
 - **`stack_only`** says that the code is done: only distances from `r1` differ. Everything else is compared by what it does. A constant counts by its value and a variable or function by its name, because their places depend on the other functions of the file. A static table inside a function counts by its values too. `stack` holds the one rule, and [why](../why/README.md) uses the same.
 - **Constants without a relocation:** the compiler can keep the start of all constants in one register. `follow` finds what each register holds on every way through the function, so `lfs f0,36(r31)` also counts by the value that it reads.
-- **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function and the matched data of every file with the base, compares the changed objects, gives each shared change its [own vote](#each-shared-change-has-its-own-vote), and runs the game's own symbol check. It refuses an edit that only moves the stack frame, also at 100%, with [three exceptions](#what-a-stack-frame-can-prove) or with `--support`: a getter, a temporary and a padding give the same frame, so the frame alone does not say what the authors wrote. The base is `/work/build/gc-base`, which `prepare-game.sh` makes. `prepare-game.sh` also prints the `podman run` options of a sandbox, which mount the base read-only.
+- **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function and the matched data of every file with the base, compares the changed objects, gives each shared change its [own vote](#each-shared-change-has-its-own-vote), and runs the game's own symbol check. It refuses an edit that only moves the stack frame, also at 100%, with [four exceptions](#what-a-stack-frame-can-prove) or with `--support`: a getter, a temporary and a padding give the same frame, so the frame alone does not say what the authors wrote. The base is `/work/build/gc-base`, which `prepare-game.sh` makes. `prepare-game.sh` also prints the `podman run` options of a sandbox, which mount the base read-only.
 
 ## What a stack frame can prove
 
-Many edits make the same room, so a frame alone proves no source. `gc check` accepts an edit that moves only frames in three cases. `evidence` then says why.
+Many edits make the same room, so a frame alone proves no source. `gc check` accepts an edit that moves only frames in four cases. `evidence` then says why.
 
 ### 1. The order of two declarations
 
@@ -101,6 +101,30 @@ A real case: `TPathNode::getPoint()` reads the field and not `getPosition()`. 11
 ### 3. One edit that puts many places of one function right
 
 It takes 3 or more wrong places, at least 2 more than the edit has separate changes. The function must be right then. The chance is the product of how often such a number of bytes is missing in the game, 25% for +4 down to 1% for a rare one. The most common ones are left out, one for each further change. It counts the tries as above.
+
+### 4. One text, counted over the whole game
+
+The rules above count only functions with a wrong place. Many frames differ from the original only in their size, and a wrong text fixes one of those easily. But a wrong text almost never fixes many different ones and spoils none. So a changed inline function, or a getter at all places that read its field, is proved when all of this is true:
+
+- At least 6 families of open functions become exact, by place or by size, in at least 2 files.
+- No finished function falls, and no open one whose frame changes its size ends up larger than in the original.
+- At least 3 finished functions could have fallen: another body of the same text moves their frames.
+- The chance of one wrong body with so many families, times all bodies that were tried for this text, is under 1 in 100.
+
+**A family:** a function that has another one of the list pasted in, at any depth, does not count, because it gets right through that one. Copies count once. The compiler's own record says what it pastes.
+
+| Families | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|
+| Chance of one wrong body | 0.36% | 0.18% | 0.091% | 0.044% | 0.024% | 0.013% | 0.008% |
+| Most bodies tried | 2 | 5 | 10 | 22 | 41 | 76 | 124 |
+
+These chances come from 4,000 games in which the missing bytes of all open functions were dealt out anew, copies together, so every change in them is wrong. Of 441 real texts with a wrong body that can reach 3 families, none passes with 3 or more.
+
+`--log FILE` has the bodies that tools tried, one JSON object on each line: `path`, `name`, `body`, `exact`, `falls` and `frame_falls`, the finished functions that fall by their frame only. `path` is `callers` for a getter at the places that read the field. Without a line for the text there is no such proof. The body of the patch is one more try when the log does not have it, and a new getter inside of a text counts as a body of that text. The file must come from the machine that ran the tools, not from a patch or a worker.
+
+The count proves that something is missing in this text. It does not prove the words, so `evidence` says that, and it lists the bodies that were tried with their counts. A real case, on the game at 03a1a59c: `TMapObjBase::isState()` with the field in a local first makes 13 functions in 6 files exact, 11 families. 46 bodies were tried, and at least 6 of them do as well. On a later game the same text is refused, because a function that was finished since then falls.
+
+[proof/whole_game.jsonl](proof/whole_game.jsonl) has the hardest wrong texts of that measurement, and `proof/whole_game.py` runs them again.
 
 ### Each shared change has its own vote
 
@@ -355,7 +379,7 @@ The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes`
 
 ## Files
 
-`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `parts` takes a patch apart into single changes. `check`, `tricks`, `fakes` and `prove` hold the final check, `sizes`, `values` and `places` what the objects say about the linker map, about what a function uses and about its variables, `shared` what the frames of all functions prove together, and `votes` what each shared change proves alone. `form` asks the same for many texts of one inline function.
+`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `parts` takes a patch apart into single changes. `tried` counts what one text does to the whole game. `check`, `tricks`, `fakes` and `prove` hold the final check, `sizes`, `values` and `places` what the objects say about the linker map, about what a function uses and about its variables, `shared` what the frames of all functions prove together, and `votes` what each shared change proves alone. `form` asks the same for many texts of one inline function.
 
 ## Build and test
 
