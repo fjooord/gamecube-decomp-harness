@@ -50,10 +50,10 @@ How often is it right?
 
 | Cases | Shows a form | The true one is shown |
 |---|---|---|
-| An inline function taken out of a finished function (269, not used for the weights) | 215 | 184 |
+| An inline function taken out of a finished function (269, not used for the weights) | 215 | 185 |
 | `x op= y` written as `x = x op y` (81, not used for the weights) | 76 | 76 |
 | The same two, where only the stack frame changed (666) | 543 | 407 |
-| A local variable that was the true cause (539) | 127 | 0. It never names a variable |
+| A local variable that was the true cause (539) | 125 | 0. It never names a variable |
 | Older texts that people wrote, before the edit that finished them (664) | 248 | 72 |
 | Older texts of people where only the stack frame differed (680) | 419 | 172 |
 
