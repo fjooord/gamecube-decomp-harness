@@ -19,7 +19,7 @@ const prepared = Schema.Struct({
 const hash = (data: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(data).digest("hex")
 type Patch = { job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number
   integrated: string | null; review: string | null; falls: string | null; repair: string | null
-  parent: string | null; support: string | null }
+  codeRight: number | null; parent: string | null; support: string | null }
 
 // Read the same snapshot as the old measurement loop, including saved checks
 // from interrupted write-ups. Only an explicit correction changes a verdict.
@@ -35,6 +35,8 @@ function plan(db: Database, file: string) {
       SELECT j.id job,j.symbol,j.started,j.ended,e.data->>'$.unit' unit,
         j.result->>'$.check.patch' patch,j.result->>'$.check.review.verdict' verdict,
         j.result->>'$.check.integrated' integrated,j.result->>'$.check.review' review,
+        CASE WHEN j.result->>'$.check.fresh'=1 AND j.result->>'$.check.stack_only'=1
+          AND j.result->>'$.check.code_right'=1 AND j.result->>'$.check.integrated' IS NOT NULL THEN 1 END codeRight,
         j.result->>'$.check.commit' parent,j.result->>'$.check.support' support,
         CASE WHEN j.result->>'$.check.fresh'=1 AND
           (j.result->>'$.check.score_after'=100 OR (j.result->>'$.check.repair'=1 AND length(j.result->>'$.check.support')>0))
@@ -43,10 +45,10 @@ function plan(db: Database, file: string) {
           THEN j.result->>'$.check.better' END repair
       FROM job j JOIN event e ON j.id=e.job AND e.kind='start'
       WHERE (j.ended IS NOT NULL OR integrated IS NOT NULL) AND j.result->>'$.check.status'='passed'
-        AND (j.result->>'$.check.score_after'=100 OR repair IS NOT NULL) AND length(j.result->>'$.check.patch')>0
+        AND (j.result->>'$.check.score_after'=100 OR repair IS NOT NULL OR codeRight=1) AND length(j.result->>'$.check.patch')>0
       ORDER BY j.ended,j.rowid`).all()
     if (changes.size !== edits.length || exact.filter(p => changes.has(p.job)).length !== edits.length)
-      return yield* Effect.fail(new Error("Each correction must name a different saved match or repair in this journal"))
+      return yield* Effect.fail(new Error("Each correction must name a different saved match, repair or code-right result in this journal"))
     const natural = (p: Patch) => (changes.get(p.job)?.verdict ?? p.verdict) === "natural"
     const patches: Patch[] = [], prefix: Outcome[] = [], previousMatches: Measurement["changes"][number][] = []
     if (!prior) patches.push(...exact.filter(natural))
@@ -61,7 +63,8 @@ function plan(db: Database, file: string) {
       for (const { data } of published) {
         const row: Entry & { parent: string } = JSON.parse(data)
         const p = accepted.get(row.job)
-        if (!p || hash(p.patch) !== row.hash || !("report" in row.result) || p.integrated !== row.result.revision)
+        if (!p || hash(p.patch) !== row.hash || !("report" in row.result) || p.integrated !== row.result.revision
+            || !!p.codeRight !== !!row.result.codeRight)
           return yield* Effect.fail(new Error("Published patch and saved check disagree"))
         accepted.delete(row.job)
         previousMatches.push(...row.result.changes.filter(c => c.before < 100 && c.after === 100))
@@ -93,8 +96,8 @@ function replay(box: Sandbox, script: string, { patches, first, prefix }: Plan, 
     }
     console.log(`Checking ${prefix.length} prepared results and building ${patches.length - prefix.length} patches`)
     const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "switch",
-      patches: patches.map(({ job, symbol, unit, patch, started, falls, repair, parent, support }) =>
-        ({ job, symbol, unit, patch, started, parent, support, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair) })), prefix }), 1800)
+      patches: patches.map(({ job, symbol, unit, patch, started, falls, repair, codeRight, parent, support }) =>
+        ({ job, symbol, unit, patch, started, parent, support, codeRight, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair) })), prefix }), 1800)
     const results = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(outcome)))(raw)
     if (results.length !== patches.length) return yield* Effect.fail(new Error("Incomplete switch results"))
     return patches.map(({ job, patch, symbol }, i) => {
@@ -110,7 +113,7 @@ export const prepareSwitch = Effect.fn("engine.prepareSwitch")(function* (
 ) {
   const start = Date.now()
   const work = yield* plan(journal.db, verdicts)
-  // The compiler compares a moved repair against its actual replay parent.
+  // The compiler compares a moved partial result against its actual replay parent.
   // Only the disposable builder's own copy of gc-base can be refreshed.
   const box = yield* sandbox({ game, image, commandSeconds: 300 }, yield* Effect.scope)
   const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/build.py").text())
@@ -210,7 +213,7 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
         const note = "Check and review the remaining changes after merging onto the shared game."
         db.run(`INSERT INTO lead_target(unit,symbol,source,note,imported)
           SELECT ?,symbol,source,?,? FROM job WHERE id=?`, [work.patches[i].unit, note,
-          JSON.stringify({ patch: work.patches[i].patch, note, from: row.job }), row.job])
+          JSON.stringify({ patch: work.patches[i].patch, note, from: row.job, code_right: !!work.patches[i].codeRight }), row.job])
       }
     })
     // A retired waiting entry never had a worker job. Restore its original
