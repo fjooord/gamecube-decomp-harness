@@ -10,6 +10,7 @@ import { imports, jobs, readJson, selectJobs, writeJson } from "./jobs"
 import { AgentHost } from "./mcp"
 import { contextFor } from "./model"
 import { verify } from "./measure/verify"
+import { prepareSwitch } from "./measure/switch"
 import { sharedGame } from "./measure"
 import { prepare, writerLock } from "./lead/schema"
 import { enqueueImports, runContinuously, type Pending } from "./lead/run"
@@ -29,6 +30,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
     args: Bun.argv.slice(2), allowPositionals: true, options: {
       snapshot: { type: "boolean" }, db: { type: "string" }, port: { type: "string" }, host: { type: "string" },
       jobs: { type: "string" }, workers: { type: "string" }, fake: { type: "string" },
+      verdicts: { type: "string" }, prepared: { type: "string" },
       from: { type: "string" }, count: { type: "string" }, out: { type: "string" },
       min: { type: "string", default: "0" }, max: { type: "string", default: "100" }
     }
@@ -53,6 +55,14 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
   }
   const run = Effect.gen(function* () {
     const journal = yield* Store
+    if (command === "prepare-switch") {
+      if (!values.db || !values.out || !values.verdicts || resolve(values.out) === resolve(values.db))
+        return yield* new WorkerError({ message: "engine prepare-switch --db BACKUP --verdicts FILE --out FILE" })
+      const image = yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker"))
+      return yield* prepareSwitch(journal, game, image, values.verdicts, values.out)
+    }
+    if ((values.verdicts || values.prepared) && (!values.verdicts || command !== "run" || values.jobs))
+      return yield* new WorkerError({ message: "Use run --verdicts FILE [--prepared FILE] on a persistent journal." })
     if (command === "verify") {
       const image = yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker"))
       return yield* verify(journal.db, game, image, true)
@@ -111,7 +121,8 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       return journal.db.query<{run: string}, []>("SELECT run FROM sandbox_run WHERE id=1").get()!.run
     }), yield* Config.Int("ENGINE_SANDBOX_SECONDS").pipe(Config.withDefault(2400))) : undefined
     journal.recover(() => false)
-    const shared = game ? yield* sharedGame(journal, game, config.image, command === "run" ? values.from : undefined) : undefined
+    const shared = game ? yield* sharedGame(journal, game, config.image, command === "run" ? values.from : undefined,
+      values.verdicts, values.prepared) : undefined
     const finished = yield* Latch.make()
     const verifier = yield* Effect.forkScoped(Effect.gen(function* () {
       if (!shared) return

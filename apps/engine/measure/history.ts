@@ -12,7 +12,7 @@ export const report = Schema.Struct({
 })
 export const refusal = Schema.Struct({
   reason: Schema.Literals(["conflict", "invalid patch", "unused file", "build failed", "invalid report", "incomparable report",
-    "base mismatch", "target missed", "duplicate", "made others worse", "verification failed"]),
+    "base mismatch", "target missed", "duplicate", "made others worse", "verification failed", "review changed patch"]),
   declines: Schema.optionalKey(Schema.Array(change))
 })
 export const outcome = Schema.Union([report, refusal])

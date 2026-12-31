@@ -6,6 +6,7 @@ import type { Check } from "../tools"
 import { versionBundle } from "./bundle"
 import { anchor, entries, historyPath, outcome, type Entry, type Outcome } from "./history"
 import { verifications } from "./verify"
+import { switched, switchGame } from "./switch"
 
 type Candidate = { job: string; unit: string; symbol: string; patch: string }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
@@ -75,7 +76,16 @@ const release = (version: Version) => Effect.suspend(() =>
 // The journal commits the check and the measurement in one transaction. The
 // viewer's sidecar is a projection. Repair a kill between those two writes.
 function openHistory(journal: Journal, history: Database, first: string) {
-  const log = recorder(history, first)
+  let log = recorder(history, first)
+  const change = switched(journal.db)
+  if (change && !history.query("SELECT 1 FROM sqlite_master WHERE name='before_switch'").get()) {
+    history.transaction(() => {
+      history.run("CREATE TABLE before_switch AS SELECT * FROM build; DELETE FROM build")
+      history.run("INSERT INTO build VALUES (1,?,?, '', '',?)",
+        [first, change.base.at, JSON.stringify(change.base.result)])
+    }).immediate()
+    log = recorder(history, first)
+  }
   const rows = journal.db.query<{ data: string }, []>(
     "SELECT data FROM event WHERE kind='integration' ORDER BY rowid").all()
   for (const row of rows) {
@@ -90,7 +100,9 @@ function openHistory(journal: Journal, history: Database, first: string) {
   return log
 }
 
-export const sharedGame = Effect.fn("engine.sharedGame")(function* (journal: Journal, game: string, image: string, from?: string) {
+export const sharedGame = Effect.fn("engine.sharedGame")(function* (
+  journal: Journal, game: string, image: string, from?: string, verdicts?: string, prepared?: string
+) {
   const db = journal.db
   const owner = yield* Effect.scope
   const history = yield* Effect.acquireRelease(
@@ -115,17 +127,19 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (journal: Jou
     const original = log?.saved[0]?.result
     if (original && (!("report" in original) || original.report !== base.report || original.revision !== base.revision))
       return yield* Effect.fail(new Error("Prepared game differs from the recorded baseline"))
+    const migrated = verdicts && (yield* switchGame(journal, game, box, script, base, !!original, verdicts, prepared))
+    if (migrated) log = openHistory(journal, history, first!)
     const byJob = new Map(candidates(db).map(c => [c.job, c]))
     let last = base
     for (const row of log?.saved.slice(1) ?? []) {
       if (!("report" in row.result)) continue
       const c = byJob.get(row.job)
-      if (!c || hash(c.patch) !== row.hash || (yield* run(box, "restore", c)).reason)
+      if (!c || hash(c.patch) !== row.hash || (!migrated && (yield* run(box, "restore", c)).reason))
         return yield* Effect.fail(new Error("Cannot restore the measured patch set"))
       log!.remember(c)
       last = row.result
     }
-    if (last !== base) {
+    if (last !== base && !migrated) {
       const restored = yield* build(box, "verify")
       if (!("report" in restored) || restored.report !== last.report || (last.revision && restored.revision !== last.revision))
         return yield* Effect.fail(new Error("Cannot reproduce the last combined report"))
