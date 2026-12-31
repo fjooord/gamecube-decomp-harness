@@ -24,6 +24,7 @@ const definition = Html.component({
 });
 
 type Link = (id: string) => string;
+const finishedJobs = (n: number) => num(n) + (n === 1 ? " job finished" : " jobs finished");
 
 function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
   if (!s.lead) return null;
@@ -49,7 +50,7 @@ function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
       hour.rate !== null ? h.span.children(signed(hour.rate - hour.fromImports - hour.fromSearch - hour.unknown) + " from workers · " +
         signed(hour.fromImports) + " from imports" + (hour.fromSearch || hour.searches ? " · " + signed(hour.fromSearch) + " from search" : "") +
         (hour.unknown ? " · " + signed(hour.unknown) + " unknown" : "")) : null,
-      h.span.children(num(hour.jobs) + " finished" + (hour.imports ? " (" + num(hour.imports) + (hour.imports === 1 ? " import)" : " imports)") : "")),
+      h.span.children(finishedJobs(hour.jobs) + (hour.imports ? " (" + num(hour.imports) + (hour.imports === 1 ? " import)" : " imports)") : "")),
       h.span.children(num(hour.natural) + " natural functions"),
       h.span.children(num(hour.nudges) + " nudges"),
       hour.searches ? h.span.children(num(hour.searches) + " solved by search") : null,
@@ -137,7 +138,7 @@ export const JournalPage = definition.make({
     const job = detail ? s.rows[0] : undefined;
     const href = (id: string) => "/harness/run/attempt/" + encodeURIComponent(id) + "?range=" + journal.range;
     const open = (section: WorkspaceSection, history = false) => Message.Open({ section, history });
-    const { measured, active, finished, saved, checked, models } = summary(s);
+    const { measured, below100, active, finished, saved, checked, models } = summary(s);
     const metric = measured?.latest.result;
     const { pending, reasons } = buildQueue(s);
     const title = WORKSPACE_SECTIONS.find(i => i.id === section)?.label ?? "Harness";
@@ -164,6 +165,7 @@ export const JournalPage = definition.make({
         measured ? h.span.children((measured.points.length ? "" : "No builds in range · ") +
           (s.recorded || (s.correction && measured.latest.seq <= s.correction.through) ? "Run time " : "Measured ") + stamp(measured.latest.at)) : null,
         measured && s.now - measured.latest.at > 3_600_000 ? h.span.class("text-warn").children("Over an hour old") : null,
+        below100 !== null ? h.span.children(below100.toLocaleString() + " below 100% (includes stack-only differences)") : null,
         h.span.class(pending ? "text-warn" : "text-dim").children(pending === null ? "Queue unknown" : num(pending) + " awaiting build"),
         measured ? h.button.attr("type", "button").class(reasons ? "text-warn hover:underline" : "text-dim hover:underline")
           .on("click", open("harness", true)).children(num(measured.refused.length) + " refused" + (reasons ? " · " + reasons : "")) : null,
@@ -209,7 +211,7 @@ export const JournalPage = definition.make({
               h.strong.class("text-up").children(num(active.length) + " active"),
               active.some(r => r.importFile) ? h.span.children(num(active.filter(r => r.importFile).length) + " importing") : null,
               models ? h.span.class("text-fg").children(models) : null,
-              h.span.children(num(finished.length) + " finished"),
+              h.span.children(finishedJobs(finished.length)),
               h.span.children(num(checked.length) + " compiler-checked at 100%"),
               s.gate ? h.span.children(num(uniqueTargets(saved)) + " natural") : !measured || s.builds.length <= 1 ? h.span.children("Gate not recorded") : null,
             ), search,

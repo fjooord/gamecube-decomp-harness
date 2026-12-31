@@ -27,7 +27,14 @@ export function journalStatus({ snapshot: s, offline }: JournalState) {
   const when = (verb: string) => s.last ? verb + " " + recordedAt.format(s.last) : "no events";
   if (s.replay) return { label: "REPLAY · " + (s.finished ? when("ended") : workers), tone: "text-soft" };
   if (s.snapshot) return { label: "RECORDING · " + when(s.activeCount === 0 ? "ended" : "recorded"), tone: "text-warn" };
-  if (s.lead) return { label: `LIVE · ${s.activeCount}/${s.lead.workers} busy · ${s.lead.waiting} waiting`, tone: "text-up" };
+  if (s.lead) {
+    const { workers: limit, waiting } = s.lead;
+    if (limit === 0) return {
+      label: `${s.activeCount ? "DRAINING" : "PAUSED"} · ${s.activeCount} active · ${waiting} waiting`, tone: "text-warn",
+    };
+    const usage = s.activeCount > limit ? `${s.activeCount} active · limit ${limit}` : `${s.activeCount}/${limit} busy`;
+    return { label: `LIVE · ${usage} · ${waiting} waiting`, tone: "text-up" };
+  }
   return { label: "LIVE · " + workers, tone: "text-up" };
 }
 
