@@ -116,6 +116,15 @@ pub fn is_real_table(values: Vec<u8>, before: Object, now: Object, target: Objec
     false
 }
 
+/// `text` for a sentence. A long table starts at the first word that is not in `other`, and its labels leave out the name of their own function.
+priv fn differing(text: str, other: str, function: str) -> str {
+    let (x, y) = (text.replace(function, "").split(" "), other.replace(function, "").split(" "))
+    if x.len() < 4 { return short(text) }
+    let k: u64 = 0
+    while k + 1 < x.len() && k < y.len() && x[k] == y[k] { k += 1 }
+    short("${if k > 0 { "... " } else { "" }}${std.text.join(x.slice(k, x.len()), " ")}")
+}
+
 /// The sentences about the values: what speaks for the edit, the reasons to refuse it, and what the worker should know.
 pub fn value_texts(rows: Vec<ValueRow>) -> (Vec<str>, Vec<str>, Vec<str>) {
     let good: Vec<str> = []
@@ -123,13 +132,15 @@ pub fn value_texts(rows: Vec<ValueRow>) -> (Vec<str>, Vec<str>, Vec<str>) {
     let warnings: Vec<str> = []
     let more: Vec<str> = []
     for r in rows {
+        let wrong: str = if r.state == "repaired" { (r.before ?? "").clone() } else { r.now.clone() }
+        let (ours, original) = (differing(wrong, r.original, r.function), differing(r.original, wrong, r.function))
         match r.state {
             "repaired" => {
-                if good.len() < 8 { good.push("${r.function} uses ${short(r.original)} now, as the game. Before the edit it was ${short(r.before ?? "")}") }
+                if good.len() < 8 { good.push("${r.function} uses $original now, as the game. Before the edit it was $ours") }
                 else if !more.contains(r.function) { more.push(r.function.clone()) }
             }
-            "lost" => bad.push("${r.function} in ${r.unit} uses ${short(r.now)} now, and the game has ${short(r.original)}. Before the edit it was right"),
-            _ => warnings.push("${r.function} in ${r.unit} has the right instructions, but it uses ${short(r.now)} where the game has ${short(r.original)}"),
+            "lost" => bad.push("${r.function} in ${r.unit} uses $ours now, and the game has $original. Before the edit it was right"),
+            _ => warnings.push("${r.function} in ${r.unit} has the right instructions, but it uses $ours where the game has $original"),
         }
     }
     if !more.is_empty() { good.push("More values are right now in ${some_names(more, 300)}") }

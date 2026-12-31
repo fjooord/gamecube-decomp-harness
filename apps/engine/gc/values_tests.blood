@@ -36,3 +36,11 @@ test "what an edit did to a value" {
         assert std.text.join(compare_values("u", "f", before, now).map({ r => "${r.state} ${r.before ?? "none"} ${r.now}" }), ", ") == wanted
     }
 }
+
+priv fn table(cases: str) -> str { "constant 0 0:f__Fv+8 4:f__Fv+16 $cases 40:f__Fv+99" }
+
+test "the sentence about a table starts where it differs" {
+    let row = ValueRow { unit: "u", function: "f__Fv", original: table("8:f__Fv+24"), before: .Some(table("8:f__Fv+32")), now: table("8:f__Fv+24"), state: "repaired" }
+    let (good, _, _) = value_texts([row])
+    assert good == ["f__Fv uses ... 8:+24 40:+99 now, as the game. Before the edit it was ... 8:+32 40:+99"]
+}
