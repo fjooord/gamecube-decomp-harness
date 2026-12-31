@@ -25,26 +25,6 @@ pub struct FormAnswer { forms: Vec<FormRow>, units: u64, tries: u64, ms: u64, no
 /// linker map: its size before, now and in the map.
 pub struct FormEffect { moved: Moved, how: Difference, code: (u64, u64), frame: (u64, u64), exact: (bool, bool), unused: Option<(u64, u64, u64)> = .None }
 
-/// The functions of one source file that the linker took out: name and size.
-pub fn unused_functions(map: str, file: str) -> Vec<(str, u64)> {
-    let out: Vec<(str, u64)> = []
-    for line in map.lines() {
-        if !line.contains(" UNUSED ") || !line.trim().ends_with(" $file") { continue }
-        let words = line.split(" ").filter({ w => w != "" })
-        if words.len() > 4 && words[3].contains("__") { out.push((words[3].clone(), hex_number(words[1]))) }
-    }
-    out
-}
-
-priv fn hex_number(text: str) -> u64 {
-    let n: u64 = 0
-    for i in 0..text.len() {
-        let c = text.byte(i)
-        n = n * 16 + (if c <= '9' { c - '0' } else { c - 'a' + 10 }).to_u64()
-    }
-    n
-}
-
 priv fn hex_text(n: u64) -> str {
     let digits = "0123456789abcdef"
     let out = ""
@@ -222,11 +202,8 @@ pub fn try_forms(variants: Vec<Variant>, names: Vec<str>, tries: Option<u64>, at
     let lead = units[units.find_index({ u => u.pch != "" }) ?? 0].clone()
     let j = Job { function: "", unit: lead, pch: read_pch(lead, ninja)?, tools: tools.clone(), scratch: scratch.clone() }
     let n = units.len()
-    let map = linker_map(units[0].object)?
-    let unused = units.map({ u =>
-        let path = u.source.split("/")
-        unused_functions(map, path[path.len() - 1])
-    })
+    let map = read_unused(linker_map(units[0].object)?)
+    let unused = units.map({ u => map.lookup(stem_of(u.source)) ?? [] })
     // Edits that are kept already stand on both sides. Without any, the objects of the base are there.
     let kept = std.sys.Process.run_status(command("git", ["status", "--porcelain", "--", "src", "include", "libs"], WORK))?.stdout != ""
     if kept {

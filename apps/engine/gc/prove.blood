@@ -72,12 +72,6 @@ priv fn prove_in_file(j: Job, name: str, g: OwnGetter, places: Vec<OwnGetter>) -
     .None
 }
 
-/// `src/Enemy/Amenbo.cpp` -> `Amenbo`
-priv fn stem_of(path: str) -> str {
-    let parts = path.split("/")
-    parts[parts.len() - 1].split(".")[0].clone()
-}
-
 /// Builds the file of a job, with `files` in place of those in `/work`: how many instructions of each function differ from the original.
 priv fn count_file(j: Job, name: str, files: Vec<NewFile>) -> Vec<(str, u64)> needs { std.sys.Process, std.sys.Fs } fails { Failed } {
     build_files(j, name, files)?

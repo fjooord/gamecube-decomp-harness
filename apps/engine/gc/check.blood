@@ -15,6 +15,8 @@ pub struct CheckAnswer {
     status: str, score_before: f64, score_after: Option<f64>, reasons: Vec<str>, warnings: Vec<str>,
     /// A function whose score moved stands in one of the three.
     better: Vec<Change>, worse: Vec<Change>, falls: Vec<Fall>,
+    /// The functions that the linker took out and that have another size than in the base.
+    sizes: Vec<SizeRow>,
     map_errors: Vec<str>, evidence: Vec<str>, files: Vec<str>, formatted: Vec<str>, patch: str,
 }
 
@@ -186,7 +188,7 @@ priv fn named_slot(r: Record, places: Vec<Option<i64>>, name: str) -> Option<i64
 }
 
 /// What the objects say. `frames_only`: nothing but stack frames supports the edit.
-priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [] }
+priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [], sizes: Vec<SizeRow> = [] }
 
 /// What an edit did to one function: `x` in the object `a`, `y` in `b`, and `g` in the original.
 pub fn read_move(a: Object, x: Function, b: Object, y: Function, target: Object, g: Function, code: bool) -> Moved {
@@ -202,7 +204,9 @@ pub fn read_move(a: Object, x: Function, b: Object, y: Function, target: Object,
 }
 
 /// Looks into every object that the edit changed, for what the scores do not say.
-priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better: Vec<Change>) -> Seen needs { std.sys.Fs } fails { std.sys.IoError, BadObject } {
+priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better: Vec<Change>, map: str, tools: str, scratch: str) -> Seen needs { std.sys.Process, std.sys.Fs } fails { Wrong, NoCheck, std.sys.IoError, BadObject } {
+    let unused = read_unused(map)
+    let ninja = read_text("$WORK/build.ninja")?
     let out = Seen {}
     let all = Difference.Same
     let code_is_better = false
@@ -224,6 +228,12 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
             code_is_better = true
         }
         let target = Object.parse(std.sys.Fs.read("$WORK/${u.target_path}")?)?
+        let sizes = compare_sizes(u.name, unused.lookup(stem_of(u.base_path)) ?? [], a, b, target)
+        try { prove_sizes(read_unit(u, ninja)?, mut sizes, a, b, target, tools, scratch)? } catch {
+            Failed { why, .. } => fail NoCheck { why },
+            _ => ?,
+        }
+        out.sizes.append_move(sizes)
         for g in target.functions {
             if a.function(g.name) is .Some(x) && b.function(g.name) is .Some(y) {
                 let how = compare_functions(a, x, b, y)
@@ -309,12 +319,28 @@ priv fn give_back(falls: Vec<Fall>, mut worse: Vec<Change>) { for f in falls { w
 /// Does a function get exact or fall only by its frame? Then somebody must have proved that frame.
 priv fn frames_matter(moved: Vec<Moved>) -> bool { moved.any({ m => !m.code && (m.to < m.from || m.to == 100.0 && m.from < 100.0) }) }
 
+/// The functions whose frame moves through an edit of their own, and nothing speaks for that. An edit that only calls one of the `repaired`
+/// functions belongs to that one.
+priv fn own_frames(moved: Vec<Moved>, edits: Edits, repaired: Vec<SizeRow>, tries: u64) -> Vec<str> {
+    let names = repaired.map({ r =>
+        let parts = plain_name(r.function).split("::")
+        parts[parts.len() - 1].clone()
+    })
+    let out: Vec<str> = []
+    for m in moved {
+        if m.code || !is_edited(edits, m.function) || single_proof(m, edits, tries) is .Some(_) { continue }
+        let mine = edits.hunks.filter({ h => is_edited(Edits { count: 0, heads: h.heads.clone() }, m.function) })
+        if mine.any({ h => !names.any({ n => has_word("${h.old}${h.new}", n) }) }) { out.push(m.function.clone()) }
+    }
+    out
+}
+
 /// The votes of the shared causes, and the sentences about them, the failed ones first.
 priv struct Ballot { votes: Vec<Vote> = [], texts: Vec<str> = [] }
 
 /// Judges each shared cause of the patch alone, when there are at least `least`.
-priv fn ask_votes(moved: Vec<Moved>, edits: Edits, claim: Claim, least: u64, units: Vec<ProjectUnit>, at_once: u64, tools: str, scratch: str) -> Ballot needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Wrong, NoCheck, std.sys.IoError } {
-    let (votes, notes) = try { count_votes(moved, edits, claim.tries ?? TRIES, claim.support != "", least, units, at_once, tools, scratch)? } catch {
+priv fn ask_votes(moved: Vec<Moved>, sizes: Vec<SizeRow>, edits: Edits, claim: Claim, least: u64, units: Vec<ProjectUnit>, at_once: u64, tools: str, scratch: str) -> Ballot needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Wrong, NoCheck, std.sys.IoError } {
+    let (votes, notes) = try { count_votes(moved, sizes, edits, claim.tries ?? TRIES, claim.support != "", least, units, at_once, tools, scratch)? } catch {
         Failed { why, .. } => fail NoCheck { why },
         _ => ?,
     }
@@ -379,7 +405,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let revision = read_text("$BASE/revision")?.trim().clone()
     let out = CheckAnswer {
         status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), reasons: [], warnings: [], better: [], worse: [], falls: [],
-        map_errors: [], evidence: [], files: [], formatted: [], patch: "",
+        sizes: [], map_errors: [], evidence: [], files: [], formatted: [], patch: "",
     }
     for f in work_diff(revision, scratch, ["--name-only"])?.lines() { if f != "" { out.files.push(f.clone()) } }
     if out.files.is_empty() { return out }
@@ -407,23 +433,38 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let now = read_report("$WORK/$report")?
     out.score_after = .Some(score_in(now, unit, function))
     let (better, worse) = compare_reports(base, now)
-    let seen = read_objects(units, base, now, better)?
+    let seen = read_objects(units, base, now, better, map, tools, scratch)?
     if claim.support != "" { out.evidence.push(claim.support.clone()) }
     let order = order_evidence(out.files, revision, better, tools, scratch)?
-    let proved = !seen.frames_only || !order.is_empty()
+    // A size of the linker map that is right now is a proof outside of the frames, when nothing speaks against it.
+    let diff = work_diff(revision, scratch, ["-U0"])?
+    let edits = count_edits(diff, { f =>
+        try { std.text.from_utf8_lossy(std.sys.run_bytes(command("git", ["show", "$revision:$f"], WORK), 0)?.stdout) } catch { _ => "" }
+    }, { code => count_left(code, diff) })
+    // An inline function that gets an own copy only now has always its right size.
+    for i in 0..seen.sizes.len() {
+        let r = seen.sizes[i]
+        if r.before is .None && r.now is .Some(_) && !is_edited(edits, r.function) { seen.sizes[i] = SizeRow { state: "new", ..r.clone() } }
+    }
+    let repaired = seen.sizes.filter({ r => r.state == "repaired" })
+    if seen.sizes.any({ r => r.state == "lost" }) || seen.moved.any({ m => m.code && m.to < m.from }) || worse.any({ w => w.from == 100.0 }) { repaired = [] }
+    let by_size = !repaired.is_empty()
+    let (good, bad) = size_texts(seen.sizes)
+    let proved = !seen.frames_only || !order.is_empty() || by_size
     out.evidence.append_move(order)
     let lacks = ""
-    let ask = !seen.frames_only && frames_matter(seen.moved)
+    let ask = (!seen.frames_only && frames_matter(seen.moved)) || (by_size && seen.moved.any({ m => !m.code }))
     if !proved || !worse.is_empty() || ask {
-        let diff = work_diff(revision, scratch, ["-U0"])?
-        let edits = count_edits(diff, { f =>
-            try { std.text.from_utf8_lossy(std.sys.run_bytes(command("git", ["show", "$revision:$f"], WORK), 0)?.stdout) } catch { _ => "" }
-        }, { code => count_left(code, diff) })
-        let ballot = if !proved || ask { ask_votes(seen.moved, edits, claim, if proved { 1 } else { 2 }, units, at_once, tools, scratch)? } else { Ballot {} }
+        let ballot = if !proved || ask { ask_votes(seen.moved, repaired, edits, claim, if proved { 1 } else { 2 }, units, at_once, tools, scratch)? } else { Ballot {} }
         if !proved || ask {
             let by_code = proved
             let proof = if by_code { Proof { proved: !ballot.votes.any({ v => !v.passed }), lacks: std.text.join(ballot.texts, ". ") } } else { frame_proof(seen.moved, better, mut worse, edits, claim, ballot) }
             proved = proof.proved
+            let own = if by_size && seen.frames_only && proved && claim.support == "" { own_frames(seen.moved, edits, repaired, claim.tries ?? TRIES) } else { [] }
+            if !own.is_empty() {
+                proved = false
+                proof.lacks = "the edit also changes ${some_names(own, 200)}, and that change has no proof of its own"
+            }
             if proved { close_proof(mut proof, ballot, seen.moved, edits, claim, by_code, mut worse) }
             else { lacks = "only the stack frame supports ${if by_code { "a shared change of this edit" } else { "this edit" }}: ${proof.lacks}" }
             out.falls = proof.falls
@@ -444,14 +485,17 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         out.reasons.push(if w.to == 0.0 { "${w.function} in ${w.unit} is gone, it was at ${percent(w.from)}" }
             else { "${w.function} in ${w.unit} went from ${percent(w.from)} to ${percent(w.to)}" })
     }
+    out.reasons.append_move(bad)
+    out.evidence.append_move(good)
     out.reasons.append_move(lost_data(base, now))
     out.reasons.append_move(seen.reasons)
     if !proved { out.reasons.push(lacks) }
     out.map_errors = map_errors(out.files)?
     for e in out.map_errors { out.reasons.push("new symbol map error: $e") }
-    out.status = if !out.reasons.is_empty() { "rejected" } else if better.is_empty() { "nothing" } else { "passed" }
+    out.status = if !out.reasons.is_empty() { "rejected" } else if better.is_empty() && !by_size { "nothing" } else { "passed" }
     out.better = move better
     out.worse = move worse
+    out.sizes = seen.sizes
     out
 }
 

@@ -15,10 +15,11 @@ pub struct Cause { title: str, names: Vec<str>, file: str, own: Vec<u64>, hunks:
 /// is never more than what the whole patch repairs in this function: one that is half old and half new can be worse than both.
 pub struct Effect { how: Difference, code: i64 = 0, worse_frame: bool, moved: Moved }
 
-/// What speaks for a cause. `Code`: some code is farther from the original without it, and no other cause explains that, so it needs no vote. `Frame`: it only moves
-/// frames, and `passed` is its vote. `by_frame` says that it passes without support too.
+/// What speaks for a cause. `Code`: some code is farther from the original without it, and no other cause explains that, so it needs no vote.
+/// `Size`: the same for the size of a function in the linker map. `Frame`: it only moves frames, and `passed` is its vote. `by_frame` says
+/// that it passes without support too.
 @derive(Eq)
-pub enum Support { Code, Frame, Nothing }
+pub enum Support { Code, Size, Frame, Nothing }
 
 pub struct Vote { cause: Cause, support: Support, passed: bool = true, by_frame: bool = true, text: str = "", effects: Vec<Option<Effect>> = [], right: Vec<str> = [], against: Vec<str> = [] }
 
@@ -336,7 +337,7 @@ priv fn vote_for(c: Cause, e: Edits, shared: Counts, own: Counts, tries: u64, su
 }
 
 /// What the trials of all causes need.
-priv struct Workshop { units: Vec<ProjectUnit>, deps: str, ninja: str, at_once: u64, tools: str, scratch: str }
+priv struct Workshop { sizes: Vec<SizeRow>, units: Vec<ProjectUnit>, deps: str, ninja: str, at_once: u64, tools: str, scratch: str }
 
 /// The patch without one cause: its effect on each function that moved, or why the rest does not compile.
 /// `gone` are functions that only the cause brings.
@@ -407,7 +408,7 @@ priv fn try_without(name: str, hunks: Vec<Hunk>, moved: Vec<Moved>, stop: bool, 
     }
     let proved = std.Vec.zeroed_atomic_u64(1)
     let found = std.tasks.for_n_bounded(units.len(), b.at_once, { i =>
-        let l = if proved[0].load(.Relaxed) == 0 { look_without(units[i], tree, "$tree-$i", moved, b.tools) } else { Look {} }
+        let l = if proved[0].load(.Relaxed) == 0 { look_without(units[i], tree, "$tree-$i", moved, b.sizes, b.tools) } else { Look {} }
         if l.why != "" || (stop && (!l.gone.is_empty() || l.effects.any({ x => x.1.code > 0 }))) { let _ = proved[0].fetch_add(1, .Relaxed) }
         l
     })
@@ -443,7 +444,8 @@ pub fn count_wrong(ours: Code, target: Code) -> (u64, u64) {
     (code, frame)
 }
 
-priv fn look_without(u: Unit, tree: str, object: str, moved: Vec<Moved>, tools: str) -> Look needs { std.sys.Process, std.sys.Fs } {
+/// `moved` ends with a row for each of `sizes`. There an effect says that the function has not the size of the map without the cause.
+priv fn look_without(u: Unit, tree: str, object: str, moved: Vec<Moved>, sizes: Vec<SizeRow>, tools: str) -> Look needs { std.sys.Process, std.sys.Fs } {
     let out = Look {}
     try {
         let _ = compile(u, tree, "$object.o", true, tools, [])?
@@ -453,6 +455,11 @@ priv fn look_without(u: Unit, tree: str, object: str, moved: Vec<Moved>, tools: 
         let target = Object.parse(std.sys.Fs.read("$WORK/${u.target}")?)?
         // An inline function gets an own copy only when somebody calls it. The original has this copy too.
         for g in target.functions { if whole.function(g.name) is .Some(_) && without.function(g.name) is .None { out.gone.push("${u.name} ${g.name}") } }
+        for k in 0..sizes.len() {
+            if sizes[k].unit != u.name || without.function(sizes[k].function).map({ move f => f.size }) == .Some(sizes[k].map) { continue }
+            let i = moved.len() - sizes.len() + k
+            out.effects.push((i, Effect { how: .Code, code: 1, worse_frame: false, moved: moved[i].clone() }))
+        }
         for i in 0..moved.len() {
             if moved[i].unit != u.name { continue }
             let name = moved[i].function
@@ -564,13 +571,16 @@ priv fn remove_cause(name: str, cause: Cause, e: Edits, g: Groups, moved: Vec<Mo
     (c, r)
 }
 
-/// Judges each shared cause of the patch alone. With `least` causes or more it builds, and the notes say which ones count as one.
-pub fn count_votes(moved: Vec<Moved>, e: Edits, tries: u64, supported: bool, least: u64, units: Vec<ProjectUnit>, at_once: u64, tools: str, scratch: str) -> (Vec<Vote>, Vec<str>) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Failed, Wrong, std.sys.IoError } {
+/// Judges each shared cause of the patch alone. With `least` causes or more it builds, and the notes say which ones count as one. `sizes` are
+/// the functions that have the size of the linker map only since this patch.
+pub fn count_votes(all: Vec<Moved>, sizes: Vec<SizeRow>, e: Edits, tries: u64, supported: bool, least: u64, units: Vec<ProjectUnit>, at_once: u64, tools: str, scratch: str) -> (Vec<Vote>, Vec<str>) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Failed, Wrong, std.sys.IoError } {
     let notes: Vec<str> = []
     let out: Vec<Vote> = []
     let found = find_causes(e)
     if found.len() < least { return (out, notes) }
-    let b = Workshop { units: units.clone(), deps: std.sys.Process.run_status(command("ninja", ["-t", "deps"], WORK))?.stdout, ninja: read_text("$WORK/build.ninja")?, at_once, tools: tools.clone(), scratch: scratch.clone() }
+    let moved = all.clone()
+    for r in sizes { moved.push(Moved { unit: r.unit.clone(), function: r.function.clone(), code: true, from: 0.0, to: 100.0, before: NO_FRAME, after: NO_FRAME, keys: [] }) }
+    let b = Workshop { sizes: sizes.clone(), units: units.clone(), deps: std.sys.Process.run_status(command("ninja", ["-t", "deps"], WORK))?.stdout, ninja: read_text("$WORK/build.ninja")?, at_once, tools: tools.clone(), scratch: scratch.clone() }
     let groups = group_hunks(e, e.hunks.map({ h => owner_of(h) }))
     let sure = found.filter({ c => c.sure }).map({ c => c.clone() })
     let causes: Vec<Cause> = []
@@ -637,10 +647,12 @@ pub fn count_votes(moved: Vec<Moved>, e: Edits, tries: u64, supported: bool, lea
             else { "" })
     }
     for c in 0..causes.len() {
-        let support = if removals[c].why == "" && clear[c] && needs_code(c, causes, effects, gone, pulled[c]) { Support.Code }
+        let sure = removals[c].why == "" && clear[c]
+        let support = if sure && needs_code(c, causes, effects.map({ x => x[0..all.len()].to_vec() }), gone, pulled[c].map({ x => x[0..all.len()].to_vec() })) { Support.Code }
+            else if sure && needs_code(c, causes, effects, gone, pulled[c]) { Support.Size }
             else if removals[c].why != "" || !gone[c].is_empty() || effects[c].any({ x => if x is .Some(f) { f.how == .Stack || f.code > 0 } else { false } }) { Support.Frame }
             else { Support.Nothing }
-        let text = match support { .Code => "${causes[c].title} is proved by code", .Nothing => "${causes[c].title} brings no code nearer and moves no frame", .Frame => "" }
+        let text = match support { .Code => "${causes[c].title} is proved by code", .Size => "${causes[c].title} is proved by the size in the map", .Nothing => "${causes[c].title} brings no code nearer and moves no frame", .Frame => "" }
         out.push(Vote { cause: causes[c].clone(), passed: support != .Frame, support, text, effects: effects[c].clone() })
     }
     // A function that needs two changes of frames says nothing, until one of them is proved without it.
@@ -653,7 +665,7 @@ pub fn count_votes(moved: Vec<Moved>, e: Edits, tries: u64, supported: bool, lea
             // What goes out with this cause does not stand beside it.
             let others = Vec.from_fn(out.len(), { k => open[k] && causes[k].hunks.any({ i => !causes[c].hunks.contains(i) }) })
             // What a proved cause does that goes out with this one is not done by this one.
-            let proved = Vec.from_fn(out.len(), { k => out[k].support == .Code && k != c && is_within(causes[k].hunks, causes[c].hunks) })
+            let proved = Vec.from_fn(out.len(), { k => (out[k].support == .Code || out[k].support == .Size) && k != c && is_within(causes[k].hunks, causes[c].hunks) })
             let (shared, own) = votes_of(c, effects, others, proved, chosen_for(c, causes, e))
             out[c] = Vote { effects: effects[c].clone(), ..vote_for(causes[c], e, shared, own, tries, supported) }
             if out[c].passed { more = true } else if doubts[c] != "" { out[c].text = "${out[c].text}. ${doubts[c]}" }
@@ -699,7 +711,7 @@ pub fn take_falls_of(votes: Vec<Vote>, moved: Vec<Moved>, e: Edits, mut changes:
     let falls: Vec<Fall> = []
     let causes = votes.map({ v => v.cause.clone() })
     for c in 0..votes.len() {
-        if votes[c].support != .Frame || !votes[c].passed { continue }
+        if (votes[c].support != .Frame && votes[c].support != .Size) || !votes[c].passed { continue }
         let chosen = chosen_for(c, causes, e)
         for i in 0..moved.len() {
             let m = moved[i]

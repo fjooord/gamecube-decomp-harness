@@ -115,6 +115,7 @@ Some changes cannot go out alone, because the rest does not compile without them
 | Some code is farther from the original, and only this change explains it | It is proved by code and needs no vote |
 | Some code is farther, but it can be what went out with it that the code needs | It needs its own vote, and the reason names the others |
 | Only frames change | It needs its own vote, with the limits of case 2 |
+| A size of the linker map is wrong without it, and only this change explains it | It is [proved by the map](#the-size-in-the-linker-map) and needs no vote |
 | Nothing changes | No vote, and one sentence in `evidence` |
 
 - **A function speaks for the one change that it needs.** When it also needs another change of frames, it counts for none until that one has passed. A change that the code proves does not stand in the way.
@@ -132,6 +133,40 @@ Of 56 real patches that pass all other checks, the votes refuse 3. One is `BOOL 
 **What it cannot see:** when one changed statement of a normal function holds both a repair of the code and the call of a new getter, both go out together. Without the getter the statement does not compile, so no test can part them. Then the repair proves the getter too.
 
 A real case: a patch with `getSaveParam2()`, `getPoint()` and three small changes. Code proves the first one. `getPoint()` passes with 7 different functions against 2, and its 13 falls of 0.99 points are allowed. In another patch `getPoint()` stood next to an accessor for `gpMarioAddress`. Together they had 14 against 4 and passed. Alone it has 7 against 4 and fails.
+
+### The size in the linker map
+
+The linker took many small functions out of the game, because each caller has them pasted in. The map still lists them, with their size: `UNUSED 00006c canJumpToNode__11TEnemyMarioCFv`. A body of ours with another size is wrong. This is a proof outside of every stack frame.
+
+`gc check` compares these sizes in every file whose object changed. `sizes` has a row for each function whose size changed:
+
+| `state` | Meaning | Then |
+|---|---|---|
+| `repaired` | The size is right now, and a function of the original shows the code of the body | It speaks for the edit like better code. `status` is `passed`, also when no score moves |
+| `unproved` | The size is right now, but no function shows the code, for example because nobody calls it | Nothing |
+| `lost` | It was right, and now it is not | The edit is refused |
+| `wrong` | It had another size than the map, and still has | Nothing |
+| `new` | An inline function of the base that got an own copy. Its size is always right | Nothing |
+
+A row has `unit`, `function`, `map`, `before`, `now`, `state` and `callers`, at most 5 functions of the original that show the code. `evidence` has a sentence for each repaired one. `before` or `now` is null when the object has no such function.
+
+- **Who pastes a function:** `gc check` compiles the file once more with `-inline off`. A call that is only there was pasted.
+- **To show the code,** a caller must have no wrong instruction at all, or it has at least half of the body at one place, with all its instructions. There, one in ten can use other registers. No caller may have more wrong instructions than before.
+- **It is a proof for this body only.** Every other shared change that moves a frame needs its own [vote](#each-shared-change-has-its-own-vote). One that the right size needs is proved by the map. An edit inside a normal function that moves its frame has no proof, unless it only calls the repaired function.
+- **It proves nothing** when a size gets lost, the code of some function gets worse or a finished function falls.
+
+**How strong it is:** 5,781 small wrong rewrites of 989 bodies that have the right size today. 3,293 of them change the code of the body.
+
+| | Share |
+|---|---|
+| The size stays right | 27%, so the size alone proves nothing |
+| The size stays right and a caller shows the code | 18 texts, 0.5% |
+| The same for bodies up to 0x30 bytes | 1 of 275, so small ones are not easier |
+| Right bodies that a caller shows | 94% |
+
+The 18 are two statements in the other order, `mMActor` against `getMActor()`, or `int` against `s32`. The size proves the code of a body, and not which accessor it goes through: of 1,160 rewrites that only move frames, 74% would pass.
+
+**What it cannot see:** two changes inside one body. When one gives the size and the other only moves frames, both pass.
 
 ### With support from outside the frame
 
