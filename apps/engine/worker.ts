@@ -1,5 +1,6 @@
 import { Cause, Data, Effect, Exit, Schema, Scope } from "effect"
 import { conversation } from "./agent"
+import type { VersionBundle } from "./game-version"
 import type { Script } from "./fake"
 import type { Block, Reply } from "./gateway"
 import { AgentHost, type Tool } from "./mcp"
@@ -8,7 +9,7 @@ import { system, writeUp } from "./prompt"
 import { targetArgs, type Job } from "./queue"
 import { defaultReviewer, diffRows, inspection, question, reviewerEffort, type Reviewer } from "./review"
 import { cliReviewer } from "./review-cli"
-import { sandbox, type SandboxConfig } from "./sandbox"
+import { sandbox, type Sandbox, type SandboxConfig, type SandboxError } from "./sandbox"
 import type { Journal } from "./store"
 import { tools, type Progress } from "./tools"
 
@@ -60,7 +61,12 @@ function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool
   }
 }
 
-export type WorkerConfig = SandboxConfig & ModelConfig & { reviewerModel?: string; writeUpMs?: number }
+export type WorkerConfig = SandboxConfig & ModelConfig & {
+  bundle?: VersionBundle
+  open?: (game: string, bundle?: VersionBundle) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
+  reviewerModel?: string
+  writeUpMs?: number
+}
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows
 }), [Schema.Record(Schema.String, Schema.Unknown)])
@@ -71,7 +77,8 @@ export const work = Effect.fn("engine.work")(function* (
 ) {
   const host = yield* AgentHost
   const codingScope = yield* Scope.fork(yield* Effect.scope)
-  const box = yield* sandbox(config).pipe(Scope.provide(codingScope))
+  const box = yield* (config.open ? config.open(config.game ?? "", config.bundle) : sandbox({ ...config, profile: "worker" }))
+    .pipe(Scope.provide(codingScope))
   journal.event(id, "container", { name: box.name })
   const raw = yield* box.gc(["diff", ...targetArgs(job)])
   const first = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)

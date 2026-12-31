@@ -55,6 +55,7 @@ export interface SandboxConfig {
   image: string
   game?: string
   commandSeconds: number
+  profile?: "worker" | "build"
 }
 
 export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxConfig) {
@@ -72,23 +73,36 @@ export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxCon
   }
   // Register this before run. Podman can create a container even when run fails.
   yield* Effect.addFinalizer(() => remove(name).pipe(Effect.orDie))
+  const small = config.profile === "worker"
+  // Podman's optional --init needs catatonit. Both worker images already have Python.
+  // PID 1 must reap orphaned shell children or zombies consume the task allowance.
+  const init = small
+    ? ["--entrypoint=python3", config.image, "-c", "import signal; signal.signal(signal.SIGCHLD, signal.SIG_IGN); signal.pause()"]
+    : ["--entrypoint=sleep", config.image, "infinity"]
   yield* Effect.uninterruptible(host("podman", ["run", "-d", "--name", name, "--label", `${label}=${process.pid}`,
-    "--pull=never", "--http-proxy=false", "--network=none", "--cpus=4", "--memory=2g",
+    "--pull=never", "--http-proxy=false", "--network=none",
+    ...small ? ["--cpus=1", "--memory=512m", "--memory-swap=512m", "--pids-limit=64"] : ["--cpus=4", "--memory=2g"],
     ...volumes,
-    "--workdir=/work", "--entrypoint=sleep", config.image, "infinity"]))
+    "--workdir=/work", ...init]))
 
   // The in-guest timeout owns the process group, even if the Podman client dies.
   const exec = (argv: string[], input = "", seconds = config.commandSeconds) => host("podman", [
     "exec", "-i", name, "timeout", "--kill-after=2", String(seconds), ...argv
   ], input, (seconds + 10) * 1000)
 
+  return { ...commands(name, exec, config.commandSeconds), dir }
+})
+
+export type Execute = (argv: string[], input?: string, seconds?: number) => Effect.Effect<string, SandboxError>
+
+export function commands(name: string, exec: Execute, commandSeconds: number) {
   const gc = (args: string[], input?: string) => {
     const command = ["/opt/gc/gc", ...args]
-    if (args[0] === "check") return exec(command, "", Math.max(120, config.commandSeconds))
+    if (args[0] === "check") return exec(command, "", Math.max(120, commandSeconds))
     if (input === undefined) return exec(command)
     return exec(["sh", "-ec", `p=$(mktemp); trap 'rm -f "$p"' EXIT; cat > "$p"; "$@" "$p"`, "gc", ...command], input)
   }
-  return { name, dir, exec, gc }
-})
+  return { name, exec, gc }
+}
 
-export type Sandbox = Effect.Success<ReturnType<typeof sandbox>>
+export type Sandbox = ReturnType<typeof commands>

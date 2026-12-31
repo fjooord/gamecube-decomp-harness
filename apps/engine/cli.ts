@@ -3,6 +3,8 @@ import { parseArgs } from "node:util"
 import { resolve } from "node:path"
 import { BunRuntime } from "@effect/platform-bun"
 import { Cause, Config, ConfigProvider, Effect, Exit, Schema } from "effect"
+import { daytonaRun, type DaytonaV2 } from "./daytona"
+import type { VersionBundle } from "./game-version"
 import { fixture, scripted } from "./fake"
 import { jobs, readJson, selectJobs, writeJson } from "./jobs"
 import { AgentHost } from "./mcp"
@@ -20,7 +22,7 @@ import { work, WorkerError } from "./worker"
 // New databases and exports contain the full transcript and the candidate patch.
 process.umask(0o077)
 
-const program = Effect.gen(function* () {
+const program = (client?: DaytonaV2) => Effect.gen(function* () {
   const { values, positionals } = yield* Effect.try(() => parseArgs({
     args: Bun.argv.slice(2), allowPositionals: true, options: {
       snapshot: { type: "boolean" }, db: { type: "string" }, port: { type: "string" }, host: { type: "string" },
@@ -86,7 +88,18 @@ const program = Effect.gen(function* () {
       contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(272000))
     }
     yield* writerLock(journal.db)
-    yield* sweep
+    const backend = yield* Config.String("ENGINE_SANDBOX").pipe(Config.withDefault(fake && !client ? "podman" : "daytona"))
+    if (backend !== "podman" && backend !== "daytona")
+      return yield* new WorkerError({ message: "Set ENGINE_SANDBOX to daytona or podman." })
+    if (backend === "daytona" && !client)
+      return yield* new WorkerError({ message: "Use bun apps/engine/launch.ts run for Daytona." })
+    if (backend === "podman") yield* sweep
+    const cloud = backend === "daytona" ? yield* daytonaRun(client!, yield* Effect.try(() => {
+      // The writer lock makes an interrupted run safe to recover by label.
+      journal.db.run("CREATE TABLE IF NOT EXISTS sandbox_run (id INTEGER PRIMARY KEY, run TEXT NOT NULL)")
+      journal.db.run("INSERT OR IGNORE INTO sandbox_run VALUES (1,?)", [crypto.randomUUID()])
+      return journal.db.query<{run: string}, []>("SELECT run FROM sandbox_run WHERE id=1").get()!.run
+    }), yield* Config.Int("ENGINE_SANDBOX_SECONDS").pipe(Config.withDefault(2400))) : undefined
     journal.recover(ownerAlive)
     const start = Date.now()
     const counts = { matched: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
@@ -100,7 +113,9 @@ const program = Effect.gen(function* () {
       places = Math.min(workers, pending?.length ?? 0)) => Effect.gen(function* () {
       const id = journal.start({ ...job, place, waiting, places, ...(commit && { commit }) })
       const began = Date.now()
-      yield* work(job, id, journal, { ...config, ...snapshot }, unavailable, fake && scripted(fake)).pipe(
+      const open = cloud && ((path: string, bundle?: VersionBundle) =>
+        cloud(path, detail => journal.event(id, "sandbox-wait", detail), bundle))
+      yield* work(job, id, journal, { ...config, ...snapshot, ...(open && { open }) }, unavailable, fake && scripted(fake)).pipe(
         Effect.onExit(exit => Effect.sync(() => {
           const t = journal.usage(id)
           total.new_input += t.new_input
@@ -129,8 +144,11 @@ const program = Effect.gen(function* () {
   yield* run.pipe(Effect.scoped, Effect.provide(Store.layer(values.db ?? path, command !== "run" && command !== "index")))
 })
 
-program.pipe(
+export const main = (client?: { v2: DaytonaV2, close(): Promise<void> }) => program(client?.v2).pipe(
+  Effect.ensuring(Effect.promise(async () => { await client?.close() })),
   Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ preserveEmptyStrings: true }))),
   Effect.ensuring(Effect.promise(() => callbacks.dispose())),
   BunRuntime.runMain
 )
+
+if (import.meta.main) main()
