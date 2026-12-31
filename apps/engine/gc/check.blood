@@ -3,17 +3,22 @@ namespace gc
 
 /// `change` is `frame` when the edit only moves the stack frame of the function, and `code` for any other difference between the object of
 /// the base and the new one. `family` is the same for all copies of one function: instances of a template, or nearly the same code.
+/// `code_errors_before` and `code_errors_after` count its wrong code, without the stack frame.
 @derive(std.Json)
-pub struct Change { unit: str, function: str, from: f64, to: f64, change: str = "code", family: Option<str> = .None }
+pub struct Change { unit: str, function: str, from: f64, to: f64, change: str = "code", family: Option<str> = .None, code_errors_before: u64 = 0, code_errors_after: u64 = 0 }
 
 /// What the caller knows about the edit. `tries` is how many edits were tested on this function before, by all workers. `support` says what
 /// speaks for the edit outside of the stack frame, or "". `allow` is the file with the falls that a person allowed, or "".
-/// `parts` asks for all parts of the patch.
-pub struct Claim { tries: Option<u64>, support: str, allow: str, parts: bool = false }
+/// `parts` asks for all parts of the patch, `no_parts` for none, and `log` has the bodies that tools tried for shared texts.
+/// `fact` names what gc can look up for the edit: a symbol of the linker map, or a file and line that people wrote.
+pub struct Claim { tries: Option<u64>, support: str, allow: str, fact: str = "", parts: bool = false, no_parts: bool = false, log: Vec<LoggedBody> = [] }
 
 @derive(std.Json)
 pub struct CheckAnswer {
-    status: str, score_before: f64, score_after: Option<f64>, reasons: Vec<str>, warnings: Vec<str>,
+    status: str, score_before: f64, score_after: Option<f64>,
+    /// The wrong code of the target, without its stack frame. None without an object.
+    code_errors_before: Option<u64>, code_errors_after: Option<u64>,
+    reasons: Vec<str>, warnings: Vec<str>,
     /// A function whose score moved stands in one of the three.
     better: Vec<Change>, worse: Vec<Change>, falls: Vec<Fall>,
     /// The functions that the linker took out and that have another size than in the base.
@@ -195,13 +200,14 @@ priv fn named_slot(r: Record, places: Vec<Option<i64>>, name: str) -> Option<i64
     .None
 }
 
-/// What the objects say. `frames_only`: nothing but stack frames supports the edit.
-priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [], sizes: Vec<SizeRow> = [], values: Vec<ValueRow> = [], warnings: Vec<str> = [], real: Vec<Trick> = [] }
+/// What the objects say. `frames_only`: nothing but stack frames supports the edit. `errors` has each function whose score or code moved.
+/// `no_gain` are functions with other code and a better score that have as much wrong code as before.
+priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [], sizes: Vec<SizeRow> = [], values: Vec<ValueRow> = [], warnings: Vec<str> = [], real: Vec<Trick> = [], errors: Vec<ErrorRow> = [], no_gain: Vec<str> = [] }
 
 /// What an edit did to one function: `x` in the object `a`, `y` in `b`, and `g` in the original.
 pub fn read_move(a: Object, x: Function, b: Object, y: Function, target: Object, g: Function, code: bool) -> Moved {
     let ours = code_of(read_body(b, y), [])
-    let m = Moved { unit: "", function: g.name.clone(), code, from: 0.0, to: 0.0, before: NO_FRAME, after: NO_FRAME, keys: ours.keys.clone() }
+    let m = Moved { unit: "", function: g.name.clone(), local: y.local, code, from: 0.0, to: 0.0, before: NO_FRAME, after: NO_FRAME, keys: ours.keys.clone() }
     if !code {
         let theirs = code_of(read_body(target, g), [])
         let pairs = align(ours.keys, theirs.keys)
@@ -212,7 +218,7 @@ pub fn read_move(a: Object, x: Function, b: Object, y: Function, target: Object,
 }
 
 /// Looks into every object that the edit changed, for what the scores do not say.
-priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better: Vec<Change>, tables: Vec<Trick>, map: str, tools: str, scratch: str) -> Seen needs { std.sys.Process, std.sys.Fs } fails { Wrong, NoCheck, std.sys.IoError, BadObject } {
+priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better: Vec<Change>, worse: Vec<Change>, tables: Vec<Trick>, map: str, tools: str, scratch: str) -> Seen needs { std.sys.Process, std.sys.Fs } fails { Wrong, NoCheck, std.sys.IoError, BadObject } {
     let unused = read_unused(map)
     let ninja = read_text("$WORK/build.ninja")?
     let out = Seen {}
@@ -241,6 +247,7 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
         // The functions whose frame moved and nothing else that a score can see.
         let by_frame: Vec<str> = []
         for g in target.functions {
+            let row = ErrorRow { unit: u.name.clone(), function: g.name.clone(), code_errors_before: errors_in(a, target, g), code_errors_after: errors_in(b, target, g) }
             if a.function(g.name) is .Some(x) && b.function(g.name) is .Some(y) {
                 let (old, new, theirs) = (read_body(a, x), read_body(b, y), read_body(target, g))
                 let how = compare_bodies(old, new)
@@ -258,9 +265,13 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
                 if how == .Stack { by_frame.push(g.name.clone()) }
                 if how != .Same {
                     let m = read_move(a, x, b, y, target, g, how == .Code)
-                    out.moved.push(Moved { unit: u.name.clone(), from: score_in(base, u.name, g.name), to: score_in(now, u.name, g.name), ..m })
+                    out.moved.push(Moved { unit: u.name.clone(), errors_before: row.code_errors_before, errors_after: row.code_errors_after, from: score_in(base, u.name, g.name), to: score_in(now, u.name, g.name), ..m })
                 }
             }
+            let rose = better.any({ c => c.unit == u.name && c.function == g.name }) && !by_frame.contains(g.name)
+            if rose && row.is_nearer() { code_is_better = true }
+            if rose && !row.is_nearer() { out.no_gain.push(g.name.clone()) }
+            if rose || by_frame.contains(g.name) || row.code_errors_before != row.code_errors_after || worse.any({ c => c.unit == u.name && c.function == g.name }) { out.errors.push(row) }
             if score_in(now, u.name, g.name) < 100.0 { continue }
             let .Some(y) = b.function(g.name) else { continue }
             let hidden = hidden_difference(b, y, target, g)
@@ -271,7 +282,6 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
             if out.values.any({ r => r.unit == u.name && r.function == g.name && r.state == "lost" }) { continue }
             out.reasons.push("${g.name} in ${u.name} is at 100%, but $hidden")
         }
-        for c in better { if c.unit == u.name && !by_frame.contains(c.function) { code_is_better = true } }
     }
     out.frames_only = all == .Stack || (!better.is_empty() && !code_is_better)
     out
@@ -376,7 +386,7 @@ priv struct Ballot { votes: Vec<Vote> = [], texts: Vec<str> = [] }
 
 /// Judges each shared cause of the patch alone, when there are at least `least`.
 priv fn ask_votes(moved: Vec<Moved>, sizes: Vec<SizeRow>, edits: Edits, claim: Claim, least: u64, units: Vec<ProjectUnit>, at_once: u64, tools: str, scratch: str) -> Ballot needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Wrong, NoCheck, std.sys.IoError } {
-    let (votes, notes) = try { count_votes(moved, sizes, edits, claim.tries ?? TRIES, claim.support != "", least, units, at_once, tools, scratch)? } catch {
+    let (votes, notes) = try { count_votes(moved, sizes, edits, claim.tries ?? TRIES, claim.support != "", claim.log, claim.fact != "", least, units, at_once, tools, scratch)? } catch {
         Failed { why, .. } => fail NoCheck { why },
         _ => ?,
     }
@@ -441,16 +451,26 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let allowed: Vec<AllowedFall> = if claim.allow == "" { [] } else { read_allowed(claim.allow, read_text(claim.allow)?, base)? }
     let revision = read_text("$BASE/revision")?.trim().clone()
     let out = CheckAnswer {
-        status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), reasons: [], warnings: [], better: [], worse: [], falls: [],
+        status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), code_errors_before: errors_of(BASE, unit, function)?, code_errors_after: .None, reasons: [], warnings: [], better: [], worse: [], falls: [],
         sizes: [], values: [], parts_measured: false, frame_parts: [], map_errors: [], evidence: [], files: [], formatted: [], patch: "",
     }
     for f in work_diff(revision, scratch, ["--name-only"])?.lines() { if f != "" { out.files.push(f.clone()) } }
-    if out.files.is_empty() { return out }
+    if out.files.is_empty() {
+        out.code_errors_after = out.code_errors_before
+        return out
+    }
     // First the format: it can move lines, and an assert holds its line number.
     out.formatted = format(out.files)?
     out.patch = work_diff(revision, scratch, [])?
     let units = read_units()?
     let map = linker_map(units[0].base_path)?
+    let fact = if claim.fact == "" { "" } else {
+        look_up_fact(claim.fact, map, { (file: str, line: u64) -> str =>
+            let text = try { std.text.from_utf8_lossy(std.sys.run_bytes(command("git", ["show", "$PEOPLE:$file"], WORK), 0)?.stdout) } catch { _ => "" }
+            let lines = text.lines()
+            if line == 0 || line > lines.len() { "" } else { lines[line - 1].clone() }
+        })?
+    }
     let changes = added_lines(work_diff(revision, scratch, ["-U0"])?)
     let fakes = prove_getters(look_for_fakes(changes, scratch)?, function, unit, tools, scratch)?
     out.reasons.append_move(fakes.reasons)
@@ -472,9 +492,11 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     }
     let now = read_report("$WORK/$report")?
     out.score_after = .Some(score_in(now, unit, function))
+    out.code_errors_after = errors_of(WORK, unit, function)?
     let (better, worse) = compare_reports(base, now)
-    let seen = read_objects(units, base, now, better, tables, map, tools, scratch)?
+    let seen = read_objects(units, base, now, better, worse, tables, map, tools, scratch)?
     if claim.support != "" { out.evidence.push(claim.support.clone()) }
+    if fact != "" { out.evidence.push(fact) }
     for t in tables { if seen.real.contains(t) { out.evidence.push("${t.text.split(" adds ")[0]}: the original has the values of `${t.text.split("`")[1]}` at the same place of its data") } else { out.reasons.push(t.text.clone()) } }
     let order = order_evidence(out.files, revision, better, tools, scratch)?
     // A size of the linker map that is right now is a proof outside of the frames, when nothing speaks against it.
@@ -488,7 +510,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         if r.before is .None && r.now is .Some(_) && !is_edited(edits, r.function) { seen.sizes[i] = SizeRow { state: "new", ..r.clone() } }
     }
     let repaired = seen.sizes.filter({ r => r.state == "repaired" })
-    let is_harmful = seen.sizes.any({ r => r.state == "lost" }) || seen.values.any({ r => r.state == "lost" }) || seen.moved.any({ m => m.code && m.to < m.from }) || worse.any({ w => w.from == 100.0 })
+    let is_harmful = spoils_repairs(allowed, seen.sizes, seen.values, seen.moved, worse)
     if is_harmful { repaired = [] }
     // A thing outside of the frames that is right now: a size of the map, or a value that a function reads.
     let by_fact = !repaired.is_empty() || (!is_harmful && seen.values.any({ r => r.state == "repaired" }))
@@ -504,7 +526,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let framed: Vec<u64> = if !is_ordered { [] } else { Vec.from_fn(edits.hunks.len(), { i => i }) }
     let ask = (!seen.frames_only && frames_matter(seen.moved)) || (by_fact && seen.moved.any({ m => !m.code }))
     if !proved || !worse.is_empty() || ask {
-        let ballot = if !proved || ask { ask_votes(seen.moved, repaired, edits, claim, if proved { 1 } else { 2 }, units, at_once, tools, scratch)? } else { Ballot {} }
+        let ballot = if !proved || ask { ask_votes(seen.moved, repaired, edits, claim, if proved || !claim.log.is_empty() { 1 } else { 2 }, units, at_once, tools, scratch)? } else { Ballot {} }
         if !proved || ask {
             let by_code = proved
             let proof = if by_code { Proof { proved: !ballot.votes.any({ v => !v.passed }), lacks: std.text.join(ballot.texts, ". ") } } else { frame_proof(seen.moved, better, mut worse, edits, claim, ballot) }
@@ -517,7 +539,10 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
             for v in ballot.votes { if v.passed && v.by_frame && v.support == .Frame { framed.append_cloned(v.cause.own) } }
             if !by_code && proof.by_frame && ballot.votes.is_empty() { framed.append_move(Vec.from_fn(edits.hunks.len(), { i => i })) }
             if proved { close_proof(mut proof, ballot, seen.moved, edits, claim, by_code, mut worse) }
-            else { lacks = "only the stack frame supports ${if by_code { "a shared change of this edit" } else { "this edit" }}: ${proof.lacks}" }
+            else {
+                let equal = if seen.no_gain.is_empty() { "" } else { "${some_names(seen.no_gain, 200)} ${if seen.no_gain.len() == 1 { "has" } else { "have" }} a better score, and as much wrong code as before. " }
+                lacks = "only the stack frame supports ${if by_code { "a shared change of this edit" } else { "this edit" }}: $equal${proof.lacks}"
+            }
             out.falls = proof.falls
             out.evidence.append_move(proof.evidence)
         }
@@ -548,7 +573,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     for e in out.map_errors { out.reasons.push("new symbol map error: $e") }
     out.status = if !out.reasons.is_empty() { "rejected" } else if better.is_empty() && !by_fact { "nothing" } else { "passed" }
     let only_frames = out.reasons.len() == 1 && out.reasons[0].starts_with("only the stack frame supports ")
-    if out.reasons.is_empty() || only_frames {
+    if !claim.no_parts && (out.reasons.is_empty() || only_frames) {
         let ninja = read_text("$WORK/build.ninja")?
         let moved = seen.moved.clone()
         let quiet = moved.len()
@@ -562,15 +587,34 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         out.frame_parts = frames
         out.parts_measured = true
         if claim.parts { out.parts = all }
-        let first = part_texts(out.frame_parts)
+        let first = part_texts(out.frame_parts, claim.fact != "")
         first.append_cloned(out.evidence)
         if !only_frames { out.evidence = first }
     }
-    out.better = move better
-    out.worse = move worse
+    out.better = with_errors(better, seen.errors)
+    out.worse = with_errors(worse, seen.errors)
     out.sizes = seen.sizes
     out.values = seen.values
     out
+}
+
+/// The wrong code of one function in the build below `root`, or None when there is no object to look into.
+priv fn errors_of(root: str, unit: str, function: str) -> Option<u64> needs { std.sys.Fs } fails { Wrong, std.sys.IoError, BadObject } {
+    let units = read_units()?
+    let .Some(i) = units.find_index({ u => u.name == unit }) else { return .None }
+    let (path, target) = ("$root/${units[i].base_path}", "$WORK/${units[i].target_path}")
+    if units[i].base_path == "" || !std.sys.Fs.exists(path)? || !std.sys.Fs.exists(target)? { return .None }
+    let original = Object.parse(std.sys.Fs.read(target)?)?
+    let .Some(g) = original.function(function) else { return .None }
+    .Some(errors_in(Object.parse(std.sys.Fs.read(path)?)?, original, g))
+}
+
+/// Puts the counts on the rows.
+priv fn with_errors(rows: Vec<Change>, errors: Vec<ErrorRow>) -> Vec<Change> {
+    rows.map({ c => match errors.find_index({ e => e.unit == c.unit && e.function == c.function }) {
+        .Some(i) => Change { code_errors_before: errors[i].code_errors_before, code_errors_after: errors[i].code_errors_after, ..c.clone() },
+        .None => c.clone(),
+    } })
 }
 
 priv fn score_in(r: Report, unit: str, function: str) -> f64 {

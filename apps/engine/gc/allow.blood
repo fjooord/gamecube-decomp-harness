@@ -33,6 +33,14 @@ pub fn why_refused(list: Vec<AllowedFall>, c: Change) -> str {
     ""
 }
 
+/// Does something else speak against a size, a value or a name of the original that the patch repairs? A size, a value or an instruction that
+/// gets wrong does, and so does each finished function that falls, except by its frame and as far as a person allowed it. An unfinished
+/// function that falls by its frame has rules of its own.
+pub fn spoils_repairs(list: Vec<AllowedFall>, sizes: Vec<SizeRow>, values: Vec<ValueRow>, moved: Vec<Moved>, worse: Vec<Change>) -> bool {
+    if sizes.any({ r => r.state == "lost" }) || values.any({ r => r.state == "lost" }) || moved.any({ m => m.code && m.to < m.from }) { return true }
+    worse.any({ w => w.from == 100.0 && !(row_for(list, w) is .Some(r) && w.to >= r.to - ROOM && moved.any({ m => is_row(w, m) && !m.code })) })
+}
+
 /// Moves the falls that the list allows from `worse` to `falls`. The refused ones of the list come first then, because only the first
 /// ten of `worse` get a sentence.
 pub fn allow_falls(list: Vec<AllowedFall>, moved: Vec<Moved>, mut worse: Vec<Change>, mut falls: Vec<Fall>) {

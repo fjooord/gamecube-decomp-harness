@@ -1,7 +1,7 @@
 /// gc: tests, keeps and checks code edits for a decompilation worker. Each command prints one JSON object.
 namespace gc
 
-const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE or --edits FILE | gc form --batch FILE --unit U [--unit U ...] or --units FILE [--jobs 4] [--tries N] | gc why --function F [--unit U] | gc check --function F [--unit U] [--jobs 4] [--tries N] [--support TEXT] [--allow FILE] [--parts]. gc check answers with frame_parts and parts_measured"
+const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE or --edits FILE | gc form --batch FILE --unit U [--unit U ...] or --units FILE [--jobs 4] [--tries N] | gc why --function F [--unit U] | gc errors --base A.o --edit B.o --target T.o | gc check --function F [--unit U] [--jobs 4] [--tries N] [--support TEXT] [--allow FILE] [--log FILE] [--fact SYMBOL or FILE:LINE] [--parts or --no-parts]. gc check answers with frame_parts and parts_measured"
 
 /// The value of `--name`, or "".
 priv fn option(args: Vec<str>, name: str) -> str fails { Wrong } {
@@ -41,6 +41,14 @@ priv fn check_options(args: Vec<str>, known: Vec<str>) fails { Wrong } {
     while i < args.len() {
         if !known.contains(args[i]) { fail Wrong { why: "${args[0]} does not know ${args[i]}. $USAGE" } }
         i += 2
+    }
+}
+
+priv fn read_object(args: Vec<str>, name: str) -> Object needs { std.sys.Fs } fails { Wrong } {
+    let file = needed(args, name)?
+    try { Object.parse(std.sys.Fs.read(file)?)? } catch {
+        BadObject { why } => fail Wrong { why: "$file: $why" },
+        std.sys.IoError { path, kind } => fail Wrong { why: "$path: ${kind.message()}" },
     }
 }
 
@@ -101,18 +109,27 @@ priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.
             std.json.encode(keep("", read_edits(file)?, scratch))
         }
         "check" => {
-            // The one option without a value.
-            let parts = args.contains("--parts")
-            let rest: Vec<str> = args.filter({ a => a != "--parts" }).map({ a => a.clone() })
-            check_options(rest, ["--function", "--unit", "--jobs", "--tries", "--support", "--allow"])?
+            // The options without a value.
+            let (parts, no_parts) = (args.contains("--parts"), args.contains("--no-parts"))
+            if parts && no_parts { fail Wrong { why: "--parts and --no-parts exclude each other" } }
+            let rest: Vec<str> = args.filter({ a => a != "--parts" && a != "--no-parts" }).map({ a => a.clone() })
+            check_options(rest, ["--function", "--unit", "--jobs", "--tries", "--support", "--allow", "--log", "--fact"])?
             let at_once = jobs(rest)?
             let tries: Option<u64> = if option(rest, "--tries")? == "" { .None } else { .Some(std.num.max(number(rest, "--tries", 0)?, 1)) }
             let support = option(rest, "--support")?.trim().clone()
             if support == "" && rest.contains("--support") { fail Wrong { why: "--support needs a text that names what speaks for the edit" } }
-            try { std.json.encode(check(needed(rest, "--function")?, option(rest, "--unit")?, at_once, Claim { tries, support, allow: option(rest, "--allow")?, parts }, tools, scratch)?) } catch {
+            let fact = option(rest, "--fact")?.trim().clone()
+            if fact != "" && support == "" { fail Wrong { why: "--fact needs --support, which says what the fact shows" } }
+            let file = option(rest, "--log")?
+            let log: Vec<LoggedBody> = if file == "" { [] } else { read_log(file, read_text(file)?)? }
+            try { std.json.encode(check(needed(rest, "--function")?, option(rest, "--unit")?, at_once, Claim { tries, support, allow: option(rest, "--allow")?, fact, parts, no_parts, log }, tools, scratch)?) } catch {
                 NoCheck { why } | BadObject { why } => fail Wrong { why },
                 _ => ?,
             }
+        }
+        "errors" => {
+            check_options(args, ["--base", "--edit", "--target"])?
+            std.json.encode(compare_errors(option(args, "--edit")?, read_object(args, "--base")?, read_object(args, "--edit")?, read_object(args, "--target")?))
         }
         // For like.py: the only place of the revision is PEOPLE.
         "people" => PEOPLE.clone()

@@ -117,6 +117,14 @@ def owner_fall(row, allow):
             and Decimal(str(row["to"])) >= Decimal(str(permit["to"])) - Decimal("0.05"))
 
 
+def frame_fall(row, allow):
+    # As in gc: beside a proof an unfinished function may fall by its frame alone.
+    # A row that the owner names must keep to its limit.
+    if row.get("approved") or listed(row, allow):
+        return owner_fall(row, allow)
+    return row.get("change") == "frame" and 0 <= row["to"] < row["from"] < 100
+
+
 def audit_losses(audit, changes, falls):
     # No permitted interval for a removal. Both rounded endpoints must match.
     limits = {(r["unit"], r["function"]): r for r in audit["rows"]}
@@ -215,8 +223,9 @@ def repaired(facts):
     return {(f["unit"], f["function"], f.get("original")) for f in facts or [] if f["state"] == "repaired"}
 
 
-def proved(changes, proof, facts, falls, *, recorded=False):
-    return enough_gains(changes, proof, recorded) or bool(repaired(facts)) and not falls
+def proved(changes, proof, facts, falls, allow=None, *, recorded=False):
+    # Beside a repaired size, value or name only frame falls may stand.
+    return enough_gains(changes, proof, recorded) or bool(repaired(facts)) and all(frame_fall(r, allow) for r in falls or [])
 
 
 def stock_diff(request):
@@ -291,7 +300,7 @@ def approval_refusal(request, check, changes, paths):
         return "The compiler check did not run."
     if check.get("status") != "passed":
         return " ".join(check.get("reasons", [])) or "The compiler check did not pass."
-    if check.get("patch") != request["patch"] or check.get("formatted"):
+    if check.get("formatted") or edits(check.get("patch", "")) != edits(request["patch"]):
         return "The checked patch differs from the reviewed patch."
     if check.get("worse") != []:
         return "Other functions got worse."
@@ -330,7 +339,7 @@ def approval_refusal(request, check, changes, paths):
         return failure
     # The reviewed facts are a proof of their own when all of them are still repaired here.
     reviewed = repaired(request.get("facts"))
-    if facts and not falls and (request.get("mode") == "replay" or reviewed and reviewed <= facts):
+    if facts and all(frame_fall(r, request.get("allow")) for r in falls) and (request.get("mode") == "replay" or reviewed and reviewed <= facts):
         return None
     if not enough_gains(changes, better):
         return "Too few distinct functions gained by code."
@@ -352,7 +361,7 @@ def repair_refusal(request, changes, better, falls, facts=None, *, recorded=Fals
     if {(r["unit"], r["function"], r["from"], r["to"]) for r in better + falls} != {
             (c["unit"], c["symbol"], c["before"], c["after"]) for c in changes}:
         return "The compiler changes differ from the linked build."
-    if not proved(changes, better, facts, falls, recorded=recorded):
+    if not proved(changes, better, facts, falls, request.get("allow"), recorded=recorded):
         return "The repair no longer proves enough gains or corrected facts."
     approved = {(r["unit"], r["function"]): r for r in request.get("falls", [])}
     matches = {r.get("family") or (r["unit"], r["function"]) for r in better if r["from"] < r["to"] == 100}
@@ -589,7 +598,8 @@ def measure(request):
                                        bytes=sizes[request["unit"], request["symbol"]], parent=git("rev-parse", "HEAD"))
         elif repair is not None:
             recorded = mode == "replay" and "recheck" not in request and request.get("parent") == git("rev-parse", "HEAD")
-            if score is None or score >= 100 or not proved(result["changes"], repair, facts, falls, recorded=recorded):
+            if score is None or score >= 100 or not proved(
+                    result["changes"], repair, facts, falls, request.get("allow"), recorded=recorded):
                 return dict(reason="insufficient code gains")
             result["repair"] = True
         elif score != 100:

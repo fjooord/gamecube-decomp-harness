@@ -266,9 +266,9 @@ class CombinedBuild(unittest.TestCase):
                     replay(**changed)
 
     def test_code_right_requires_target_gain_below_100_and_no_loss_even_in_the_frame(self):
-        item = dict(unit="a", symbol="same", patch="seen", codeRight=True)
+        item = dict(unit="a", symbol="same", patch="+seen", codeRight=True)
         part = dict(file="a.cpp", line=7, effect="code", proves=["same"])
-        check = dict(status="passed", patch="seen", worse=[], falls=[], score_before=90, score_after=99, parts=[part])
+        check = dict(status="passed", patch="+seen", worse=[], falls=[], score_before=90, score_after=99, parts=[part])
         gain = dict(unit="a", symbol="same", before=90, after=99)
         other = dict(unit="b", symbol="same", before=90, after=92)
         scores = {("a", "same"): 90, ("b", "same"): 90}
@@ -278,7 +278,7 @@ class CombinedBuild(unittest.TestCase):
             self.assertFalse(approved(item, check, changes, set()))
             with self.assertRaisesRegex(ValueError, "code-right"):
                 build.replay_scores(scores.copy(), changes, item)
-        for changed in (dict(patch="other"), dict(score_after=98), dict(falls=[{"change": "frame"}]),
+        for changed in (dict(patch="+other"), dict(score_after=98), dict(falls=[{"change": "frame"}]),
                         dict(parts=[]), dict(parts=[part, dict(part, effect="frame")]), dict(parts=[dict(part, proves=[])])):
             self.assertFalse(approved(item, dict(check, **changed), [gain], set()))
 
@@ -319,7 +319,13 @@ class CombinedBuild(unittest.TestCase):
 
         self.assertTrue(fits())
         self.assertTrue(fits(falls=[row("loss", 90, 90.4)]))
-        self.assertFalse(fits(patch="changed"))
+        # Another import moved the lines and changed the ones around them. The edits are the same.
+        text = "diff --git a/a.h b/a.h\nindex {} 100644\n--- a/a.h\n+++ b/a.h\n@@ -{} @@\n {}\n-old\n+{}\n"
+        request["patch"] = text.format("111..222", "8,2 +8,2", "before", "new")
+        self.assertTrue(fits(patch=text.format("333..444", "9,2 +9,2", "other", "new")))
+        self.assertFalse(fits(patch=text.format("111..222", "8,2 +8,2", "before", "newer")))
+        self.assertFalse(fits(patch=request["patch"], formatted=["a.h"]))
+        request["patch"] = "reviewed"
         self.assertFalse(fits(status="rejected"))
         self.assertFalse(fits(falls=[row("loss", 99.9, 100)]))
         self.assertFalse(fits(falls=[row("loss", 89.49999)]))
@@ -332,7 +338,7 @@ class CombinedBuild(unittest.TestCase):
         request["falls"] = [row("loss", 89.4)]
         self.assertFalse(fits(falls=[row("loss", 89.49)]))
 
-    def test_a_repaired_size_needs_no_gain_but_no_fall_either(self):
+    def test_a_repaired_size_needs_no_gain_and_only_frame_falls_beside_it(self):
         def size(name="helper", state="repaired"):
             return dict(unit="u", function=name, map=80, before=88, now=80, state=state, callers=["read"])
         frame = {"unit": "u", "function": "target", "from": 90, "to": 91, "change": "frame"}
@@ -357,9 +363,28 @@ class CombinedBuild(unittest.TestCase):
         self.assertFalse(fits(sizes=[], values=[value()]))  # The reviewed size is gone.
         self.assertFalse(fits(values=[value("5.0")], facts=[size(), value()]))
         self.assertFalse(fits(falls=[fall], **{"mode": "replay"}))
+        # Finished callers may fall by their frame when the owner allowed each of them.
+        drop, tug = ({"unit": "u", "function": n, "from": 100, "to": to, "change": "frame", "approved": True} for n, to in (("drop", 99.86), ("tug", 99.91)))
+        allow = dict(rows=[dict(unit="u", function=r["function"], to=r["to"], change="frame") for r in (drop, tug)])
+        for falls, rows, valid in [
+                ([drop, tug], allow["rows"], True),
+                ([drop, tug], allow["rows"][:1], False),
+                ([drop, tug, fall], allow["rows"], False),  # The review did not see this one.
+                ([drop, dict(tug, approved=False)], allow["rows"], False),
+                ([drop, dict(tug, change="code")], allow["rows"], False),
+                ([drop, dict(tug, to=99.85)], allow["rows"], False)]:
+            for mode in ("add", "replay"):
+                self.assertEqual(fits(falls=falls, allow=dict(rows=rows), mode=mode), valid, (falls, rows, mode))
+        self.assertFalse(fits(falls=[drop, tug], allow=allow, sizes=[size(state="wrong")]))
+        # An unfinished caller needs no row, as in gc. The review must have seen it.
+        for change, valid in [({}, True), (dict(change="code"), False), ({"from": 100}, False)]:
+            seen = {**fall, **change}
+            request["falls"] = [seen]
+            for falls in ([seen], [drop, tug, seen]):
+                self.assertEqual(fits(falls=falls, allow=allow), valid, falls)
         item = dict(repair=[], facts=[size()])
         build.replay_scores({}, [], item)
-        for change in (dict(facts=[]), dict(facts=[size(state="unproved")]), dict(falls=[fall])):
+        for change in (dict(facts=[]), dict(facts=[size(state="unproved")]), dict(falls=[dict(fall, change="code")])):
             with self.assertRaisesRegex(ValueError, "Unverified shared repair"):
                 build.replay_scores({}, [], {**item, **change})
 
