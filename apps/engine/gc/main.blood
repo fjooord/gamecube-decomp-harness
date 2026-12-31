@@ -1,7 +1,7 @@
 /// gc: tests, keeps and checks code edits for a decompilation worker. Each command prints one JSON object.
 namespace gc
 
-const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE or --edits FILE | gc why --function F [--unit U] | gc check --function F [--unit U] [--jobs 4] [--tries N]"
+const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE or --edits FILE | gc why --function F [--unit U] | gc check --function F [--unit U] [--jobs 4] [--tries N] [--support TEXT]"
 
 /// The value of `--name`, or "".
 priv fn option(args: Vec<str>, name: str) -> str fails { Wrong } {
@@ -87,10 +87,12 @@ priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.
             std.json.encode(keep("", read_edits(file)?, scratch))
         }
         "check" => {
-            check_options(args, ["--function", "--unit", "--jobs", "--tries"])?
+            check_options(args, ["--function", "--unit", "--jobs", "--tries", "--support"])?
             let at_once = jobs(args)?
             let tries: Option<u64> = if option(args, "--tries")? == "" { .None } else { .Some(std.num.max(number(args, "--tries", 0)?, 1)) }
-            try { std.json.encode(check(needed(args, "--function")?, option(args, "--unit")?, at_once, tries, tools, scratch)?) } catch {
+            let support = option(args, "--support")?.trim().clone()
+            if support == "" && args.contains("--support") { fail Wrong { why: "--support needs a text that names what speaks for the edit" } }
+            try { std.json.encode(check(needed(args, "--function")?, option(args, "--unit")?, at_once, Claim { tries, support }, tools, scratch)?) } catch {
                 NoCheck { why } | BadObject { why } => fail Wrong { why },
                 _ => ?,
             }
@@ -104,6 +106,9 @@ priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.
 @derive(std.Json)
 priv struct ErrorAnswer { error: str }
 
+@derive(std.Json)
+priv struct UsageAnswer { usage: str }
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let code: u8 = 0
     let text = provide { std.tasks.PoolTasks } {
@@ -112,7 +117,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
             let scratch = "${std.sys.temp_dir()}/gc-${std.sys.Process.pid()}"
             std.sys.Fs.make_dir_all(scratch)?
             defer clean(scratch)
-            answer(std.os.args(), tools, scratch)?
+            let args = std.os.args()
+            if args.contains("--help") { std.json.encode(UsageAnswer { usage: USAGE }) } else { answer(args, tools, scratch)? }
         } catch {
             Wrong { why } => { code = 2; std.json.encode(ErrorAnswer { error: why }) }
             std.sys.IoError { path, kind } => { code = 2; std.json.encode(ErrorAnswer { error: "$path: ${kind.message()}" }) }

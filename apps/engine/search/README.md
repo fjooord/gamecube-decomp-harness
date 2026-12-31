@@ -102,6 +102,16 @@ Known accessors, on the game of December 2026:
 
 It took 6 to 47 s for these with 3 jobs, and up to 2 minutes for a member of a template that most files use. The compiler decides which places are of the class: the command gives the member another name in its declaration and reads the errors. A private member is opened for all, because every class of the original may have read it. Then the patch holds that change too.
 
+**Accessors do not explain the wrong frames.** In 1,365 functions only the frame differs from the original, and 869 of them have a place that the code uses at a wrong distance. These become exact when an accessor stands at every place:
+
+| Accessors | Change a place in the game | Exact by place | Exact by the frame size only |
+|---|---|---|---|
+| `holds` | 37 of 241 | 2 | 5 |
+| `exceptions` | 6 of 14 | 0 | 4 |
+| `refuted`, as a control | 121 of 145 | 10 | 6 |
+
+The wrong accessors do better than the true ones, so a frame that comes right with an accessor is no sign that the authors wrote it.
+
 Not covered: accessors that convert the value or take an index. `accessor` says so.
 
 ## Files

@@ -8,9 +8,9 @@ One small Blood program that tests, keeps and checks code edits for a decompilat
 | `gc test --function F --batch FILE` | Scores up to many patches at once, best first. `/work` stays the same | Blood, and real MWCC again for each 100% |
 | `gc why --function F` | Says which choice of the compiler makes the code differ, and what kind of edit changes it. See [why](../why/README.md) | the recorder |
 | `gc keep --patch FILE` or `--edits FILE` | Puts one change into `/work`, all of it or nothing | none |
-| `gc check --function F [--tries N]` | The final check against the base revision | real MWCC only |
+| `gc check --function F [--tries N] [--support TEXT]` | The final check against the base revision | real MWCC only |
 
-`--unit U` names the file when a function is in more than one. `--jobs N` sets how many compiles run at once. Without it: 4, or the CPUs of the sandbox when that is less.
+`gc --help` prints all options and ends with 0. A wrong call ends with 2. `--unit U` names the file when a function is in more than one. `--jobs N` sets how many compiles run at once. Without it: 4, or the CPUs of the sandbox when that is less.
 
 ## An edit
 
@@ -39,7 +39,7 @@ A variant of `gc test` has an `id` and one of two forms. `gc keep --edits` takes
 - **Other files:** when an edit of a header makes the function better or brings it to 100%, `gc test` also compiles other files that hold the header, also through another header. `ninja -t deps` knows them. Files that name what changed come first: the function or class around it, and the functions of the same header that call it. The search stops at the first file with a loss, or after 2.2 seconds for all variants of the call. An object that is the same as in the base cannot lose. The others are scored and compared with the report of the base, so a loss can also come from an edit that is already kept. A file that does not compile any more counts as a loss. A file with no matching code is not counted. The Blood compiler decides, and `gc check` stays the final word. It also sees lost data.
 - **`stack_only`** says that the code is done: only distances from `r1` differ. Everything else is compared by what it does. A constant counts by its value and a variable or function by its name, because their places depend on the other functions of the file. A static table inside a function counts by its values too. `stack` holds the one rule, and [why](../why/README.md) uses the same.
 - **Constants without a relocation:** the compiler can keep the start of all constants in one register. `follow` finds what each register holds on every way through the function, so `lfs f0,36(r31)` also counts by the value that it reads.
-- **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function and the matched data of every file with the base, compares the changed objects, and runs the game's own symbol check. It refuses an edit that only moves the stack frame, also at 100%, with [three exceptions](#what-a-stack-frame-can-prove): a getter, a temporary and a padding give the same frame, so the frame alone does not say what the authors wrote. The base is `/work/build/gc-base`, which `prepare-game.sh` makes. `prepare-game.sh` also prints the `podman run` options of a sandbox, which mount the base read-only.
+- **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function and the matched data of every file with the base, compares the changed objects, and runs the game's own symbol check. It refuses an edit that only moves the stack frame, also at 100%, with [three exceptions](#what-a-stack-frame-can-prove) or with `--support`: a getter, a temporary and a padding give the same frame, so the frame alone does not say what the authors wrote. The base is `/work/build/gc-base`, which `prepare-game.sh` makes. `prepare-game.sh` also prints the `podman run` options of a sandbox, which mount the base read-only.
 
 ## What a stack frame can prove
 
@@ -70,21 +70,21 @@ An inline function with a wrong body puts its bytes into every function that use
 The edit passes when all of this is true:
 
 - **By chance it happens less than once in 50, after all tries.** Each separate change can be made to fit one function, so one function for each change is taken off. The others are a draw: a wrong edit puts each function that has a wrong place right with a chance of 2% to 10%, by the number of bytes. The result is multiplied by the tries.
-- **Copies count once:** instances of one template, two functions with 80% of their code in common, and two methods with one name, the same missing bytes and 50% of their code in common.
+- **Copies count once:** instances of one template, two functions with 80% of their code in common, and two methods with one name, the same missing bytes and 50% of their code in common. The last rule needs an edit that only moves their frames.
 - **Two different functions come right for each one against it.**
-- **No finished function falls**, and no code gets worse.
+- **No finished function falls**, and no code gets worse, except for [small falls](#small-falls-by-code).
 
-A function that the edit changes in its own body does not count, because a worker can choose it. When the same replacement is made at every place of the game, nobody chose, and all functions count.
+A function that the edit changes in its own body does not count, because a worker can choose it. It counts when nobody chose: the edit puts the same expression in the place of another one everywhere in `src`, `include` and `libs`, and none is left. One place left refuses that. A single name and a declaration are no expressions, because a filler that two functions share would count. A function that only returns the old expression is another name for it and may keep it. A function where the edit changes more than that still does not count. `evidence` names both expressions and the number of places.
 
 `--tries N` is the number of edits that were tested on this function so far, by all workers. `gc` does not count them. 0 counts as 1. Without the option it takes 200 and says so.
 
 **Falls.** Next to such a proof, an unfinished function may get worse when the edit moves its frame and changes no instruction. Often two mistakes hid each other there. Such a function stands in `falls` and not in `worse`:
 
 ```json
-{"unit": "mario/Enemy/enemy", "function": "zigzagToCurPathNode__11TSpineEnemyFffff", "from": 98.77742, "to": 98.73548, "bytes": 24, "lost_right_place": true}
+{"unit": "mario/Enemy/enemy", "function": "zigzagToCurPathNode__11TSpineEnemyFffff", "from": 98.77742, "to": 98.73548, "bytes": 24, "change": "frame", "lost_right_place": true}
 ```
 
-`bytes` is how many more bytes are missing or too many. `lost_right_place` marks the ones against the edit. A function stands in only one of `better`, `worse` and `falls`. `falls` is always there, and is empty without a proof. `FALLS` in `shared.blood` turns it off. A finished function never goes there, and neither does one that the edit changes itself.
+`bytes` is how many more bytes are missing or too many. `change` is `frame` here, and `code` for a [small fall by code](#small-falls-by-code). `lost_right_place` marks the ones against the edit. A function stands in only one of `better`, `worse` and `falls`. `falls` is always there, and is empty without a proof. `FALLS` in `shared.blood` turns it off. A finished function never goes there. One that the edit changes itself does not fall by its frame.
 
 **How often a wrong edit passes.** The missing bytes of the 1,374 functions where only the frame is wrong were dealt out anew between them, 240 times, copies always together. Then every edit of an inline function that takes or gives 4 to 24 bytes was tried. All of them are wrong. 49,026 fit one function, and lose no finished one:
 
@@ -100,6 +100,45 @@ A real case: `TPathNode::getPoint()` reads the field and not `getPosition()`. 11
 ### 3. One edit that puts many places of one function right
 
 It takes 3 or more wrong places, at least 2 more than the edit has separate changes. The function must be right then. The chance is the product of how often such a number of bytes is missing in the game, 25% for +4 down to 1% for a rare one. The most common ones are left out, one for each further change. It counts the tries as above.
+
+### With support from outside the frame
+
+`--support TEXT` is for an edit with a proof that `gc` cannot see. The text must name it: a symbol of the linker map, a file and line of the people's revision 15ffa7ee, or the fillers that go out. An empty text is a wrong call.
+
+- The text is the first sentence of `evidence`. `gc` does not judge it. The judge must look it up in the tree.
+- The chance no longer decides. `evidence` still gives it, and says "The frame alone does not prove this edit" when it is too high.
+- At least one function must come right by place. Two must for each one against it. Here the functions that the edit changes itself count too.
+- Everything else stays: finished functions, lints, the symbol check.
+
+**Only the engine passes it, for an import.** A worker is root in its sandbox, so a worker's own answer with `--support` proves nothing.
+
+## Small falls by code
+
+A repair of shared code can show a second mistake in another function. So an unfinished function may lose a little, also in its code, when the edit has a proof of its own. These functions stand in `falls` with `change` `code`, `bytes` 0 and `lost_right_place` false. `evidence` says which rule let them fall.
+
+| | Next to matches | Next to many gains |
+|---|---|---|
+| Needs `--support` | no | yes |
+| What the edit must bring | 3 or more functions become exact, and more than fall by code | 10 functions get better by code for each one that falls |
+| A function may lose | 0.5 points | 0.1 points, also by its frame |
+| Copies | count once among the exact ones | count once on both sides |
+
+A finished function never falls. When the edit changes some of the falling functions itself, `evidence` says how many.
+
+Both rules refuse every wrong edit that they were tried on: 119 accessors that `accessor` refuted, 79 of which change code.
+
+- Two of the 119 make 3 or more functions exact. They break 5 and 80 finished ones.
+- 28% of their falls by code are 0.5 points or less, so that limit alone would let many through.
+- With no finished function lost and no fall over 0.1 points, one of the 79 has a gain for each fall, and none has two. A limit of 5 to 1 would refuse them all too. It is 10 because the sample is small: 0 of 79 can still mean 4%.
+
+A real case next to that limit: an edit of `TVec3::cross` makes 26 functions better by code and 3 worse, so it stays refused. With the next repair 5 functions become exact, and it passes.
+
+## Rows of `better` and `worse`
+
+- `change` is `frame` when the edit only moves the stack frame of the function, and `code` for every other difference between the base and the edited object.
+- `family` is the same for all copies of one function in the answer. It is null for a function without copies.
+
+Neither changes `status`.
 
 ## Fakes that `gc check` finds
 
