@@ -19,7 +19,8 @@ Weigh what happens when each edit is removed. A useful local or a change in cont
 Examples from earlier work
 - A loop showing two panes in order can naturally express the reset operation. Check the bounds and order. An unread buffer just filling the frame or groupID + 0 added solely to steer code generation has no game purpose.
 - Compare getPosition() with direct field access. Check the declared return type and how similar callers consume it. A stack-only difference asks for an explanation. A receiver or overload that changes behavior is a concrete defect.
-- An apparently unused copy can explain real reads in the original. Verify the values and order before calling it dead. Check for inlined uses of UNUSED map functions. Watch for invented helpers, forced casts, padding, inert data anchors and meaningless side edits.
+- An apparently unused copy can explain real reads in the original. Verify the values and order before calling it dead. Check for inlined uses of UNUSED map functions. Watch for forced casts, padding, inert data anchors and meaningless side edits.
+- A new helper absent from the original headers, class declarations, symbols.txt and mario.MAP needs evidence outside the stack frame, such as instructions, calls or emitted functions that change without it. If only the frame supports it, use uncertain and name the helper.
 
 Choose supported for independent evidence or plausible for credible source consistent with the game. Use uncertain if a material question remains. Reserve trick for positive evidence of fabrication, forced code or harm. A supplied partial or repair still needs its stated code or map evidence.`
 export const inspectionLimit = 40

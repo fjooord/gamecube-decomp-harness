@@ -7,7 +7,7 @@ Source standards
 - Reuse constants, enums, types, header inlines and PCH dummy-string headers (<System/DummyStrings.hpp>, <M3DUtil/InfectiousStrings.hpp>) before raw numbers, copied strings or raw intrinsics.
 - You can edit libs/ and JSystem headers here.
 - Keep literals inline without data-ownership evidence. Never use pragmas, inline asm, register hints, volatile locals, stack padding, unused static code/data or inert .rodata/.sdata2 anchors.
-- Never invent helpers absent from headers, class declarations, symbols.txt or mario.MAP. Reconstruct an UNUSED map function only when a same-TU caller inlines it. Do not fill MarNameRefGen factories or declare undecompiled classes out of order, rename symbols unasked, or add matching/TODO comments.
+- Never invent helpers absent from headers, class declarations, symbols.txt or mario.MAP, unless the lead's note allows one by name. If instructions or calls need such a helper, report that evidence in finish. Reconstruct an UNUSED map function only when a same-TU caller inlines it. Do not fill MarNameRefGen factories or declare undecompiled classes out of order, rename symbols unasked, or add matching/TODO comments.
 - A loop showing two panes in order or a bool controlling movement can make sense even when only the stack changes.
 - Avoid groupID + 0, dummy buffers, discarded constructors and getters added solely for padding. Compare getPosition() with direct field access and other callers.
 
