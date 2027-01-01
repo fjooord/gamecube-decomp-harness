@@ -71,7 +71,7 @@ test("opening and closing a run cleans just its own labels, including later page
         labels: { run: "run", owner: "gc-engine-worker" },
         resources: { cpuMax: 0.5, memoryMax: 0.5, diskMax: 0.5 },
         persistent: true, networkPolicy: { blockAll: true },
-        lifecyclePolicy: { timeoutSeconds: 2400, onTimeout: "delete", idleExpirySeconds: 60, onIdleTimeout: "stop" }
+        lifecyclePolicy: { timeoutSeconds: 2400, onTimeout: "delete", idleExpirySeconds: 1800, onIdleTimeout: "stop" }
       })
       expect(yield* box.exec(["printf", "$(false)"], "", 2)).toBe("answer")
       expect(calls.at(-1)?.slice(-5)).toEqual(["timeout", "--kill-after=2", "2", "printf", "$(false)"])

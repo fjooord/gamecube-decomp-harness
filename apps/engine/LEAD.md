@@ -38,7 +38,7 @@ Use a prepared checkout that matches the pinned private image. The builder sends
 Each local worker gets one CPU, 512 MiB of memory and a limit of 64 tasks.
 
 The engine shares 100 Daytona slots across runs. A `sandbox-wait` event records a delay before the coding budget starts.
-Daytona can stop a box after 60 idle seconds. The next command wakes it.
+Daytona can stop a box after 30 idle minutes. The next command wakes it.
 The engine deletes the box before write-up and sweeps this journal's boxes at startup and shutdown.
 Daytona also schedules deletion 40 minutes after the last start or renewal by default. The worker renews this timer halfway through each interval. Allow up to two more minutes for collection.
 
