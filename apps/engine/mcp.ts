@@ -13,7 +13,7 @@ const request = Schema.Struct({
   method: Schema.String, params: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown))
 })
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(request))
-const readOnly = new Set(["read", "grep", "glob", "diff", "draft", "why"])
+const readOnly = new Set(["read", "grep", "glob", "diff", "draft", "why", "impact"])
 export const inspectionTools = (tools: Tool[]) => tools.filter(t => readOnly.has(t.name))
 
 type Handler = (req: Request, path: string) => Promise<Response>

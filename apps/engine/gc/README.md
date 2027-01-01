@@ -213,7 +213,7 @@ A row has `unit`, `function`, `map`, `before`, `now`, `state` and `callers`, at 
 
 - **Who pastes a function:** `gc check` compiles the file once more with `-inline off`. A call that is only there was pasted.
 - **To show the code,** a caller must have no wrong instruction at all, or it has at least half of the body at one place, with all its instructions. There, one in ten can use other registers. No caller may have more wrong instructions than before.
-- **It is a proof for this body only.** Every other shared change that moves a frame needs its own [vote](#each-shared-change-has-its-own-vote). One that the right size needs is proved by the map. An edit inside a normal function that moves its frame has no proof, unless it only calls the repaired function.
+- **It is a proof for this body only.** The check uses every caller that shows the repaired body in the same object, even beyond the five listed. A repaired value counts only for its reader in that object. A header can move a frame in a different function. Such a gain needs its own [vote](#each-shared-change-has-its-own-vote) or an independent frame proof.
 - **It proves nothing** when a size gets lost, the code of some function gets worse, or a finished function falls that is not [allowed to](#falls-that-a-person-allowed).
 
 **How strong it is:** 5,781 small wrong rewrites of 989 bodies that have the right size today. 3,293 of them change the code of the body.
@@ -270,13 +270,14 @@ An array that nothing reads is refused as padding, and an unused static as a tri
 
 A table with plain numbers is allowed when the edit puts its bytes at a place in the data of the file where the original has one thing with the same bytes, and the base did not have them there. `evidence` names each such table. A wrong number, another order or an array without values is refused as before, and `gc` cannot read names of an enum, pointers or structs in a table.
 
-Such a table moves the data behind it to its original address. Functions that read this data get a better score with the same code, and the table is the proof for them. An edit of another function in the same patch still needs its own proof when it only moves a frame, or when its score rises and its wrong code stays.
+Such a table moves the data behind it to its original address. It can explain a higher score only in the object that contains the table. If a function changes in another way, including through a header, the rest of the patch needs independent proof.
 
 ### With support from outside the frame
 
 `--support TEXT` is for an edit with a proof that `gc` cannot see. The text must name it: a symbol of the linker map, a file and line of the people's revision 15ffa7ee, or the fillers that go out. An empty text is a wrong call.
 
 - The text is the first sentence of `evidence`. `gc` does not judge it. The judge must look it up in the tree.
+- If the patch contains a verified table, size repair or value repair, the note and its named fact can describe that repair alone. They stay in `evidence`. The separate frame checks use their normal limits without support.
 - The chance no longer decides. `evidence` still gives it, and says "The frame alone does not prove this edit" when it is too high.
 - At least one function must come right by place, in the whole patch. Two must for each one against it. Here the functions that the edit changes itself count too.
 - Everything else stays: finished functions, lints, the symbol check.
@@ -386,7 +387,15 @@ Each text gets a short row with its counts, the names behind them, and one word:
 
 **Time:** about 0.1 s for a text in a file. 10 texts in 20 files take 11 s with 1 CPU.
 
-## Fakes that `gc check` finds
+## Source review for exact matches
+
+With `gc check --source-review`, a forbidden construct or an unread local without a call stops the check before speculative builds.
+The result includes the file and line. A null score means that the check stopped before scoring.
+For a 100% target without losses, getter and reference heuristics become warnings. The reader can compare direct access, the declared type and other callers.
+The compiler still reports a failed frame vote. Only the engine can route a sole frame objection to independent review after a clean measurement.
+Partial scores, owner exceptions, `--parts`, `--no-parts` and checks without this flag keep the normal refusal rules.
+
+## Default lint rules
 
 The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes` looks for it in the lines that the edit adds. What the base has just as often, for example in a line that moved, is not new.
 

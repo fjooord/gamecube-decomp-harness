@@ -19,7 +19,7 @@ const prepared = Schema.Struct({
   rows: Schema.Array(Schema.Struct({ job: Schema.String, hash: Schema.String, result: outcome }))
 })
 const hash = (data: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(data).digest("hex")
-type Patch = { frames: string | null; job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number
+type Patch = { sourceReview: number | null; warnings: string | null; better: string | null; frames: string | null; job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number
   audit: string | null; takeout?: Takeout
   integrated: string | null; review: string | null; falls: string | null; repair: string | null
   permit: string | null; allow?: Approval; codeRight: number | null; codeGain: number | null; parent: string | null; support: string | null; sizes: string | null; gameValues: string | null }
@@ -36,6 +36,9 @@ function plan(db: Database, file: string) {
     const prior = switched(db)
     const exact = db.query<Patch, []>(`
       SELECT j.id job,j.symbol,j.started,j.ended,e.data->>'$.unit' unit,
+        j.result->>'$.check.source_review' sourceReview,
+        CASE WHEN j.result->>'$.check.source_review'=1 THEN j.result->>'$.check.warnings' END warnings,
+        CASE WHEN j.result->>'$.check.source_review'=1 THEN j.result->>'$.check.better' END better,
         j.result->>'$.check.frame_parts' frames, j.result->>'$.check.patch' patch,j.result->>'$.check.review.verdict' verdict,
         j.result->>'$.check.integrated' integrated,j.result->>'$.check.review' review,
         CASE WHEN j.result->>'$.check.fresh'=1 AND j.result->>'$.check.code_gain'=1
@@ -109,8 +112,12 @@ function replay(box: Sandbox, script: string, { db, patches, first, prefix }: Pl
     }
     console.log(`Checking ${prefix.length} prepared results and building ${patches.length - prefix.length} patches`)
     const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "switch",
-      patches: patches.map(({ job, symbol, unit, patch, started, frames, falls, repair, codeRight, codeGain, parent, support, allow, takeout, sizes, gameValues }) =>
-        ({ job, symbol, unit, patch, started, codeRight, codeGain, parent, support, allow, takeout, logArgs: logArgs(importEvidence(db, job)), falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair),
+      patches: patches.map(({ job, symbol, unit, patch, started, frames, sourceReview, warnings, better, falls, repair, codeRight, codeGain, parent, support, allow, takeout, sizes, gameValues }) =>
+        ({ job, symbol, unit, patch, started, codeRight, codeGain, parent, support, allow, takeout,
+          logArgs: [...(sourceReview ? ["--source-review"] : []), ...logArgs(importEvidence(db, job))],
+          reviewedImpact: sourceReview ? { warnings: JSON.parse(warnings ?? "[]"), better: JSON.parse(better ?? "[]"),
+            falls: JSON.parse(falls ?? "[]") } : undefined,
+          falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair),
           reviewedParts: (JSON.parse(frames ?? "[]") as { id: string }[]).map(p => p.id),
           facts: [...JSON.parse(sizes ?? "[]"), ...JSON.parse(gameValues ?? "[]")] })), prefix }), 1800)
     const results = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(outcome)))(raw)
@@ -227,7 +234,7 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
           '$.stoppedBy',?) WHERE id=?`, [row.result.reason, row.job])
       }
       if ("reason" in row.result && !work.patches[i].takeout && (row.result.reason === "new frame part" ||
-          (!prior && row.result.reason === "review changed patch"))) {
+          ((!prior || work.patches[i].sourceReview) && row.result.reason === "review changed patch"))) {
         const note = "Check and review the remaining changes after merging onto the shared game."
         const { unit, patch, codeRight, codeGain, allow, support, repair } = work.patches[i]
         db.run(`INSERT INTO lead_target(unit,symbol,source,note,imported)

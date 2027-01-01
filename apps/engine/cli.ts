@@ -9,7 +9,7 @@ import type { VersionBundle } from "./game-version"
 import { fixture, scripted } from "./fake"
 import { importJobs, jobs, readJson, selectJobs, writeJson } from "./jobs"
 import { AgentHost } from "./mcp"
-import { contextFor, efforts } from "./model"
+import { contextFor, efforts, parseLanes } from "./model"
 import { verify } from "./measure/verify"
 import { prepareSwitch } from "./measure/switch"
 import { sharedGame } from "./measure"
@@ -113,6 +113,8 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
     if (!game && (!fake || !pending || command === "import"))
       return yield* new WorkerError({ message: "A prepared game is required for live work and imports." })
     const model = yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("claude-opus-5-6"))
+    const laneConfig = yield* Config.String("ENGINE_LANES").pipe(Config.withDefault(""))
+    const lanes = laneConfig.trim() ? yield* Effect.try(() => parseLanes(laneConfig)) : undefined
     const retries: Pending[] = []
     const config = {
       ...(pending && { batchRetry: (job: Pending) => retries.push(job) }),
@@ -123,7 +125,8 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       model,
       reviewerModel: yield* Config.String("ENGINE_REVIEWER_MODEL").pipe(Config.withDefault(defaultReviewer)),
       thinking: yield* Config.schema(Schema.Literals(efforts), "ENGINE_THINKING").pipe(Config.withDefault("high")),
-      contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(contextFor(model)))
+      contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(contextFor(model))),
+      ...(lanes && { lanes })
     }
     yield* writerLock(journal.db)
     const backend = yield* Config.String("ENGINE_SANDBOX").pipe(Config.withDefault((fake || command === "import") && !client ? "podman" : "daytona"))

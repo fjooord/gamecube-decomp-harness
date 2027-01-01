@@ -79,6 +79,26 @@ test("both readings survive the saved check and a hold keeps the answers after t
   } finally { j.db.close() }
 })
 
+test("only an integrated retry removes the original hold from live and replayed counts", () => {
+  const j = new Journal(":memory:")
+  try {
+    const reader = new Reader(j.db)
+    const id = j.start(job)
+    j.event(id, "review", { verdict: "held", why: "no second reading",
+      first: { verdict: "natural", class: "supported", why: "Used here" } })
+    j.end(id, "held", {})
+    j.event(id, "held-review-ended", { resolved: false, job: "failed" })
+    const held = reader.read()
+    expect(held.rows[0].status).toBe("held")
+    j.event(id, "held-review-ended", { resolved: true, job: "fresh" })
+    for (const result of [reader.read(held.cursor), new Reader(j.db).read()]) {
+      expect(result.rows[0]).toMatchObject({ status: "retried", verdict: "retried", savedNatural: false,
+        final: null, readings: { first: { grade: "supported" } } })
+      expect(result.rows[0].heldReason).toBeUndefined()
+    }
+  } finally { j.db.close() }
+})
+
 test("a shared repair job shares its worker's place while a standalone import occupies its own", () => {
   const journal = new Journal(":memory:")
   try {
@@ -569,25 +589,30 @@ test("a test hit, a check, a review and a saved natural patch are distinct facts
 test("Agents previews the current gate until a recording supplies the worker's actual prompt", () => {
   const [preview, , judge] = agentPrompts()
   expect(preview).toBe(workerPrompt({ accessor: true, tries: true }))
-  expect(preview).toContain("at least three wrong places")
-  expect(preview).toContain("same place in many functions")
-  expect(preview).toContain("Every such edit is judged like your own.")
-  expect(preview).toContain("When operations match and only registers differ")
-  expect(preview).toContain("one value for v=v*s (v*=s) and both v=v+a and v=a+v (v+=a)")
-  expect(preview).toContain("v=s*v reverses the factors and creates two values")
-  expect(preview).toContain("Try only forms a person would write. Never cast f32 to f32.")
-  expect(preview).toContain("Keep the change only if code improves.")
+  expect(preview).toContain("independent")
+  expect(preview).toContain("test_accessor")
+  for (const term of ["v*=s", "v+=a", "v=s*v", "Never cast f32 to f32", "stack padding"])
+    expect(preview).toContain(term)
   expect(judge).toBe(question + "\n" + inspection + "\n\nWhen the input includes facts.edits.rows[].precedents\n" + precedentGuide)
-  expect(judge).toContain("Checks:\nBefore calling work dead, check whether the original performs that same operation on the same values. Keep it if removing it loses that operation, even when its result is unused or a test repeats.\n1. Trace")
+  expect(judge).toContain("impact(")
+  expect(judge).toContain("untouched callers")
+  expect(judge).toContain("uncertain")
   expect(judge).toContain("At most 40 inspections.")
-  expect(judge).toContain("Judge every changed line")
-  expect(judge).toContain("only the stack frame supports this, no other fact is given")
-  expect(judge).toContain("Answer every id exactly once")
-  expect(judge).toContain("A support text is a claim to check, never the fact")
-  expect(judge).toContain("people's unfinished code can also be wrong")
-  expect(judge).toContain("Compare the same isolated edit across the target and others.")
-  expect(judge).toContain("name the outside fact of each stack-only edit that you pass")
   expect(judge).not.toContain("Ignore unrelated hunks")
   expect(preview).not.toContain("{{")
   expect(agentPrompts(system)[0]).toBe(system)
+})
+
+test("Agents keeps the prompts that the recording used across changes to current instructions", () => {
+  const journal = new Journal(":memory:")
+  try {
+    const id = journal.start(job)
+    journal.event(id, "reviewer", { model: "first", prompt: "Recorded reviewer" })
+    journal.event(id, "message", { role: "system", content: "Recorded worker" })
+    const reader = new Reader(journal.db)
+    reader.read()
+    const [worker, , reviewer] = agentPrompts(reader.workerPrompt, reader.reviewerPrompt)
+    expect(worker).toBe("Recorded worker")
+    expect(reviewer.startsWith("Recorded reviewer")).toBe(true)
+  } finally { journal.db.close() }
 })

@@ -791,7 +791,7 @@ test.skipIf(!ready)("import uses no worker session, keeps clues and gates unchec
             return { text: JSON.stringify({ verdict, lines: ["right"], why: "Test." }),
               usage: { input: 3, output: 2, cacheRead: 0, cacheWrite: 0 } }
           })
-        expect(result.status).toBe(verdict === "nudge" ? "clue" : "passed")
+        expect(result.status).toBe(verdict === "nudge" ? "clue" : "held")
         const data = j.export(id)!
         expect(data.job.origin).toBe("import")
         expect(data.messages).toBeEmpty()
@@ -902,6 +902,7 @@ test.skipIf(!ready)("a correction exposes a new frame vote and queues both reade
     const save = (symbol: string, source: string, value: string) => {
       const id = j.start({ ...job, symbol, source })
       j.end(id, "passed", { check: { status: "passed", score_after: 100, patch: patch(source, value),
+        ...(value === "frame-retry" && { source_review: true, warnings: ["original"], better: [], falls: [], fresh: true }),
         review: { verdict: "natural" } } })
       return id
     }

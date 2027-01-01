@@ -11,7 +11,7 @@ pub struct Change { unit: str, function: str, from: f64, to: f64, change: str = 
 /// speaks for the edit outside of the stack frame, or "". `allow` is the file with the falls that a person allowed, or "".
 /// `parts` asks for all parts of the patch, `no_parts` for none, and `log` has the bodies that tools tried for shared texts.
 /// `fact` names what gc can look up for the edit: a symbol of the linker map, or a file and line that people wrote.
-pub struct Claim { tries: Option<u64>, support: str, allow: str, fact: str = "", parts: bool = false, no_parts: bool = false, log: Vec<LoggedBody> = [] }
+pub struct Claim { tries: Option<u64>, support: str, allow: str, fact: str = "", parts: bool = false, no_parts: bool = false, source_review: bool = false, log: Vec<LoggedBody> = [] }
 
 @derive(std.Json)
 pub struct CheckAnswer {
@@ -201,8 +201,9 @@ priv fn named_slot(r: Record, places: Vec<Option<i64>>, name: str) -> Option<i64
 }
 
 /// What the objects say. `frames_only`: nothing but stack frames supports the edit. `errors` has each function whose score or code moved.
-/// `no_gain` are functions with other code and a better score that have as much wrong code as before.
-priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [], sizes: Vec<SizeRow> = [], values: Vec<ValueRow> = [], warnings: Vec<str> = [], real: Vec<Trick> = [], errors: Vec<ErrorRow> = [], no_gain: Vec<str> = [] }
+/// `no_gain` are functions with other code and a better score that have as much wrong code as before. `changed` are all functions of the original
+/// whose code changed beyond data addresses. Pure frame changes have their own votes.
+priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [], sizes: Vec<SizeRow> = [], values: Vec<ValueRow> = [], warnings: Vec<str> = [], real: Vec<Trick> = [], errors: Vec<ErrorRow> = [], no_gain: Vec<str> = [], changed: Vec<ErrorRow> = [], table_units: Vec<str> = [] }
 
 /// What an edit did to one function: `x` in the object `a`, `y` in `b`, and `g` in the original.
 pub fn read_move(a: Object, x: Function, b: Object, y: Function, target: Object, g: Function, code: bool) -> Moved {
@@ -243,14 +244,20 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
             _ => ?,
         }
         out.sizes.append_move(sizes)
-        for t in tables { if !out.real.contains(t) && is_real_table(t.values, a, b, target) { out.real.push(t.clone()) } }
+        for t in tables {
+            if !is_real_table(t.values, a, b, target) { continue }
+            if !out.real.contains(t) { out.real.push(t.clone()) }
+            if !out.table_units.contains(u.name) { out.table_units.push(u.name.clone()) }
+        }
         // The functions whose frame moved and nothing else that a score can see.
         let by_frame: Vec<str> = []
         for g in target.functions {
             let row = ErrorRow { unit: u.name.clone(), function: g.name.clone(), code_errors_before: errors_in(a, target, g), code_errors_after: errors_in(b, target, g) }
+            if a.function(g.name).is_some() != b.function(g.name).is_some() { out.changed.push(row.clone()) }
             if a.function(g.name) is .Some(x) && b.function(g.name) is .Some(y) {
                 let (old, new, theirs) = (read_body(a, x), read_body(b, y), read_body(target, g))
                 let how = compare_bodies(old, new)
+                if how == .Code && !is_same_but_data(old, new) { out.changed.push(row.clone()) }
                 if how != .Same { out.warnings.append_move(place_warnings(u.name, g.name, mixed_places(code_of(old.clone(), []), code_of(theirs.clone(), [])), mixed_places(code_of(new.clone(), []), code_of(theirs.clone(), [])))) }
                 if how == .Code {
                     let (was, now) = (wrong_operands(old, theirs), wrong_operands(new, theirs))
@@ -285,6 +292,38 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
     }
     out.frames_only = all == .Stack || (!better.is_empty() && !code_is_better)
     out
+}
+
+/// Names alone are ambiguous across objects. Only callers that show a repaired body and readers of a repaired value are witnesses.
+priv fn witness(unit: str, function: str, repaired: Vec<SizeRow>, values: Vec<ValueRow>) -> bool {
+    repaired.any({ r => r.unit == unit && r.callers.contains(function) }) ||
+        values.any({ r => r.state == "repaired" && r.unit == unit && r.function == function })
+}
+
+/// A header can change callers that have no hunk of their own. A table can explain only moved data addresses in its own object.
+/// A frame change must pass its own vote below. Other changes without a witness go through the ordinary check without the repair.
+priv fn repair_proof(seen: Seen, repaired: Vec<SizeRow>, better: Vec<Change>, harmful: bool) -> (bool, bool) {
+    if harmful { return (false, false) }
+    let by_table = !seen.real.is_empty() && seen.changed.is_empty() && !seen.moved.any({ m => !m.code })
+        && !better.any({ b => !seen.table_units.contains(b.unit) })
+    if repaired.is_empty() && !seen.values.any({ r => r.state == "repaired" }) { return (false, by_table) }
+    for c in seen.changed {
+        if !witness(c.unit, c.function, repaired, seen.values) { return (false, false) }
+    }
+    for b in better {
+        if seen.moved.any({ m => is_row(b, m) && !m.code }) { continue }
+        if !witness(b.unit, b.function, repaired, seen.values) { return (false, by_table) }
+    }
+    (true, by_table)
+}
+
+/// A support note and its named fact describe the patch as a whole. When the patch already contains a concrete repair,
+/// the note may describe only that repair. Keep it in the answer, but require independent proof for the frames beside it.
+priv fn frame_claim(claim: Claim, seen: Seen) -> Claim {
+    if claim.support != "" && (!seen.real.is_empty() || seen.sizes.any({ r => r.state == "repaired" }) || seen.values.any({ r => r.state == "repaired" })) {
+        return Claim { support: "", fact: "", ..claim.clone() }
+    }
+    claim.clone()
 }
 
 /// How often the game's sources use `code`, without the lines that the edit adds.
@@ -365,18 +404,25 @@ priv fn give_back(falls: Vec<Fall>, mut worse: Vec<Change>) { for f in falls { w
 /// Does a function get exact or fall only by its frame? Then somebody must have proved that frame.
 priv fn frames_matter(moved: Vec<Moved>) -> bool { moved.any({ m => !m.code && (m.to < m.from || m.to == 100.0 && m.from < 100.0) }) }
 
-/// The functions whose frame moves through an edit of their own, and nothing speaks for that. An edit that only calls one of the `repaired`
-/// functions belongs to that one.
-priv fn own_frames(moved: Vec<Moved>, edits: Edits, repaired: Vec<SizeRow>, tries: u64) -> Vec<str> {
-    let names = repaired.map({ r =>
-        let parts = plain_name(r.function).split("::")
-        parts[parts.len() - 1].clone()
-    })
+/// A changed frame can come through a header. Check the votes that actually changed this function, even with --support.
+/// A vote that merely reports no evidence is not a proof. A direct edit must itself call a repaired body in this object.
+priv fn own_frames(seen: Seen, edits: Edits, repaired: Vec<SizeRow>, votes: Vec<Vote>, tries: u64) -> Vec<str> {
     let out: Vec<str> = []
-    for m in moved {
-        if m.code || !is_edited(edits, m.function) || single_proof(m, edits, tries) is .Some(_) { continue }
-        let mine = edits.hunks.filter({ h => is_edited(Edits { count: 0, heads: h.heads.clone() }, m.function) })
-        if mine.any({ h => !names.any({ n => has_word("${h.old}${h.new}", n) }) }) { out.push(m.function.clone()) }
+    for i in 0..seen.moved.len() {
+        let m = seen.moved[i]
+        if m.code || single_proof(m, edits, tries) is .Some(_) { continue }
+        if !is_edited(edits, m.function) {
+            if m.to <= m.from || witness(m.unit, m.function, repaired, seen.values) { continue }
+            if votes.any({ v => v.passed && v.effects[i] is .Some(_) && (v.support == .Code || v.support == .Size || v.by_game || !v.right.is_empty()) }) { continue }
+        } else {
+            let mine = edits.hunks.filter({ h => is_edited(Edits { count: 0, heads: h.heads.clone() }, m.function) })
+            let names = repaired.filter({ r => r.unit == m.unit && r.callers.contains(m.function) }).map({ r =>
+                let parts = plain_name(r.function).split("::")
+                parts[parts.len() - 1].clone()
+            })
+            if !mine.is_empty() && !mine.any({ h => !names.any({ n => has_word("${h.old}${h.new}", n) }) }) { continue }
+        }
+        out.push(m.function.clone())
     }
     out
 }
@@ -445,6 +491,12 @@ priv fn linker_map(object: str) -> str needs { std.sys.Fs } fails { Wrong } {
 
 priv fn percent(x: f64) -> str { if x == x.round() { "${x.to_u64()}%" } else { "$x%" } }
 
+/// Accessor conventions and reference choices need a reading in context. Only a
+/// full exact candidate can defer these questions. Never waive a measured loss.
+pub fn can_review_source(claim: Claim, score: Option<f64>, losses: u64) -> bool {
+    claim.source_review && !claim.no_parts && !claim.parts && claim.allow == "" && score == .Some(100.0) && losses == 0
+}
+
 pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str, scratch: str) -> CheckAnswer needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Wrong, NoCheck, BadObject, std.sys.IoError } {
     let base = read_report("$BASE/report.json")?
     let unit = find_unit(base, function, wanted)?
@@ -472,9 +524,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         })?
     }
     let changes = added_lines(work_diff(revision, scratch, ["-U0"])?)
-    let fakes = prove_getters(look_for_fakes(changes, scratch)?, function, unit, tools, scratch)?
-    out.reasons.append_move(fakes.reasons)
-    out.warnings = fakes.warnings
+    let raw = look_for_fakes(changes, scratch)?
     // Tables that no code uses. The original can have them all the same.
     let tables: Vec<Trick> = []
     for (file, lines) in changes {
@@ -482,10 +532,23 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         let text = std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$file")?)
         for t in find_tricks(file, text, lines, { n => map.contains(" ${n}__") || map.contains(" $n ") }) { if t.values.is_empty() { out.reasons.push(t.text.clone()) } else { tables.push(t.clone()) } }
     }
+    // No speculative builds for direct violations. A getter, a reference,
+    // or a table whose bytes may be in the game still needs investigation.
+    if claim.source_review && (!out.reasons.is_empty() || !raw.reasons.is_empty()) {
+        out.reasons.append_move(raw.reasons)
+        out.warnings = raw.warnings
+        out.status = "rejected"
+        out.score_after = .None
+        return out
+    }
+    let fakes = prove_getters(move raw, function, unit, tools, scratch)?
+    out.reasons.append_move(fakes.reasons)
+    out.warnings = fakes.warnings
     let report = "${build_folder(units[0].base_path)}/report.json"
     if build_report(report, at_once)? is .Some(why) {
         out.status = "rejected"
         out.score_after = .None
+        out.reasons.append_move(fakes.questions)
         for t in tables { out.reasons.push(t.text.clone()) }
         out.reasons.push("it does not build: $why")
         return out
@@ -512,37 +575,32 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let repaired = seen.sizes.filter({ r => r.state == "repaired" })
     let is_harmful = spoils_repairs(allowed, seen.sizes, seen.values, seen.moved, worse)
     if is_harmful { repaired = [] }
-    // A thing outside of the frames that is right now: a size of the map, or a value that a function reads.
-    let by_fact = !repaired.is_empty() || (!is_harmful && seen.values.any({ r => r.state == "repaired" }))
-    // A table at its place in the data is a fact too. The functions that read the data behind it get a better score from it, with the same code.
-    let by_table = !by_fact && !is_harmful && !seen.real.is_empty()
-    let own_scores: Vec<str> = if by_table && claim.support == "" { seen.no_gain.filter({ f => is_edited(edits, f) }).map({ f => f.clone() }) } else { [] }
+    let (by_fact, by_table) = repair_proof(seen, repaired, better, is_harmful)
     let (good, bad) = size_texts(seen.sizes)
     let (good_values, bad_values, value_warnings) = value_texts(seen.values)
     out.warnings.append_move(value_warnings)
-    out.warnings.append_move(seen.warnings)
     let proved = !seen.frames_only || !order.is_empty() || by_fact || by_table
     let is_ordered = !order.is_empty()
     out.evidence.append_move(order)
     let lacks = ""
     // The hunks that a rule for frames proves. The others must show that something else needs them.
     let framed: Vec<u64> = if !is_ordered { [] } else { Vec.from_fn(edits.hunks.len(), { i => i }) }
-    let ask = (!seen.frames_only && frames_matter(seen.moved)) || ((by_fact || by_table) && seen.moved.any({ m => !m.code })) || !own_scores.is_empty()
+    let ask = (!seen.frames_only && frames_matter(seen.moved)) || (by_fact && seen.moved.any({ m => !m.code }))
     if !proved || !worse.is_empty() || ask {
-        let ballot = if !proved || ask { ask_votes(seen.moved, repaired, edits, claim, if proved || !claim.log.is_empty() { 1 } else { 2 }, units, at_once, tools, scratch)? } else { Ballot {} }
+        let independent = frame_claim(claim, seen)
+        let ballot = if !proved || ask { ask_votes(seen.moved, repaired, edits, independent, if proved || !claim.log.is_empty() { 1 } else { 2 }, units, at_once, tools, scratch)? } else { Ballot {} }
         if !proved || ask {
             let by_code = proved
-            let proof = if by_code { Proof { proved: !ballot.votes.any({ v => !v.passed }), lacks: std.text.join(ballot.texts, ". ") } } else { frame_proof(seen.moved, better, mut worse, edits, claim, ballot) }
+            let proof = if by_code { Proof { proved: !ballot.votes.any({ v => !v.passed }), lacks: std.text.join(ballot.texts, ". ") } } else { frame_proof(seen.moved, better, mut worse, edits, independent, ballot) }
             proved = proof.proved
-            let own = if (by_fact || by_table) && seen.frames_only && proved && claim.support == "" { own_frames(seen.moved, edits, repaired, claim.tries ?? TRIES) } else { [] }
-            add_new(mut own, own_scores)
+            let own = if by_fact && proved && (seen.frames_only || better.is_empty()) { own_frames(seen, edits, repaired, ballot.votes, claim.tries ?? TRIES) } else { [] }
             if !own.is_empty() {
                 proved = false
                 proof.lacks = "the edit also changes ${some_names(own, 200)}, and that change has no proof of its own"
             }
             for v in ballot.votes { if v.passed && v.by_frame && v.support == .Frame { framed.append_cloned(v.cause.own) } }
             if !by_code && proof.by_frame && ballot.votes.is_empty() { framed.append_move(Vec.from_fn(edits.hunks.len(), { i => i })) }
-            if proved { close_proof(mut proof, ballot, seen.moved, edits, claim, by_code, mut worse) }
+            if proved { close_proof(mut proof, ballot, seen.moved, edits, independent, by_code, mut worse) }
             else {
                 let equal = if seen.no_gain.is_empty() { "" } else { "${some_names(seen.no_gain, 200)} ${if seen.no_gain.len() == 1 { "has" } else { "have" }} a better score, and as much wrong code as before. " }
                 lacks = "only the stack frame supports ${if by_code { "a shared change of this edit" } else { "this edit" }}: $equal${proof.lacks}"
@@ -551,7 +609,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
             out.evidence.append_move(proof.evidence)
         }
         if proved {
-            let text = take_code_falls(seen.moved, edits, claim.support != "", mut worse, mut out.falls)
+            let text = take_code_falls(seen.moved, edits, independent.support != "", mut worse, mut out.falls)
             if text != "" { out.evidence.push(text) }
         }
     }
@@ -566,6 +624,10 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         let what = if w.to == 0.0 { "is gone, it was at ${percent(w.from)}" } else { "went from ${percent(w.from)} to ${percent(w.to)}" }
         out.reasons.push("${w.function} in ${w.unit} $what${why_refused(allowed, w)}")
     }
+    out.warnings.append_move(seen.warnings)
+    if can_review_source(claim, out.score_after, worse.len() + out.falls.len()) {
+        out.warnings.append_move(fakes.questions)
+    } else { out.reasons.append_move(fakes.questions) }
     out.reasons.append_move(bad)
     out.reasons.append_move(bad_values)
     out.evidence.append_move(good)
@@ -597,6 +659,10 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     }
     out.better = with_errors(better, seen.errors)
     out.worse = with_errors(worse, seen.errors)
+    // The proof needs every witness. Only the answer limits the list for the reader.
+    for i in 0..seen.sizes.len() {
+        if seen.sizes[i].callers.len() > MOST_CALLERS { seen.sizes[i].callers = seen.sizes[i].callers[0..MOST_CALLERS].to_vec() }
+    }
     out.sizes = seen.sizes
     out.values = seen.values
     out

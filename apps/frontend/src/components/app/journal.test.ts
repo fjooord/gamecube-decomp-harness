@@ -44,6 +44,8 @@ describe("the dashboard journal", () => {
     const held = { ...item("h", 1), status: "held", verdict: "held", savedNatural: false, final: null, readings: { first, second } };
     expect(judgeAnswers(held)).toEqual(["Judge 1 · A · proven · Used", "Judge 2 · B · fake · Padding · Hint · Remove it"]);
     expect(heldReason(held)).toContain("disagree");
+    expect(heldReason({ ...held, heldReason: "Check the other caller." })).toBe("Check the other caller.");
+    expect(judgeLabel("uncertain")).toBe("needs evidence");
     expect(heldReason({ ...held, readings: { first } })).toContain("did not answer");
     expect(reviewGroups([held]).held).toEqual([held]);
     const refused: Item = { ...held, status: "clue", verdict: "nudge", judgeClass: "trick", reviewBy: "audit",

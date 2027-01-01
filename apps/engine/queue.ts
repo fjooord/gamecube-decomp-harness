@@ -1,7 +1,7 @@
 import { Effect, Latch } from "effect"
 import type { Effort } from "./model"
 
-export type Job = { effort?: Effort; symbol: string; source: string; unit: string; budget_minutes?: number; note?: string; targetId?: number; retryOf?: string }
+export type Job = { model?: string; effort?: Effort; symbol: string; source: string; unit: string; budget_minutes?: number; note?: string; targetId?: number; retryOf?: string }
 
 // File and unit are separate because one unit can share a symbol with another.
 export const targetArgs = (job: Job) => ["--function", job.symbol, "--unit", job.unit]

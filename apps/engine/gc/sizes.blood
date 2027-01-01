@@ -168,7 +168,7 @@ pub fn prove_sizes(u: Unit, mut rows: Vec<SizeRow>, a: Object, b: Object, target
             let ours = code_of(read_body(b, y), [])
             let theirs = code_of(read_body(target, g), [])
             if a.function(g.name) is .Some(x) && count_wrong(ours, theirs).0 > count_wrong(code_of(read_body(a, x), []), theirs).0 { worse = true }
-            if callers.len() < MOST_CALLERS && shows_code(body, ours, theirs) { callers.push(g.name.clone()) }
+            if shows_code(body, ours, theirs) { callers.push(g.name.clone()) }
         }
         if !callers.is_empty() && !worse { rows[k] = SizeRow { state: "repaired", callers, ..rows[k].clone() } }
     }

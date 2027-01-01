@@ -6,7 +6,7 @@ import { scriptedFacts, type Script } from "./fake"
 import { requeueRepair, type Pending } from "./lead/run"
 import type { Block, Reply } from "./gateway"
 import { AgentHost, type Tool } from "./mcp"
-import type { ModelConfig } from "./model"
+import { contextFor, type ModelConfig } from "./model"
 import { workerPrompt, writeUp } from "./prompt"
 import { search } from "./search"
 import { targetArgs, type Job } from "./queue"
@@ -76,7 +76,7 @@ export type WorkerConfig = SandboxConfig & ModelConfig & {
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
-  imported?: { patch: string; note: string; from?: string; fact?: string; allow?: Approval; takeout?: Takeout; support?: string; repair?: boolean; code_right?: boolean; code_gain?: boolean; extracted?: boolean; factsRetry?: boolean; settledJob?: string; reviewFrames?: boolean }
+  imported?: { patch: string; note: string; from?: string; fact?: string; allow?: Approval; takeout?: Takeout; support?: string; repair?: boolean; code_right?: boolean; code_gain?: boolean; extracted?: boolean; factsRetry?: boolean; settledJob?: string; reviewFrames?: boolean; reviewRetry?: boolean }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
@@ -86,7 +86,8 @@ export const work = Effect.fn("engine.work")(function* (
   job: Job, id: string, journal: Journal, defaults: WorkerConfig, pauseQueue: (down: boolean) => void,
   script?: Script, scriptedReviewer?: Reviewer, scriptedSecond?: Reviewer
 ) {
-  const config = { ...defaults, thinking: job.effort ?? defaults.thinking }
+  const model = job.model ?? defaults.model
+  const config = { ...defaults, model, ...(job.model && { contextWindow: contextFor(model) }), thinking: job.effort ?? defaults.thinking }
   const host = yield* AgentHost
   if (config.imported?.repair && config.imported.extracted === undefined && !config.imported.support && !config.imported.settledJob)
     return yield* new WorkerError({ message: "A shared repair import needs support." })
@@ -124,7 +125,7 @@ export const work = Effect.fn("engine.work")(function* (
   })
   const incoming = config.imported
   const evidence = incoming && incoming.extracted === undefined
-    ? yield* importLog(journal.db, incoming.fact, incoming.settledJob ?? (incoming.factsRetry || incoming.reviewFrames !== undefined ? incoming.from : undefined))
+    ? yield* importLog(journal.db, incoming.fact, incoming.settledJob ?? (incoming.factsRetry || incoming.reviewRetry || incoming.reviewFrames !== undefined ? incoming.from : undefined))
     : {}
   if (incoming) {
     const { note, patch, allow, support, repair, code_right, code_gain } = incoming
@@ -225,7 +226,7 @@ export const work = Effect.fn("engine.work")(function* (
   })
   const reader = (model: string): Reviewer => cliReviewer({
     model, effort: reviewerEffort(model), host,
-    prompt: reviewPrompt, tools: () => customTools,
+    prompt: reviewPrompt, tools: () => reviewTools,
     reply: () => unavailable(false),
     retry(attempt, ms) {
       unavailable(true)
@@ -261,12 +262,15 @@ export const work = Effect.fn("engine.work")(function* (
         return { job: child, check: result.check }
       }).pipe(Effect.scoped), whole)
     })
-  const { customTools, checkFinish, checkGain } = tools(job, id, journal, box, state, reviewer, unavailable, {
+  const { customTools, reviewTools, checkFinish, checkGain } = tools(job, id, journal, box, state, reviewer, unavailable, {
     second,
+    sourceReview: !!base && support.includes("--source-review") && !config.imported?.repair && !config.imported?.allow &&
+      !config.imported?.code_right && !config.imported?.code_gain,
     ...(config.imported?.settledJob && { settlement: { job: config.imported.settledJob,
       patch: config.imported.patch, reason: config.imported.note } }),
     ...(config.shared && { shared: config.shared, refresh }),
     ...(config.imported?.reviewFrames && { reviewFrames: config.imported.patch }),
+    ...(config.imported?.reviewRetry && { retryPatch: config.imported.patch }),
     ...(config.imported?.allow && { allow: config.imported.allow }),
     ...(config.imported?.support && { importSupport: config.imported.support }),
     ...(config.imported?.repair && { repair: true }),
@@ -282,7 +286,7 @@ export const work = Effect.fn("engine.work")(function* (
         .pipe(Effect.ensuring(Effect.sync(() => factsClock(false))))
     })
   })
-  journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
+  journal.event(id, "reviewer", script ? { model: "script" } : { model: reviewModel, prompt: reviewPrompt })
   const stoppedForHold = () => state.stop === "held" || state.stop === "repair-held"
   const held = { status: "held", stoppedBy: "held", check: undefined }
   if (config.imported) {
@@ -294,7 +298,7 @@ export const work = Effect.fn("engine.work")(function* (
       return { status: "rejected", stoppedBy: "conflict", check: undefined }
     }
     yield* checkFinish(note, true, true)
-    if (state.retryRepair && !config.imported.factsRetry) {
+    if (state.retryRepair && !config.imported.factsRetry && !config.imported.reviewRetry) {
       const retry = { unit: job.unit, symbol: job.symbol, source: job.source,
         imported: { ...config.imported, from: id, factsRetry: true } }
       if (config.batchRetry) config.batchRetry(retry)

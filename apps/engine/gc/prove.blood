@@ -28,7 +28,7 @@ pub fn prove_getters(move found: Fakes, function: str, unit: str, tools: str, sc
             continue
         }
         let elsewhere = g.file != j.unit.source && !is_header(g.file) && t.error == ""
-        found.reasons.push(if elsewhere { "${g.text}. With `${g.gives}` in its place no function of ${g.file} gets farther from the original in its code" } else { text })
+        found.questions.push(if elsewhere { "${g.text}. With `${g.gives}` in its place no function of ${g.file} gets farther from the original in its code" } else { text })
     }
     move found
 }

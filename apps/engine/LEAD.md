@@ -14,6 +14,20 @@ Each worker starts from the latest accepted game. The engine publishes the whole
 To change the prepared folder, follow [the switch procedure](README.md#switch-a-persistent-journal-to-the-shared-game).
 Use an empty verdict list to keep all decisions. The baseline revision and report must match.
 
+## Split model lanes
+
+Use one engine process for mixed models. `ENGINE_LANES` is a JSON array with a model, capacity and default effort for each lane.
+The engine assigns untagged targets to any lane with free capacity and saves the assignment on the target. A target with `model` set stays on that lane.
+The total lane capacity cannot exceed 128. The worker effort applies only to the worker lane. The independent reviewers keep their configured model and effort.
+
+```sh
+ENGINE_LANES='[{"model":"gpt-6.3-astra","workers":30,"effort":"high"},{"model":"claude-opus-5-6","workers":20,"effort":"xhigh"}]' \
+  ENGINE_GAME="$PWD/game" bun apps/engine/launch.ts run --db run.sqlite
+```
+
+The lead MCP has `set_lanes` for a live change. Use `set_workers` with `{"workers":0}` to drain active jobs while retaining the lane configuration.
+Positive `set_workers` changes are rejected when lanes are configured. Use `set_lanes` instead.
+
 ## Choose the worker backend
 
 The launcher uses private Daytona workers by default. It loads the SDK from the host's cloud sandbox skill and reads the credential from envsync.
@@ -58,7 +72,7 @@ For the lead thread, use this stdio MCP configuration. Replace `engine-host` and
 1. Read `status`. Check `online`, `free`, `waiting`, faults and the last report time.
 2. Sample `open_targets` with `{"filter":{"tried":"never","min":90,"sort":"nearest"},"limit":10}`. The queue prefers files with fewer workers.
 3. Aim for one waiting target per worker. Add up to `free + workers - waiting` when positive. For example, use `add_targets` with `{"filter":{"tried":"never","min":90},"count":128}`. Broaden the score range if needed.
-4. Call `wait` with the latest `cursor`, `low` set to half the worker count, and `minutes` within the client timeout. Recheck status on return. If eligible work runs out, drain with `set_workers` at zero.
+4. Call `wait` with the latest `cursor`, `low` set to half the worker count, and `minutes` within the client timeout. Recheck status on return. An empty waiting queue is a refill point, not a stop. Page `open_targets` and enqueue the next best open functions. Prefer targets supported by new evidence. If no new evidence exists, use the naive fallback described below with a fresh note. Set workers to zero only for an explicit operator pause, an unrecoverable engine or provider fault, or `open_targets.total == 0`.
 5. Inspect faults and stalled jobs with `job`. A retry can pause all new starts. Use `stop_job` only for a specific blocked job. Use `remove_targets` for waiting work.
 
 `open_targets` shows `code_errors` outside the stack frame for the last checked edit of that function.
@@ -87,6 +101,15 @@ Changing only `workers` keeps the file limit. Both settings survive restart.
 Lowering the limit lets active jobs finish. A later patch still has to pass the shared build.
 Inspect `lastHour.latestRefused` for conflicts before increasing the limit again.
 
+## Retry a missing second reading
+
+Use `held` to find the original job. Check its latest retry before requesting another one.
+For a supported or plausible first reading with complete evidence and no second reading, call
+`retry_held_review` with `{"id":"JOB","reason":"The second reader timed out."}`.
+The engine checks the edit on the current game. Both readers start fresh.
+The hold stays open until the edit passes both reviews and integrates.
+Use the audit process for disagreements or uncertain evidence.
+
 ## Settle held patches
 
 `status.held` counts pending decisions. Use `held` to read the patches and both answers when available.
@@ -94,11 +117,18 @@ Call `settle_held` with `{"id":"JOB","decision":"accept","reason":"Explain the e
 Use `refuse` to reopen the target with the reason as a clue. A held patch earns no match.
 Read the first page again after settling a batch because those jobs leave the list.
 
-## Retry only with new evidence
+## Continuous target selection
 
-Read `job` and `follow_ups` first. A 100% test can still fail review.
-Use `{"filter":{"tried":"nudged"}}` to find clues. Give a new lesson, a clue with its reason, a better tool, or an effort above `highestEffort`.
-Never repeat an idea with different wording. Example for `add_targets`:
+The lead must continue selecting work after every drained round. One round ending, an empty queue, or a batch with no new evidence is not decompilation completion. Continue until the game's open-target count reaches zero or Ford explicitly pauses the run.
+
+After each batch:
+
+1. Read `status` and page `open_targets` again. A publication can change neighboring targets even when the batch report shows no obvious clue.
+2. Prefer targets supported by a new fact, a changed mismatch, a resolved sibling, a review nudge, or another recorded lead. Read `job` and `follow_ups` before using a retry. A 100% test can still fail review.
+3. If no new evidence exists, choose a naive fallback from the remaining open targets. Prefer an untouched target nearest to 100%, then the target with the largest `wrong` estimate, then the oldest open target. State that this is an exploratory fallback in the note. This keeps exploration moving without claiming that the note is evidence.
+4. Never repeat the same idea with different wording. Use a new note, a new tool or a higher effort when retrying a function. Keep held patches held until their review policy allows a fresh reading.
+
+Example for an evidence-led retry with `add_targets`:
 
 ```json
 {"names":[{"unit":"demo","symbol":"update"}],"note":"The review rejected a forced register. The new compiler trace shows a spill before the call. Test a shorter variable lifetime.","budget_minutes":10}

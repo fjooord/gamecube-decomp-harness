@@ -109,6 +109,10 @@ export async function forward(options: ModelOptions, req: Request, signal: Abort
   const bad = () => new Response(null, { status: 400 })
   const payload = await req.json()
   if (payload.model !== model || !payload.stream) return bad()
+  // Keep workers, reviewers and resumed turns on normal service even if
+  // a CLI supplies an accelerated tier. Reasoning effort is independent.
+  delete payload.service_tier
+  delete payload.speed
   // Codex also injects machine-wide developer instructions and local environment
   // data in a clean home. Send only our system text and direct engine tools.
   if (codex) {

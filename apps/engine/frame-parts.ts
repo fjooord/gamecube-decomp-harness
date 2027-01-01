@@ -8,8 +8,7 @@ export const measuredParts = Schema.Array(Schema.Struct({
   ...part, effect: Schema.Literals(["code", "map", "frame", "none", "kept", "unproved"]), proves: Schema.Array(Schema.NonEmptyString)
 }))
 
-// Read answers separately. A missing or malformed answer is a refusal for
-// that part, not a chance to ask for a more favourable verdict on the patch.
+// Read answers separately. Missing evidence keeps the patch on hold.
 const answer = Schema.Struct({ id: Schema.String, fact: Schema.String, where: Schema.optionalKey(Schema.String) })
 const decode = Schema.decodeUnknownOption(answer)
 function reading(raw: unknown, id: string) {
@@ -24,11 +23,12 @@ function reading(raw: unknown, id: string) {
     return { id, fact, where }
 }
 
-export const unsupportedHunks = (parts: FrameParts, answers: unknown) =>
-  parts.filter(part => (reading(answers, part.id)?.fact ?? "none") === "none").map(part => part.hunk)
-
 export function compareParts(parts: FrameParts, a: unknown, b: unknown) {
   const disputed = [], unsupported = []
+  const ids = new Set(parts.map(part => part.id))
+  // An otherwise complete answer with stray rows may refer to a different patch.
+  if ([a, b].some(rows => Array.isArray(rows) && rows.length > parts.length && rows.some(row => !ids.has(row?.id))))
+    return { disputed: [], unsupported: [...parts] }
   for (const part of parts) {
     const first = reading(a, part.id), second = reading(b, part.id)
     if (!first || !second || (first.fact === "none" && second.fact === "none"))

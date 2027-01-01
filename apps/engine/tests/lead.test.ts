@@ -182,6 +182,31 @@ test("an idle engine takes added work, honors zero, stops one job and preserves 
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
 })
 
+test("model lanes assign tagged and untagged targets within their capacities", async () => {
+  const { db, journal, dir } = setup()
+  prepare(db, dir)
+  const call = client(db)
+  expect(await call("set_lanes", { lanes: [
+    { model: "gpt-6.3-astra", workers: 30, effort: "high" },
+    { model: "claude-opus-5-6", workers: 20, effort: "xhigh" }
+  ] })).toMatchObject({ workers: 50 })
+  await call("add_targets", { names: ["alpha"], model: "claude-opus-5-6" })
+  await call("add_targets", { names: ["beta"] })
+  const seen: unknown[] = []
+  const fiber = Effect.runFork(runContinuously(db, dir, undefined, job => Effect.sync(() => {
+    seen.push([job.symbol, job.model, job.effort])
+    journal.end(journal.start(job), "nothing", {})
+  })))
+  try {
+    for (let i = 0; i < 100 && seen.length < 2; i++) await Bun.sleep(10)
+    expect(seen).toEqual([
+      ["alpha", "claude-opus-5-6", "xhigh"],
+      ["beta", "gpt-6.3-astra", "high"]
+    ])
+    expect(db.query("SELECT model,effort FROM lead_target WHERE symbol='beta'").get()).toEqual({ model: "gpt-6.3-astra", effort: "high" })
+  } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+})
+
 test("a job can close while another process writes, and a job that stays open does not stop the pool", async () => {
   const { db, journal, dir } = setup()
   prepare(db, dir)

@@ -449,7 +449,7 @@ pub struct OwnGetter { text: str, class: str, name: str, gives: str, file: str, 
 
 /// What to say about the lines that an edit adds: the reasons to refuse it, and the warnings for the judge. `own` is a reason too, as long as
 /// no instruction needs the getter.
-pub struct Fakes { reasons: Vec<str> = [], warnings: Vec<str> = [], own: Vec<OwnGetter> = [] }
+pub struct Fakes { questions: Vec<str> = [], reasons: Vec<str> = [], warnings: Vec<str> = [], own: Vec<OwnGetter> = [] }
 
 /// `before` is the file in the base. Without `people` an own getter is only a warning.
 pub fn find_fakes(c: Classes, verdicts: Vec<Verdict>, people: Option<People>, file: str, before: str, after: str, added: Vec<u64>, mut out: Fakes) {
@@ -488,7 +488,7 @@ pub fn find_fakes(c: Classes, verdicts: Vec<Verdict>, people: Option<People>, fi
             .Known => {
                 let text = "$at calls `${h.on}${h.name}()`, and docs/AGENT_MATCHING_TIPS.md calls that accessor ${h.member}"
                 // On another object a fake getter can explain a real instruction. The judge sees that.
-                if h.member == "fake" && h.on != "" { out.warnings.push(text) } else { out.reasons.push(text) }
+                if h.member == "fake" && h.on != "" { out.warnings.push(text) } else { out.questions.push(text) }
             }
             .Mixed => { out.warnings.push("$at calls `${h.on}${h.name}()`, but line ${h.other} of the same function reads `${h.on}${h.member}`") }
             .Dead => {
@@ -499,7 +499,7 @@ pub fn find_fakes(c: Classes, verdicts: Vec<Verdict>, people: Option<People>, fi
                 let text = "$at sets the local `${h.name}`, and nothing reads it after that"
                 if h.member == "call" { out.warnings.push(text) } else { out.reasons.push(text) }
             }
-            .Copied => { out.reasons.push("$at makes `${h.name}` a reference to a plain `${h.member}`, which only adds a slot to the stack") }
+            .Copied => { out.questions.push("$at makes `${h.name}` a reference to a plain `${h.member}`, which only adds a slot to the stack") }
         }
     }
 }

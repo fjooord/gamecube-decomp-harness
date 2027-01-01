@@ -62,6 +62,9 @@ pub fn moves_frame(x: Body, y: Body) -> bool {
     false
 }
 
+/// Do both do the same with the same things? Only the addresses of the data may be others.
+pub fn is_same_but_data(x: Body, y: Body) -> bool { !moves_frame(x, y) && wrong_operands(x, y) == .Some([]) }
+
 /// The number that `lfs` or `lfd` reads, or the text with its strings as letters.
 priv fn readable(text: str, word: u32) -> str {
     let digits: u64 = match word >> 26 { 48 | 49 => 8, 50 | 51 => 16, _ => 0 }

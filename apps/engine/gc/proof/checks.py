@@ -385,7 +385,7 @@ CASES = {
     ),
     "the same tables, and an edit of another function that moves its frame": (
         lambda: (edit(SHADE, SHADE_HEAD, SHADE_HEAD + SHADE_TABLES), edit(JUMP, SLIP, SLIP.replace("mPosition.y", "getPosition().y"))),
-        lambda a: says(a, "the edit also changes slipFalling__6TMarioFv, and that change has no proof of its own"),
+        lambda a: says(a, FRAME),
         ["--function", LOAD_SHADE, "--tries", "100"],
     ),
     "the same tables with one other number": (
