@@ -1,5 +1,32 @@
+import { Schema } from "effect"
+
 export const efforts = ["low", "medium", "high", "xhigh", "max"] as const
 export type Effort = typeof efforts[number]
+
+export const laneSchema = Schema.Struct({
+  model: Schema.String.check(Schema.isPattern(/^\S+$/)),
+  workers: Schema.Int.check(Schema.isGreaterThan(0)),
+  effort: Schema.Literals(efforts)
+})
+export type WorkerLane = typeof laneSchema.Type
+
+export const normalizeLanes = (lanes: readonly WorkerLane[]) => {
+  if (!lanes.length) throw new Error("At least one worker lane is required.")
+  const seen = new Set<string>()
+  let total = 0
+  for (const lane of lanes) {
+    if (!/^\S+$/.test(lane.model) || !Number.isInteger(lane.workers) || lane.workers < 1)
+      throw new Error("Worker lanes need a non-empty model and a positive integer capacity.")
+    if (seen.has(lane.model)) throw new Error(`Worker lane ${lane.model} is duplicated.`)
+    seen.add(lane.model)
+    total += lane.workers
+  }
+  if (total > 128) throw new Error("Worker lanes cannot exceed 128 total workers.")
+  return lanes.map(lane => ({ ...lane }))
+}
+
+export const parseLanes = (raw: string): WorkerLane[] =>
+  normalizeLanes(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(laneSchema)))(raw))
 
 export type ModelConfig = {
   model: string

@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite"
 import { Type as T, type Static } from "typebox"
-import { efforts, type Effort } from "../model"
+import { efforts, parseLanes, type Effort } from "../model"
 import { type Catalog, key } from "./report"
 
 export const text = T.String({ minLength: 1, maxLength: 1000, pattern: "\\S" })
@@ -88,16 +88,21 @@ function resolveNames<T extends { unit: string; symbol: string }>(rows: T[], nam
 }
 
 export function add(db: Database, catalog: Catalog, args: {
-  names?: Names; filter?: Filter; count?: number; note?: string; budget_minutes?: number; effort?: Effort
+  names?: Names; filter?: Filter; count?: number; note?: string; budget_minutes?: number; effort?: Effort; model?: string
 }) {
   const { names, filter, count, budget_minutes, note } = args
   if (names ? filter || count : !filter || !count) throw new Error("Give names or give filter and count.")
   catalog.refresh()
   // Two leads selecting by the same filter must see each other's reservations.
   return db.transaction(() => {
-    const settings = db.query<{ model: string | null; thinking: Effort | null }, []>("SELECT model,thinking FROM lead_settings").get()!
-    const level = args.effort ?? settings.thinking ?? "high"
-    if (level === "max" && settings.model?.startsWith("gpt-"))
+    const settings = db.query<{ model: string | null; thinking: Effort | null; lanes: string | null }, []>(
+      "SELECT model,thinking,lanes FROM lead_settings").get()!
+    const lanes = settings.lanes ? parseLanes(settings.lanes) : undefined
+    const lane = args.model ? lanes?.find(candidate => candidate.model === args.model) : undefined
+    if (args.model && lanes && !lane) throw new Error(`Worker model ${args.model} is not configured in a lane.`)
+    const selectedModel = args.model ?? null
+    const level = args.effort ?? lane?.effort ?? settings.thinking ?? "high"
+    if (level === "max" && (selectedModel ?? settings.model)?.startsWith("gpt-"))
       throw new Error("Codex workers cannot use max effort. Choose xhigh or lower.")
     const rows = available(db, catalog, filter ?? {})
     const selected = names ? resolveNames(rows, names) : rows
@@ -106,9 +111,10 @@ export function add(db: Database, catalog: Catalog, args: {
       (note && !history.notes.has(normalize(note))))
     if ((names && eligible.length !== selected.length) || (selected.length && !eligible.length))
       throw new Error("A second try needs a new note or higher effort than every earlier try.")
-    const insert = db.query("INSERT INTO lead_target(unit,symbol,source,note,budget,effort) VALUES(?,?,?,?,?,?)")
+    const insert = db.query("INSERT INTO lead_target(unit,symbol,source,note,budget,effort,model) VALUES(?,?,?,?,?,?,?)")
     const batch = eligible.slice(0, count ?? names!.length)
-    for (const row of batch) insert.run(row.unit, row.symbol, row.source, note?.trim() ?? null, budget_minutes ?? null, args.effort ?? null)
+    for (const row of batch) insert.run(row.unit, row.symbol, row.source, note?.trim() ?? null, budget_minutes ?? null,
+      args.effort ?? (args.model ? lane?.effort ?? null : null), selectedModel)
     return { added: batch.length, ...(names && { skipped: names.length - batch.length }),
       ...(!batch.length && { hint: "Check open_targets for current names and available work." }) }
   }).immediate()

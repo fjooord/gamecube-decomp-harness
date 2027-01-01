@@ -6,7 +6,7 @@ import { scriptedFacts, type Script } from "./fake"
 import { requeueRepair, type Pending } from "./lead/run"
 import type { Block, Reply } from "./gateway"
 import { AgentHost, type Tool } from "./mcp"
-import type { ModelConfig } from "./model"
+import { contextFor, type ModelConfig } from "./model"
 import { workerPrompt, writeUp } from "./prompt"
 import { search } from "./search"
 import { targetArgs, type Job } from "./queue"
@@ -86,7 +86,8 @@ export const work = Effect.fn("engine.work")(function* (
   job: Job, id: string, journal: Journal, defaults: WorkerConfig, pauseQueue: (down: boolean) => void,
   script?: Script, scriptedReviewer?: Reviewer, scriptedSecond?: Reviewer
 ) {
-  const config = { ...defaults, thinking: job.effort ?? defaults.thinking }
+  const model = job.model ?? defaults.model
+  const config = { ...defaults, model, ...(job.model && { contextWindow: contextFor(model) }), thinking: job.effort ?? defaults.thinking }
   const host = yield* AgentHost
   if (config.imported?.repair && config.imported.extracted === undefined && !config.imported.support && !config.imported.settledJob)
     return yield* new WorkerError({ message: "A shared repair import needs support." })

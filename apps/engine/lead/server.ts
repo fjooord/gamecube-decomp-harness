@@ -8,12 +8,14 @@ import { Effect } from "effect"
 import { Type as T, type Static, type TSchema } from "typebox"
 import { Value } from "typebox/value"
 import { mcp, type Tool } from "../mcp"
+import { normalizeLanes, type WorkerLane } from "../model"
 import { Catalog } from "./report"
 import { followUps, job, signal, status } from "./summary"
 import { add, effort, filter, names, note, open, remove, text } from "./targets"
 
 const strict = { additionalProperties: false }
 const integer = (minimum: number, maximum = Number.MAX_SAFE_INTEGER) => T.Integer({ minimum, maximum })
+const laneModel = T.String({ minLength: 1, maxLength: 1000, pattern: "^\\S+$" })
 const page = { limit: T.Optional(integer(1, 25)), offset: T.Optional(integer(0)) }
 function tool<S extends TSchema>(name: string, description: string, inputSchema: S,
   execute: (args: Static<S>, abort: AbortSignal) => unknown): Tool {
@@ -49,12 +51,21 @@ export function leadTools(db: Database) {
       a => db.transaction(() => open(db, catalog, a.filter ?? {}, a.offset ?? 0, a.limit ?? 10))()),
     tool("add_targets", "Queue names or a filter with count and optional effort and budget_minutes. Retry with a new note or higher effort than all previous tries.",
       T.Object({ names: T.Optional(names), filter: T.Optional(filter), count: T.Optional(integer(1, 256)),
-        effort: T.Optional(effort), note: T.Optional(note), budget_minutes: T.Optional(T.Number({ exclusiveMinimum: 0, maximum: 1440 })) }, strict),
+        effort: T.Optional(effort), model: T.Optional(text), note: T.Optional(note), budget_minutes: T.Optional(T.Number({ exclusiveMinimum: 0, maximum: 1440 })) }, strict),
       a => add(db, catalog, a)),
+    tool("set_lanes", "Set model-aware worker lanes. Each lane has a model, a positive worker capacity and its default effort. Total capacity cannot exceed 128. Use set_workers with zero to drain while retaining the lanes.",
+      T.Object({ lanes: T.Array(T.Object({ model: laneModel, workers: integer(1, 128), effort }, strict), { minItems: 1, maxItems: 16 }) }, strict),
+      a => {
+        const lanes = normalizeLanes(a.lanes as WorkerLane[])
+        db.run("UPDATE lead_settings SET lanes=?,workers=?", [JSON.stringify(lanes), lanes.reduce((sum, lane) => sum + lane.workers, 0)])
+        return { lanes, workers: lanes.reduce((sum, lane) => sum + lane.workers, 0) }
+      }),
     tool("remove_targets", "Remove waiting functions by name. Use stop_job for running work.",
       T.Object({ names }, strict), a => remove(db, a.names)),
     tool("set_workers", "Change capacity from 0 to 128. Zero drains active jobs. Optionally set per_file to 1, 2 or 3. Free files go first. Lower limits let active jobs finish.",
       T.Object({ workers: integer(0, 128), per_file: T.Optional(integer(1, 3)) }, strict), a => {
+        const configured = db.query<{ lanes: string | null }, []>("SELECT lanes FROM lead_settings").get()?.lanes
+        if (a.workers > 0 && configured) throw new Error("Use set_lanes to change capacity while worker lanes are configured.")
         if (a.per_file === undefined) db.run("UPDATE lead_settings SET workers=?", [a.workers])
         else db.run("UPDATE lead_settings SET workers=?,per_file=?", [a.workers, a.per_file])
         return a

@@ -3,7 +3,7 @@ import { validRetry } from "../held-retry"
 import type { Database } from "bun:sqlite"
 import { Cause, Effect, Exit, type Fiber, Scope } from "effect"
 import type { Approval, Takeout } from "../jobs"
-import type { Effort, ModelConfig } from "../model"
+import { normalizeLanes, parseLanes, type Effort, type ModelConfig, type WorkerLane } from "../model"
 import type { Job } from "../queue"
 import { Catalog, key } from "./report"
 import { prepare, sameOwner } from "./schema"
@@ -11,12 +11,16 @@ import { started } from "../agent-home"
 import { Journal } from "../store"
 
 export type Pending = Job & { imported?: { patch: string; note: string; from: string; allow?: Approval; takeout?: Takeout; settledJob?: string; support?: string; fact?: string; repair?: boolean; code_right?: boolean; code_gain?: boolean; extracted?: boolean; factsRetry?: boolean; reviewRetry?: boolean } }
-type Reservation = Omit<Job, "note" | "retryOf" | "effort"> & {
+type Reservation = Omit<Job, "note" | "retryOf" | "effort" | "model"> & {
   effort: Effort | null
-  targetId: number; note: string | null; budget: number | null; imported: string | null; retryOf: string | null
+  model: string | null; targetId: number; note: string | null; budget: number | null; imported: string | null; retryOf: string | null
 }
-type Slot = { target: number; fiber: Fiber.Fiber<void> }
+type Slot = { target: number; model: string; fiber: Fiber.Fiber<void> }
 const workers = (db: Database) => db.query<{ workers: number }, []>("SELECT workers FROM lead_settings").get()!.workers
+const storedLanes = (db: Database) => {
+  const raw = db.query<{ lanes: string | null }, []>("SELECT lanes FROM lead_settings").get()?.lanes
+  return raw ? parseLanes(raw) : undefined
+}
 
 // The current job still owns its slot. Queue the same repair behind it once,
 // retaining its private support and approval across restarts.
@@ -95,24 +99,42 @@ function retrySwitched(db: Database, catalog: Catalog, requeueNudges: boolean) {
 
 // Only the engine claims work. Serialize claims with lead edits, not with
 // sandbox startup or cleanup. A target stays reserved until its fiber exits.
-function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
+function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>, configured?: readonly WorkerLane[]) {
   return db.transaction(() => {
     const places = workers(db)
     if (places <= busy.size) return
     let place = 1
     while (busy.has(place)) place++
+    const globalModel = db.query<{ model: string | null }, []>("SELECT model FROM lead_settings").get()?.model ?? ""
+    const activeByModel = new Map<string, number>()
+    for (const slot of busy.values()) activeByModel.set(slot.model, (activeByModel.get(slot.model) ?? 0) + 1)
+    const laneFor = (model: string | null) => {
+      if (!configured?.length) return { model: model ?? globalModel, effort: null as Effort | null }
+      const candidates = configured.filter(lane => (!model || lane.model === model) &&
+        (activeByModel.get(lane.model) ?? 0) < lane.workers)
+      const lane = candidates.sort((a, b) =>
+        (activeByModel.get(a.model) ?? 0) - (activeByModel.get(b.model) ?? 0) || a.model.localeCompare(b.model))[0]
+      return lane ? { model: lane.model, effort: lane.effort } : undefined
+    }
     for (;;) {
       // Finish audits first. Within each queue prefer idle files, then older targets.
-      const row = db.query<Reservation, []>(`
+      const rows = db.query<Reservation, []>(`
         WITH load AS (SELECT source,count(*) n FROM lead_target WHERE state='active' GROUP BY source)
-        SELECT id targetId,unit,symbol,q.source,note,budget,effort,imported,retry_of retryOf
+        SELECT id targetId,unit,symbol,q.source,note,budget,effort,model,imported,retry_of retryOf
         FROM lead_target q LEFT JOIN load USING(source)
         WHERE state='waiting' AND coalesce(load.n,0)<(SELECT per_file FROM lead_settings)
           AND NOT EXISTS (SELECT 1 FROM lead_target WHERE state='active' AND unit=q.unit AND symbol=q.symbol)
           AND (imported IS NULL OR (SELECT count(*) FROM lead_target WHERE state='active' AND imported IS NOT NULL)<4)
-        ORDER BY imported->>'$.settledJob' IS NULL, imported IS NULL, load.n, id LIMIT 1`).get()
-      if (!row) return
-      const { targetId, budget, effort, note, imported, retryOf, ...target } = row
+        ORDER BY imported->>'$.settledJob' IS NULL, imported IS NULL, load.n, id LIMIT 64`).all()
+      if (!rows.length) return
+      let row: Reservation | undefined
+      let assignment: { model: string; effort: Effort | null } | undefined
+      for (const candidate of rows) {
+        const selected = laneFor(candidate.model)
+        if (selected) { row = candidate; assignment = selected; break }
+      }
+      if (!row || !assignment) return
+      const { targetId, budget, effort, model, note, imported, retryOf, ...target } = row
       const incoming = imported && JSON.parse(imported)
       if (incoming?.reviewRetry ? !validRetry(db, row) : isHeld(db, target)) {
         db.run("UPDATE lead_target SET state='obsolete' WHERE id=?", [targetId])
@@ -124,20 +146,25 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
         db.run("UPDATE lead_target SET state=? WHERE id=?", [exact ? "done" : "obsolete", targetId])
         continue
       }
-      db.run("UPDATE lead_target SET state='active' WHERE id=?", [targetId])
+      const assignedEffort = effort ?? assignment.effort
+      db.run("UPDATE lead_target SET state='active',model=coalesce(model,?),effort=coalesce(effort,?) WHERE id=?",
+        [assignment.model, assignedEffort, targetId])
       const waiting = db.query<{ n: number }, []>("SELECT count(*) n FROM lead_target WHERE state='waiting'").get()!.n
-      return { job: { ...target, targetId, ...(effort && { effort }), ...(note && { note }), ...(budget && { budget_minutes: budget }),
+      return { job: { ...target, targetId, model: model ?? assignment.model, ...(assignedEffort && { effort: assignedEffort }), ...(note && { note }), ...(budget && { budget_minutes: budget }),
           ...(retryOf && { retryOf }), ...(imported && { imported: incoming }) },
-        place, places, waiting }
+        place, places, waiting, model: assignment.model }
     }
   }).immediate()
 }
 
 export const runContinuously = <R>(db: Database, game: string, initial: number | undefined,
   run: (job: Pending, unavailable: (down: boolean) => void, place: number, waiting: number, places: number) => Effect.Effect<void, never, R>,
-  scripted = false, requeueNudges = false, config?: Pick<ModelConfig, "model" | "thinking">
+  scripted = false, requeueNudges = false,
+  config?: Pick<ModelConfig, "model" | "thinking"> & { lanes?: readonly WorkerLane[] }
 ) => Effect.gen(function* () {
   const catalog = yield* Effect.try(() => new Catalog(db, game))
+  const requestedLanes = config?.lanes && normalizeLanes(config.lanes)
+  let configuredLanes: readonly WorkerLane[] | undefined
   yield* Effect.try(() => {
     catalog.refresh()
     prepare(db, game)
@@ -161,8 +188,12 @@ export const runContinuously = <R>(db: Database, game: string, initial: number |
       retrySwitched(db, catalog, requeueNudges)
       if (db.query("SELECT 1 FROM lead_target,lead_settings WHERE state='waiting' AND imported IS NOT NULL AND scripted!=?").get(+scripted))
         throw new Error("Restart with the same --fake setting to finish queued imports.")
-      db.run("UPDATE lead_settings SET owner=?, owner_start=?, workers=coalesce(?,workers), scripted=?, model=?, thinking=?",
-        [process.pid, process.platform === "linux" ? started(process.pid) : null, initial ?? null, +scripted, config?.model ?? null, config?.thinking ?? "high"])
+      configuredLanes = requestedLanes ?? storedLanes(db)
+      const capacity = requestedLanes?.reduce((sum, lane) => sum + lane.workers, 0)
+      db.run("UPDATE lead_settings SET owner=?, owner_start=?, workers=coalesce(?,workers), scripted=?, model=?, thinking=?, lanes=coalesce(?,lanes)",
+        [process.pid, process.platform === "linux" ? started(process.pid) : null,
+          capacity ?? initial ?? null, +scripted, config?.model ?? null, config?.thinking ?? "high",
+          requestedLanes ? JSON.stringify(requestedLanes) : null])
     }).immediate()
   })
   yield* Effect.addFinalizer(() => Effect.sync(() => db.run("UPDATE lead_settings SET owner=NULL,owner_start=NULL")))
@@ -192,13 +223,14 @@ export const runContinuously = <R>(db: Database, game: string, initial: number |
     }
     if (!paused.size && busy.size < workers(db) && db.query("SELECT 1 FROM lead_target WHERE state='waiting'").get()) {
       yield* Effect.try(() => catalog.refresh()).pipe(Effect.retry({ times: 5, delay: 200 }))
+      configuredLanes = storedLanes(db)
       while (!paused.size) {
-        const next = claim(db, catalog, busy)
+        const next = claim(db, catalog, busy, configuredLanes)
         if (!next) break
-        const { job, place, places, waiting } = next
+        const { job, place, places, waiting, model } = next
         const unavailable = (down: boolean) => { if (down) paused.add(place); else paused.delete(place) }
         const fiber = yield* Effect.forkIn(run(job, unavailable, place, waiting, places), pool, { startImmediately: true })
-        busy.set(place, { target: job.targetId, fiber })
+        busy.set(place, { target: job.targetId, model, fiber })
       }
     }
     yield* Effect.sleep(200)

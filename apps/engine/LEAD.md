@@ -14,6 +14,20 @@ Each worker starts from the latest accepted game. The engine publishes the whole
 To change the prepared folder, follow [the switch procedure](README.md#switch-a-persistent-journal-to-the-shared-game).
 Use an empty verdict list to keep all decisions. The baseline revision and report must match.
 
+## Split model lanes
+
+Use one engine process for mixed models. `ENGINE_LANES` is a JSON array with a model, capacity and default effort for each lane.
+The engine assigns untagged targets to any lane with free capacity and saves the assignment on the target. A target with `model` set stays on that lane.
+The total lane capacity cannot exceed 128. The worker effort applies only to the worker lane. The independent reviewers keep their configured model and effort.
+
+```sh
+ENGINE_LANES='[{"model":"gpt-6.3-astra","workers":30,"effort":"high"},{"model":"claude-opus-5-6","workers":20,"effort":"xhigh"}]' \
+  ENGINE_GAME="$PWD/game" bun apps/engine/launch.ts run --db run.sqlite
+```
+
+The lead MCP has `set_lanes` for a live change. Use `set_workers` with `{"workers":0}` to drain active jobs while retaining the lane configuration.
+Positive `set_workers` changes are rejected when lanes are configured. Use `set_lanes` instead.
+
 ## Choose the worker backend
 
 The launcher uses private Daytona workers by default. It loads the SDK from the host's cloud sandbox skill and reads the credential from envsync.
