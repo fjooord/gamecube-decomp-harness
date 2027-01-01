@@ -4,8 +4,8 @@ import { basename, dirname, join } from "node:path"
 import { Context, Effect, Layer } from "effect"
 import type { Job } from "./queue"
 import { finishHeldReview } from "./held-retry"
+import { LibraryIndex, libraryTables, type LibraryTable } from "./library"
 
-type Entry = "lesson" | "fact" | "link" | "follow_up"
 type Test = { id: string; score: number | null; ms: number; error: string | null; error_kind?: string | null; edits?: unknown }
 type Usage = { input: number; output: number; cacheRead: number; cacheWrite: number }
 export type Tokens = { new_input: number; cached_input: number; output: number }
@@ -22,7 +22,6 @@ function errorKind(test: { error_kind?: string | null; error?: string }) {
 }
 type Row = Job & { id: string; status: string; started: number; ended: number | null }
 type Event = { at: number; kind: string; data: string; tokens: number }
-const tables: Entry[] = ["lesson", "fact", "link", "follow_up"]
 // A nudge may have no saved check. The latest review also includes audits.
 export const reviewClass = "(SELECT data->>'$.class' FROM event e WHERE e.job=id AND e.kind='review' ORDER BY e.rowid DESC LIMIT 1)"
 // Count the current publication once, even if audits replayed it or later withdrew it.
@@ -51,6 +50,7 @@ export const auditHistory = `SELECT j.result->>'$.check.takeout.reason' AS audit
 
 export class Journal {
   readonly db: Database
+  private libraryIndex: LibraryIndex | undefined
 
   constructor(path: string | Database, readOnly = false) {
     if (typeof path !== "string") { this.db = path; return }
@@ -80,7 +80,7 @@ export class Journal {
         WHERE kind='import' AND data->>'$.triesLog' IS NOT NULL;
       CREATE INDEX IF NOT EXISTS searches ON event(job) WHERE kind='search';
       CREATE INDEX IF NOT EXISTS tests ON test(job);`)
-    for (const table of tables) db.run(`CREATE TABLE IF NOT EXISTS ${table} (
+    for (const table of libraryTables) db.run(`CREATE TABLE IF NOT EXISTS ${table} (
       job TEXT REFERENCES job, at INTEGER, data TEXT)`)
   }
 
@@ -230,7 +230,7 @@ export class Journal {
       WHERE result->>'$.origin'='search' AND result->>'$.check.integrated' IS NOT NULL`).get()!.n
   }
 
-  save(job: string, table: Entry, data: object) {
+  save(job: string, table: LibraryTable, data: object) {
     const refuse = (reason: string) => ({ status: "refused", reason, id: null, fix: null, current: null })
     if (table === "lesson" && "test_ids" in data && Array.isArray(data.test_ids) &&
       data.test_ids.some(id => this.patch(job, id) === undefined)) return refuse("Use test IDs from this job.")
@@ -243,16 +243,7 @@ export class Journal {
   }
 
   library(query: string) {
-    return tables.flatMap(table => {
-      // Facts are append-only. Select the latest version *before* filtering by text.
-      const latest = table === "fact" ? `AND json_extract(data,'$.op')='write' AND e.rowid IN
-        (SELECT max(rowid) FROM fact GROUP BY json_extract(data,'$.subject'), json_extract(data,'$.type'))` : ""
-      const rows = this.db.query<{ id: number; symbol: string; data: string }, [string]>(
-        `SELECT e.rowid AS id, symbol, data FROM ${table} e JOIN job j ON e.job=j.id
-        WHERE instr(lower(symbol || ' ' || source || ' ' || data),lower(?))>0 ${latest}
-        ORDER BY e.rowid DESC LIMIT 10`).all(query)
-      return rows.map(row => ({ id: `${table}-${row.id}`, symbol: row.symbol, ...JSON.parse(row.data), origin: "made in this run" }))
-    })
+    return (this.libraryIndex ??= new LibraryIndex(this.db)).search(query)
   }
 
   usage(id: string): Tokens {

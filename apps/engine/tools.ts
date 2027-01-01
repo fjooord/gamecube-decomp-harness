@@ -11,6 +11,7 @@ import { reviewPair, sameEdits } from "./pair"
 import { frameParts, measuredParts } from "./frame-parts"
 import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
+import type { Related } from "./related"
 import type { SharedGame } from "./measure"
 import { annotate, summarize } from "./measure/origin"
 import { assessRepair, codeGains, countGains, differentFalls, allRepaired, repairedFacts } from "./repair"
@@ -196,6 +197,7 @@ function confirmed(box: Sandbox, args: string[], target: string[], options: Chec
 }
 
 type CheckOptions = {
+  related?: Related
   second: Reviewer
   settlement?: { job: string; patch: string; reason: string }
   shared?: Pick<SharedGame, "latest" | "integrate" | "origin">
@@ -479,6 +481,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     }
   })
 
+  const related = options.related
   const customTools = [
     tool("coding", "read", "Read lines from a file.", T.Object({
       path: text, start: T.Optional(T.Integer({ minimum: 1 })), lines: T.Optional(T.Integer({ minimum: 1 }))
@@ -501,6 +504,15 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       () => box.exec(["/opt/gc/draft", ...target])),
     tool("coding", "why", "Say which choice of the compiler makes the current code differ, and what kind of edit changes it.", T.Object({}),
       () => box.gc(["why", ...target])),
+    ...related ? [tool("coding", "related",
+      "Find direct callers, callees and matched examples sharing an inline in the pinned source. Use {} for this target or give both unit and symbol.",
+      T.Object({ unit: T.Optional(T.String({ minLength: 1, maxLength: 512 })),
+        symbol: T.Optional(T.String({ minLength: 1, maxLength: 1024 })) }, { additionalProperties: false }),
+      ({ unit, symbol }) => {
+        if (!!unit !== !!symbol) return Effect.succeed("Give both unit and symbol or neither.")
+        return Effect.try(() => related(unit && symbol ? { unit, symbol } : job))
+          .pipe(Effect.catch(() => Effect.succeed({ error: "Related evidence is unavailable for this function." })))
+      })] : [],
     tool("coding", "test_variants", "Test one idea with literal text edits against the current tree. Each result.id is a test ID.", batch, tests),
     ...state.features?.accessor ? [tool("coding", "test_accessor",
       "Test an existing getter or setter across the game without editing files. Give member Class::field or a global, and accessor name without parentheses.",
@@ -512,7 +524,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     tool("coding", "finish", "Check a match or finish when out of ideas.", T.Object({
       reason: text, out_of_ideas: T.Optional(T.Boolean())
     }), ({ reason, out_of_ideas }) => checkFinish(reason, out_of_ideas)),
-    tool("both", "library", "Look up evidence by symbol, file or text.", T.Object({ query: text }),
+    tool("both", "library", "Search this run's evidence by record ID, symbol, file or text. If a phrase misses, all terms must occur in one record.",
+      T.Object({ query: T.String({ minLength: 1, maxLength: 2048 }) }),
       ({ query }) => Effect.sync(() => journal.library(query))),
     tool("writing", "save_lesson", "Save a lesson with test IDs from this job.", lesson,
       data => Effect.sync(() => journal.save(id, "lesson", data))),

@@ -37,7 +37,23 @@ The engine removes the temporary home after write-up or interruption.
 If the engine dies, the kernel kills its CLIs. At startup, the engine checks each home's owner PID
 and process start time. It removes abandoned homes that belong to the current user.
 
-The engine serializes tool calls per conversation. Workers see 16 tools throughout the job.
+The engine serializes tool calls per conversation. Workers see 16 standard tools and up to two optional tools.
+With a valid code index, coding workers can call `related({})` for the target or supply both `unit` and `symbol`.
+It shows up to four direct callers and four callees from the original objects.
+It also shows up to three shared inlines with two matched examples each.
+Source locations and inline observations come from the pinned build in `build/gc-base/people`.
+Indirect calls, ambiguous targets and worker edits are outside this index. Check a shared edit with the normal build.
+
+Game preparation builds `<game>.related.sqlite` beside the game. To index an existing clean prepared game,
+run `IMAGE=gc-worker apps/engine/image/related.sh "$ENGINE_GAME"` before starting the engine.
+The host checks the pinned revision and report hash at startup. A missing or stale index disables only `related`.
+
+Use `library({query})` in either phase for this journal's lessons, facts, links and follow-ups.
+It looks up record IDs directly, ranks exact symbols and paths first, then favors evidence and tests that scored 100.
+A test score alone does not establish that reviewers accepted the edit.
+If no literal phrase matches, all terms must occur in one record. Search by an omitted ID for more detail.
+Replies fit in 8,000 characters. A cleared or replaced fact stays in history and disappears from search.
+
 Images with `/opt/gc/accessor` also offer `test_accessor`. Give it a member such as `TPoint::mValue`
 or a global name, and an existing getter or setter name without parentheses.
 It compares uses across the game in a disposable copy, records one test and stops after 300 seconds.
