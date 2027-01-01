@@ -19,6 +19,7 @@ import type { Journal } from "./store"
 import { tools, type Check, type Progress } from "./tools"
 import { importLog, logArgs, logDirectory } from "./tries"
 import { repairSearch } from "./repair"
+import type { Related } from "./related"
 
 export class WorkerError extends Data.TaggedError("WorkerError")<{ message: string; cause?: unknown }> {}
 
@@ -69,6 +70,7 @@ function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool
 }
 
 export type WorkerConfig = SandboxConfig & ModelConfig & {
+  related?: Related
   search?: boolean
   factsTool?: string
   batchRetry?: (job: Pending) => void
@@ -264,6 +266,7 @@ export const work = Effect.fn("engine.work")(function* (
     })
   const { customTools, reviewTools, checkFinish, checkGain } = tools(job, id, journal, box, state, reviewer, unavailable, {
     second,
+    ...(config.related && { related: config.related }),
     sourceReview: !!base && support.includes("--source-review") && !config.imported?.repair && !config.imported?.allow &&
       !config.imported?.code_right && !config.imported?.code_gain,
     ...(config.imported?.settledJob && { settlement: { job: config.imported.settledJob,

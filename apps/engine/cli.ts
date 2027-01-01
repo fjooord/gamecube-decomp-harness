@@ -17,6 +17,7 @@ import { prepare, writerLock } from "./lead/schema"
 import { enqueueImports, runContinuously, type Pending } from "./lead/run"
 import { serveLead } from "./lead/server"
 import { queue } from "./queue"
+import { relatedForGame } from "./related"
 import { defaultReviewer } from "./review"
 import { sweep } from "./sandbox"
 import { formatTokens, Store } from "./store"
@@ -116,7 +117,9 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
     const laneConfig = yield* Config.String("ENGINE_LANES").pipe(Config.withDefault(""))
     const lanes = laneConfig.trim() ? yield* Effect.try(() => parseLanes(laneConfig)) : undefined
     const retries: Pending[] = []
+    const related = game && command === "run" ? yield* relatedForGame(game) : undefined
     const config = {
+      ...(related && { related: related.lookup }),
       ...(pending && { batchRetry: (job: Pending) => retries.push(job) }),
       factsTool: yield* Config.String("ENGINE_REVIEW_FACTS").pipe(Config.withDefault("./facts-tool")),
       search: yield* Config.Boolean("ENGINE_SEARCH").pipe(Config.withDefault(true)),

@@ -40,8 +40,8 @@ WORD = re.compile(r"[A-Za-z_]\w{2,}")
 
 # ---- Instructions
 
-def functions_of(obj):
-    """name -> (words, {index: what its relocation names})"""
+def functions_of(obj, *, call_graph=False):
+    """name -> (words, {index: what its relocation names}). For calls, retain the ELF bindings too."""
     b = Path(obj).read_bytes()
     table, count = struct.unpack(">I", b[32:36])[0], struct.unpack(">H", b[48:50])[0]
     sections = [struct.unpack(">10I", b[table + 40 * i:table + 40 * i + 40]) for i in range(count)]
@@ -55,14 +55,25 @@ def functions_of(obj):
             for i in range(s[4], s[4] + s[5], 12):
                 at, info, more = struct.unpack(">IIi", b[i:i + 12])
                 target = symbols[info >> 8]
-                relocations[s[7]][at & ~3] = (name(target[0]) or target[5], more)
-    out = {}
+                label = name(target[0]) or target[5]
+                if call_graph:
+                    binding = target[3] >> 4
+                    if info & 255 != 10 or binding not in (0, 1, 2):  # R_PPC_REL24
+                        continue
+                    if binding == 0 and (target[3] & 15 != 2 or not 0 < target[5] < count):
+                        continue  # A local call needs a defined function in this object.
+                    label = (label, binding)
+                relocations[s[7]][at & ~3] = (label, more)
+    out, bindings = {}, {}
     for at, value, size, info, _, section in symbols:
         if info & 15 == 2 and size and 0 < section < count:
             start = sections[section][4] + value
             words = struct.unpack(f">{size // 4}I", b[start:start + size // 4 * 4])
-            out[name(at)] = words, {(o - value) // 4: t for o, t in relocations[section].items() if value <= o < value + size}
-    return out
+            label = name(at)
+            if call_graph:
+                bindings[label] = info >> 4 if label not in out else None
+            out[label] = words, {(o - value) // 4: t for o, t in relocations[section].items() if value <= o < value + size}
+    return (out, bindings) if call_graph else out
 
 
 def constant(v):

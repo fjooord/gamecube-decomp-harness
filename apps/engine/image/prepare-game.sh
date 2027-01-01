@@ -30,6 +30,7 @@ podman run --rm -v "$out:/work" "$image" sh -euc '
   python3 /opt/gc/like.py build
   test -z "$(git status --porcelain)"
 '
+IMAGE="$image" "$(dirname "$0")/related.sh" "$out"
 cat <<END
 $out: $(cat "$out/build/gc-base/revision")
 
