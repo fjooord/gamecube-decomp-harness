@@ -57,6 +57,78 @@ test("a legacy checker cannot start a worker, even if it knows --parts", async (
   } finally { j.db.close() }
 })
 
+const stubbed = {
+  ...config, model: "gpt-coder", open: () => Effect.succeed({
+    name: "stub", exec: () => Effect.succeed("--parts parts_measured"),
+    gc: (args: string[]) => Effect.succeed(args[0] === "check"
+      ? JSON.stringify({ status: "nothing", reasons: [], parts_measured: true, frame_parts: [], score_before: 90, score_after: 90, patch: "" })
+      : JSON.stringify({ ...job, function: job.symbol, score: 90, rows: [] }))
+  })
+}
+
+async function handedOver(options: Partial<WorkerConfig>, coding: Script) {
+  const j = new Journal(":memory:")
+  try {
+    const id = j.start(job)
+    const test = j.test(id, "Use the getter", "Fewer wrong rows", null, { id: "getter", score: 91, error: null, ms: 1 })
+    const result = await Effect.runPromise(work(job, id, j, { ...stubbed, ...options }, () => {}, coding)
+      .pipe(Effect.provide(AgentHost.layer)))
+    const rows = j.db.query<{ kind: string; data: string }, []>("SELECT kind,data FROM event ORDER BY rowid").all()
+    const events = (kind: string) => rows.filter(row => row.kind === kind).map(row => JSON.parse(row.data))
+    return { test, result, events, lessons: j.export(id)!.lessons, model: j.export(id)!.job.model }
+  } finally { j.db.close() }
+}
+const giveUp = call("finish", { reason: "The getter changed the order.", out_of_ideas: true })
+const lesson = call("save_lesson", { test_ids: "$tests", observation: "The getter moves one row.", reusable_when: "Own fields" })
+
+test("another model writes the notes in its own session, from the job record alone", async () => {
+  const { test, result, events, lessons, model } = await handedOver(
+    { writeUpModel: "claude-opus-5-6", writeUpScript: [lesson, done()] },
+    [{ text: "SECRET CODING THOUGHT" }, giveUp, { error: "The coding model must not write notes" }])
+  expect(result.status).toBe("nothing")
+  expect(events("write-up-error")).toEqual([])
+  expect(lessons).toMatchObject([{ test_ids: [test] }])
+  expect(events("writer")).toMatchObject([{ model: "claude-opus-5-6", thinking: "high", contextWindow: 1000000 }])
+  // The job still belongs to the model that coded it.
+  expect(model.model).toBe("gpt-coder")
+  const messages = events("message")
+  const start = messages.findIndex(m => m.role === "user" && m.content[0].text.includes("Job record: "))
+  const brief = messages[start].content[0].text
+  for (const part of ["Coding is over.", test, "Use the getter", "The getter changed the order.", '"symbol":"demo"']) expect(brief).toContain(part)
+  expect(brief).not.toContain("SECRET CODING THOUGHT")
+  expect(new Set(messages.slice(0, start).filter(m => m.role === "assistant").map(m => m.model))).toEqual(new Set(["gpt-coder"]))
+  expect(new Set(messages.slice(start).filter(m => m.role === "assistant").map(m => m.model))).toEqual(new Set(["claude-opus-5-6"]))
+})
+
+test("the writer gets library tools only", async () => {
+  for (const name of ["bash", "edit", "finish", "test_variants"]) {
+    const { result, events } = await handedOver({ writeUpModel: "claude-opus-5-6", writeUpScript: [call(name, {}), done()] }, [giveUp, done()])
+    expect(result.status).toBe("nothing")
+    expect(events("write-up-error")).toHaveLength(1)
+    expect(events("call").map(c => c.toolName)).toEqual(["finish"])
+  }
+})
+
+test("a refused or hung writer keeps the coding result and never falls back to the coder", async () => {
+  for (const [writeUpScript, writeUpMs] of [[[{ error: "400 Request blocked." }], 5000], [[{ waitMs: 1800 }], 150]] as [Script, number][]) {
+    const { result, events, lessons } = await handedOver({ writeUpModel: "claude-opus-5-6", writeUpScript, writeUpMs }, [giveUp, lesson, done()])
+    expect(result.status).toBe("nothing")
+    expect(events("write-up-error")).toHaveLength(1)
+    expect(lessons).toEqual([])
+  }
+})
+
+test("a worker writes its own notes when it is the write-up model or none is set", async () => {
+  for (const options of [{}, { model: "claude-opus-5-6", writeUpModel: "claude-opus-5-6", writeUpScript: [{ error: "No second session" }] }]) {
+    const { events, lessons } = await handedOver(options, [giveUp, call("request_follow_up", {
+      subject: { entity_locator: "demo" }, why: "Same session" }), done()])
+    expect(events("writer")).toEqual([])
+    expect(events("write-up-error")).toEqual([])
+    expect(lessons).toEqual([])
+    expect(events("call").map(c => c.toolName)).toEqual(["finish", "request_follow_up"])
+  }
+})
+
 test("image capabilities control accessor tests, prompt and cumulative check tries across jobs", async () => {
   const j = new Journal(":memory:")
   try {

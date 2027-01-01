@@ -7,7 +7,7 @@ import { requeueRepair, type Pending } from "./lead/run"
 import type { Block, Reply } from "./gateway"
 import { AgentHost, type Tool } from "./mcp"
 import { contextFor, type ModelConfig } from "./model"
-import { workerPrompt, writeUp } from "./prompt"
+import { handOver, workerPrompt, writerPrompt, writeUp } from "./prompt"
 import { search } from "./search"
 import { targetArgs, type Job } from "./queue"
 import { defaultReviewer, diffRows, reviewPrompt, reviewerEffort, type Reviewer } from "./review"
@@ -23,12 +23,16 @@ import { repairSearch } from "./repair"
 export class WorkerError extends Data.TaggedError("WorkerError")<{ message: string; cause?: unknown }> {}
 
 function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool[], system: string) {
-  const pending: Array<Extract<Block, { type: "toolCall" }>> = []
   journal.event(id, "system", system)
   journal.event(id, "model", { model: config.model, thinking: config.thinking, contextWindow: config.contextWindow })
   journal.event(id, "message", { role: "system", content: system, timestamp: Date.now(),
     sections: { preamble: system, cwd: "/work" },
     toolsAdded: tools.map(({ name, description, inputSchema }) => ({ name, description, parameters: inputSchema })) })
+  return transcript(journal, id, config)
+}
+
+function transcript(journal: Journal, id: string, config: ModelConfig) {
+  const pending: Array<Extract<Block, { type: "toolCall" }>> = []
   return {
     user(text: string) {
       pending.length = 0
@@ -74,10 +78,14 @@ export type WorkerConfig = SandboxConfig & ModelConfig & {
   batchRetry?: (job: Pending) => void
   factsClock?: (busy: boolean) => void
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
+  // Another model for the library notes. It gets its own session and the
+  // job record, never the coding conversation.
+  writeUpModel?: string; writeUpScript?: Script
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
   imported?: { patch: string; note: string; from?: string; fact?: string; allow?: Approval; takeout?: Takeout; support?: string; repair?: boolean; code_right?: boolean; code_gain?: boolean; extracted?: boolean; factsRetry?: boolean; settledJob?: string; reviewFrames?: boolean; reviewRetry?: boolean }
 }
+const libraryTools = ["library", "save_lesson", "set_fact", "link_subjects", "request_follow_up"]
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
 }), [Schema.Record(Schema.String, Schema.Unknown)])
@@ -331,13 +339,13 @@ export const work = Effect.fn("engine.work")(function* (
     catch: cause => new WorkerError({ message: "Cannot open CLI session", cause })
   }), session => Effect.promise(session.close))
   const log = observe(journal, id, config, customTools, system)
-  const prompt = (text: string) => Effect.gen(function* () {
+  const converse = (cli: typeof session, log: ReturnType<typeof transcript>, offered: Tool[]) => (text: string) => Effect.gen(function* () {
     log.user(text)
     // Effect interrupts the wait immediately. Join the aborted child and all
     // in-flight tool callbacks before changing phase or closing the sandbox.
     const control = new AbortController()
-    const running = session.turn(text, {
-      tools: customTools, execute: async (tool, args, signal) => {
+    const running = cli.turn(text, {
+      tools: offered, execute: async (tool, args, signal) => {
         const result = await log.execute(tool, args, signal)
         if (stoppedForHold()) control.abort()
         return result
@@ -359,6 +367,7 @@ export const work = Effect.fn("engine.work")(function* (
       unavailable(false)
     })))
   })
+  const prompt = converse(session, log, customTools)
 
   const earlier = journal.earlier(job)
   const initial = `Match ${job.symbol} in ${job.source}.
@@ -457,7 +466,20 @@ Already tried: ${JSON.stringify(history)}${earlier && earlier.score > first.scor
     : state.stop === "nothing" ? `No gain over ${first.score}%.`
     : `${state.stop === "context" ? "Context" : "Time"} limit reached. No accepted patch. ${state.check?.reasons.join(" ") ?? ""}`
   journal.event(id, "write-up", outcome)
-  const written = yield* prompt(writeUp(outcome)).pipe(Effect.timeout(config.writeUpMs ?? 300000), Effect.result)
+  const writerModel = config.writeUpModel
+  const written = yield* (!writerModel || writerModel === config.model || (script && !config.writeUpScript)
+    ? prompt(writeUp(outcome))
+    : Effect.gen(function* () {
+      const writer = { model: writerModel, thinking: reviewerEffort(writerModel), contextWindow: contextFor(writerModel) }
+      const notes = yield* Effect.acquireRelease(Effect.tryPromise({
+        try: () => conversation(host, { ...writer, prompt: writerPrompt, ...(config.writeUpScript && { script: config.writeUpScript }) }),
+        catch: cause => new WorkerError({ message: "Cannot open write-up session", cause })
+      }), notes => Effect.promise(notes.close))
+      journal.event(id, "writer", { ...writer, prompt: writerPrompt })
+      const library = customTools.filter(tool => libraryTools.includes(tool.name))
+      return yield* converse(notes, transcript(journal, id, writer), library)(
+        handOver(outcome, { unit: job.unit, symbol: job.symbol, source: job.source, ...journal.record(id) }))
+    }).pipe(Effect.scoped)).pipe(Effect.timeout(config.writeUpMs ?? 300000), Effect.result)
   if (written._tag === "Failure")
     journal.event(id, "write-up-error", written.failure._tag === "TimeoutError" ? "Write-up timed out." : written.failure.message)
   return { status: clue ? "clue" : state.best ? "passed" : state.stop, stoppedBy: state.stop,

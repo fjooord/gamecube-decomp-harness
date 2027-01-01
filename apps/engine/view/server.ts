@@ -1,7 +1,7 @@
 import { existsSync, statSync } from "node:fs"
 import { Journal } from "../store"
 import { precedentGuide, reviewPrompt } from "../review"
-import { workerPrompt, writeUp } from "../prompt"
+import { handOver, workerPrompt, writerPrompt, writeUp } from "../prompt"
 import { localFontResponse } from "../../server/src/infrastructure/http/local-fonts"
 import { Effect } from "effect"
 import { anchor } from "../measure/history"
@@ -11,7 +11,8 @@ import { Reader } from "./reader"
 
 // An existing recording always shows the prompt actually sent to its workers.
 export const agentPrompts = (recorded?: string, reviewer = reviewPrompt) =>
-  [recorded ?? workerPrompt({ accessor: true, tries: true }), writeUp("<outcome>"),
+  [recorded ?? workerPrompt({ accessor: true, tries: true }), writeUp("<outcome>") +
+    "\n\nWhen ENGINE_WRITE_UP_MODEL names another model, it starts a new session\n" + writerPrompt + "\n\n" + handOver("<outcome>", "<record>"),
     reviewer + "\n\nWhen the input includes facts.edits.rows[].precedents\n" + precedentGuide]
 
 // The judge can finish without writing a worker event. Check its flag on each poll.

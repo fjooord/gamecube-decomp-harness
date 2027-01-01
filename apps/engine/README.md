@@ -82,6 +82,9 @@ A jobs file is a JSON array. Each job needs `symbol`, `unit` and repository-rela
 Set `budget_minutes` per job to change the 30-minute coding budget.
 The lead can set `effort` in `add_targets` to `low`, `medium`, `high`, `xhigh` or Claude-only `max`, defaulting to `ENGINE_THINKING`.
 For mixed worker models, set `ENGINE_LANES` to a JSON array of `{model,workers,effort}` entries. The lead can also change it with `set_lanes`. Untagged targets use the lane with available capacity, while `add_targets` accepts an optional `model` to pin a target to one lane.
+Set `ENGINE_WRITE_UP_MODEL` to have one model write the library notes of every job. A job coded by another model then ends its
+coding session, and the named model starts a new one. It gets the library tools and the recorded tests, checks and reviews, never the coding conversation.
+Without the setting, each worker writes its own notes. A failed write-up never changes the checked result.
 Use `open_targets` with `{"filter":{"min_wrong":3,"sort":"hardest"}}` to see estimated wrong instructions and `highestEffort`.
 A retry needs a new note or effort above every previous try, for example `{"names":["update"],"effort":"max","budget_minutes":60}`.
 The engine renews the Daytona cleanup timer during work and gateway pauses.

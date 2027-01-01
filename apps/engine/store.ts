@@ -149,6 +149,31 @@ export class Journal {
     return id
   }
 
+  // Everything another session needs to write this job's library notes.
+  // The coding conversation stays out. Cap old tests, never the test IDs kept.
+  record(id: string) {
+    const events = (kind: string) => this.db.query<{ data: string }, [string, string]>(
+      "SELECT data FROM event WHERE job=? AND kind=? ORDER BY rowid").all(id, kind).map(row => JSON.parse(row.data))
+    const rows = this.db.query<{ id: string; idea: string; expect: string; variant: string; score: number | null; error: string | null }, [string]>(`
+      SELECT id,idea,expect,variant,score,substr(result->>'$.error',1,200) error
+      FROM test WHERE job=? ORDER BY rowid DESC LIMIT 120`).all(id).reverse()
+    const ideas = new Map<string, { idea: string; expect: string; tests: object[] }>()
+    for (const { idea, expect, error, ...test } of rows) {
+      const name = JSON.stringify([idea, expect])
+      const entry = ideas.get(name) ?? { idea, expect, tests: [] }
+      entry.tests.push({ ...test, ...(error && { error }) })
+      ideas.set(name, entry)
+    }
+    const check = events("check").at(-1)
+    return {
+      initial: events("initial").at(-1)?.score, ideas: [...ideas.values()],
+      finish: events("call").filter(call => call.toolName === "finish").slice(-3).map(call => call.args?.reason),
+      reviews: events("review").slice(-3).map(({ verdict, why, hint }) => ({ verdict, why, hint })),
+      ...(check && { check: { status: check.status, reasons: check.reasons, score_before: check.score_before,
+        score_after: check.score_after, patch: check.patch?.slice(0, 12000) } })
+    }
+  }
+
   tries({ unit, symbol }: Job) {
     return this.db.query<{ n: number }, [string, string]>(`
       SELECT count(*) n FROM test WHERE job IN (

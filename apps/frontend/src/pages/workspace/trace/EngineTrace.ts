@@ -216,6 +216,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       case "review-retry": return row(kind === "retry" ? "Model gateway retry" : "Review gateway retry",
         "Attempt " + d.attempt + (d.ms ? " · " + d.ms + " ms" : ""), "text-warn");
       case "write-up": return row("Write-up", text(raw));
+      case "writer": return row("Write-up by " + text(d.model), "New session with the job record");
       case "write-up-error": return row("Write-up failed", text(raw, data), "text-down");
       case "error": return row("Error", text(raw, data), "text-down");
       case "closed": return withdrawn ? row("Job finished before withdrawal") : row("Finished · " + text(d.status, job.status), job.audit ? "" : job.reason);

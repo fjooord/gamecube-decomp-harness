@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { forJudge, type Report } from "../facts"
 import { AgentHost } from "../mcp"
-import { system, workerPrompt, writeUp } from "../prompt"
+import { handOver, system, workerPrompt, writerPrompt, writeUp } from "../prompt"
 import { inspection, inspectionLimit, precedentGuide, question, reviewPrompt } from "../review"
 import { inspectionBudget } from "../review-cli"
 import { Journal } from "../store"
@@ -53,7 +53,8 @@ test("reviewer instructions encode the whole-change contract, tools and live8 in
 test("dashboard preview and facts guide deliver current worker, write-up and reviewer prompts", () => {
   const [workerPreview, writeUpPreview, reviewerPreview] = agentPrompts()
   expect(workerPreview).toBe(workerPrompt({ accessor: true, tries: true }))
-  expect(writeUpPreview).toBe(writeUp("<outcome>"))
+  expect(writeUpPreview).toStartWith(writeUp("<outcome>"))
+  expect(writeUpPreview).toEndWith(writerPrompt + "\n\n" + handOver("<outcome>", "<record>"))
   expect(reviewerPreview).toBe(reviewPrompt + "\n\nWhen the input includes facts.edits.rows[].precedents\n" + precedentGuide)
   expect(agentPrompts(system)).toEqual([system, writeUpPreview, reviewerPreview])
 

@@ -11,6 +11,8 @@ const state: { id: string; next: number; tests: string[]; ids: Record<string, st
   await saved.exists() ? await saved.json() : { id: crypto.randomUUID(), next: 0, tests: [], ids: {} }
 const prompt = await Bun.stdin.text()
 if (state.next && (Bun.argv[2] !== "resume" || Bun.argv[3] !== state.id)) throw new Error("Expected resume")
+// A separate write-up session knows the tests only from its job record.
+if (!state.next && prompt.includes("Job record: ")) state.tests = prompt.match(/\bt-[0-9a-f-]{36}\b/g) ?? []
 const emit = (event: object) => console.log(JSON.stringify(event))
 emit({ type: "thread.started", thread_id: state.id })
 const request = async (method: string, params = {}) => {
