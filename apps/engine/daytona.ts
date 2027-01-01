@@ -8,8 +8,8 @@ import { commands, reap, SandboxError, type Execute } from "./sandbox"
 const owner = "gc-engine-worker"
 const image = "img_WsreSwhnNhEu91MBVCg2dy"
 const resources = { cpu: 0.125, cpuMax: 0.5, memory: 0.5, memoryMax: 0.5, diskMax: 0.5 }
-// Daytona acts on an idle deadline up to 40 seconds late. A late stop can hit a
-// box that is already working again after a model pause, and that job is lost.
+// Daytona stops idle boxes in batches about two minutes apart. A late stop can hit
+// a box that is already working again after a model pause, and that job is lost.
 // Keep the limit longer than any normal pause. The lifetime still deletes the box.
 const idle = 1800
 const slots = 100
