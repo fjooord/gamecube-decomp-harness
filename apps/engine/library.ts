@@ -159,9 +159,11 @@ export class LibraryIndex {
     let remaining = LIBRARY_CHAR_BUDGET - 2
     for (const { table, rowid, id, symbol, source, exact } of rows.slice(0, 20)) {
       const { data } = this.db.query<{ data: string }, [number]>(`SELECT data FROM ${table} WHERE rowid=?`).get(rowid)!
+      // Preserve a detailed first hit, including query terms late in its observation.
+      // Keep room for a second result and the omission notice even on a broad query.
+      const limit = rows.length === 1 ? remaining : out.length === 0 ? 4800 : 2400
       const entry = bounded({ ...decode(data), id, symbol, source, origin: "made in this run",
-        ...(table === "lesson" && { has_test_scoring_100: !!exact }) },
-        rows.length === 1 ? remaining : 2400)
+        ...(table === "lesson" && { has_test_scoring_100: !!exact }) }, limit)
       const size = JSON.stringify(entry).length + Number(out.length > 0)
       if (size > remaining - (out.length + 1 < rows.length ? 480 : 0)) break
       remaining -= size

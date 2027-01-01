@@ -361,6 +361,15 @@ test("bounds long entries and large result sets within ~8K chars, preserves usab
     expect(pair[1]!.truncated).toBeUndefined()
     expect(JSON.stringify(pair).length).toBeLessThanOrEqual(LIBRARY_CHAR_BUDGET)
 
+    journal.save(a, "lesson", {
+      test_ids: [tA],
+      observation: "x".repeat(3_000) + " unique_huge_marker near the end",
+    })
+    const detailed = journal.library("unique_huge_marker")
+    expect(detailed[0]!.observation).toContain("unique_huge_marker near the end")
+    expect(detailed.length).toBeGreaterThan(1)
+    expect(JSON.stringify(detailed).length).toBeLessThanOrEqual(LIBRARY_CHAR_BUDGET)
+
     // Many matching entries stay within 8K, disclose omitted count and expose usable omitted_ids.
     for (let i = 0; i < 40; i++) {
       journal.save(a, "lesson", {
