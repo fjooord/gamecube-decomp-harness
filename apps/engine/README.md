@@ -179,8 +179,8 @@ A repeated edit needs a separate answer at each site supported only by the stack
 The readers can cite a site in `same_edit_proved_in` if the two sites do the same job.
 Both the worker and the builder require a checker that reports `parts_measured`.
 The engine refuses new submissions without a completed measurement. Old journal entries remain readable.
-For each id, give a fact or explain the source choice with a location. Use `fact: "none"` and `where: ""` for an unresolved choice.
-For example, a loop may show two panes in order even when only the stack changes. Check bounds, order and callers.
+For each id, cite an independent fact that supports the edit at that site. Use `fact: "none"` and `where: ""` for an unresolved choice.
+A loop that only changes the frame needs evidence beyond its bounds and order. Hold unproved copies, padding and invented helpers.
 An extra unread local used as padding fails the compiler check before review.
 An import's support text is a claim to check. It cannot supply that fact.
 When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
@@ -212,7 +212,8 @@ Both commands take `--db PATH`. Acceptance queues an import from that job on the
 Use `engine index` first for a batch journal. Changed edits require two new readings.
 Refusal reopens the target and leaves the audit reason as a clue.
 Each review records the CLI version, model, effort, time, tokens and verdict.
-The judge gives a class and states the evidence in its reason. Supported and plausible both mean natural.
+The [frame review evaluation](stack-eval/README.md) replays archived checks in isolated copies.
+The judge gives a class and states the evidence in its reason. Supported means natural. Plausible can pass instruction work. It holds any measured frame part. It also holds a stack-only target unless a separate code gain, code-right check or repair applies.
 A trick from the first reader is a nudge. Its forced lines and required hint go to the worker. The lead can see the classes in `status` and the evidence in `job`.
 Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
 

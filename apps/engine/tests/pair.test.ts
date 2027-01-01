@@ -36,7 +36,7 @@ const job = { unit: "timer", symbol: "tick", source: "timer.cpp" }
 const patch = "diff --git a/a b/a\nindex 123..456\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b"
 function answer(why: string, trick = false, frame_parts?: unknown) {
   return { classified: true, usage: { input: 3, cacheRead: 1, cacheWrite: 2, output: 4 },
-    text: JSON.stringify({ class: trick ? "trick" : "plausible", why, frame_parts,
+    text: JSON.stringify({ class: trick ? "trick" : frame_parts ? "supported" : "plausible", why, frame_parts,
       lines: trick ? ["+b"] : [], hint: trick ? "Check b" : "" }) }
 }
 

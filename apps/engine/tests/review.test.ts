@@ -189,6 +189,27 @@ test("a class determines the verdict, and only a trick supplies forced lines and
     expect(classify(JSON.stringify({ ...forced, ...invalid }))).toBeUndefined()
 })
 
+test("plausible instruction work can pass but either reader holds an unproved frame choice", async () => {
+  const base = reviewInput(job, "+if (ready)", "claim", "before", "after")
+  const part = { id: "a", file: job.source, line: 4, hunk: "+if (ready)", moves: 1, exact: [] }
+  const proof = [{ id: part.id, fact: "Original signature returns bool", where: "timer.hpp:23" }]
+  for (const reader of ["first", "second"] as const) {
+    const assess = (input: Input, grade = "plausible") => Effect.runPromise(review(input, async () => ({
+      classified: true, usage: emptyUsage(), text: JSON.stringify({ class: grade, lines: [], hint: "",
+        why: "Checked.", frame_parts: input.frame_parts && proof })
+    }), () => {}, undefined, reader))
+    const stack = { ...base, stackOnly: true }
+    const mixed = { ...base, stackOnly: false, frame_parts: [part] }
+    expect(await assess(stack)).toMatchObject({ verdict: "unsure", class: "uncertain" })
+    expect(await assess(mixed)).toMatchObject({ verdict: "unsure", frame_parts: proof })
+    expect(await assess(mixed, "supported")).toMatchObject({ verdict: "natural", frame_parts: proof })
+    expect(await assess({ ...base, stackOnly: false })).toMatchObject({ verdict: "natural", class: "plausible" })
+    const gain = { ...stack, codeGain: { before: 3, after: 1, description: "Caller improved." } }
+    expect(await assess(gain)).toMatchObject({ verdict: "natural" })
+    expect(await assess({ ...gain, frame_parts: [part] })).toMatchObject({ verdict: "unsure" })
+  }
+})
+
 test("the CLI cannot bypass classification with a legacy natural answer", async () => {
   const input = reviewInput(job, "+int spare = count;", "claim", "before", "after")
   const unreadable: number[] = []

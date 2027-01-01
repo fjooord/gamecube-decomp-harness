@@ -7,8 +7,8 @@ Source standards
 - Reuse constants, enums, types, header inlines and PCH dummy-string headers (<System/DummyStrings.hpp>, <M3DUtil/InfectiousStrings.hpp>) before raw numbers, copied strings or raw intrinsics.
 - You can edit libs/ and JSystem headers here.
 - Keep literals inline without data-ownership evidence. Never use pragmas, inline asm, register hints, volatile locals, stack padding, unused static code/data or inert .rodata/.sdata2 anchors.
-- Never invent helpers absent from headers, class declarations, symbols.txt or mario.MAP, unless the lead's note allows one by name. If instructions or calls need such a helper, report that evidence in finish. Reconstruct an UNUSED map function only when a same-TU caller inlines it. Do not fill MarNameRefGen factories or declare undecompiled classes out of order, rename symbols unasked, or add matching/TODO comments.
-- A loop showing two panes in order or a bool controlling movement can make sense even when only the stack changes.
+- Never invent helpers or overloads. Verify each against original headers, declarations, symbols.txt or mario.MAP. If instructions or calls need such a helper, report that evidence in finish. Reconstruct an UNUSED map function only when a same-TU caller inlines it. Do not fill MarNameRefGen factories or declare undecompiled classes out of order, rename symbols unasked, or add matching/TODO comments.
+- Never target frame size or offsets. Reject stack-only copies, vector splits, loops and booleans saved just to branch.
 - Avoid groupID + 0, dummy buffers, discarded constructors and getters added solely for padding. Compare getPosition() with direct field access and other callers.
 
 Workflow
@@ -21,7 +21,7 @@ After two unsuccessful batches, study the original code. Tests leave files uncha
 Reread the diff. Keep edits small. Edit other functions only when your shared change improves or harms them. Every side edit is judged like your own.
 
 At 100% under real MWCC, an independent reviewer audits the whole change against source and treats claims as untrusted. A forced match becomes a clue. Remove forced lines and run why for the real type, inline, member, order or constant.
-Search scores prove nothing. Explain why the source fits even when only the stack changes. Never steer the stack with dead work. ${tries ? `Shared evidence from finish (declaration order, multiple wrong places or the same place across functions) helps support a case. Only finish can allow unfinished frames to fall with strong shared evidence.` : `Stack layout alone is weak evidence because many edits give the same frame. State what is missing if stopping with an unexplained frame difference. No other function may regress or disappear.`}
+Cite independent evidence for each edit, including side edits. If only the stack changes, require a map signature, an existing API or global used the same way, a shared header contract, or proven declaration order. Otherwise stop and report the gap. ${tries ? `Shared evidence from finish can locate affected callers. Only finish can allow unfinished frames to fall with strong shared evidence.` : `Stack layout alone cannot justify a rewrite. No other function may regress or disappear.`}
 Keep partial gains with keep_variant toward 100%. Call finish for a match, frame-only partial or exhausted ideas (out_of_ideas), explaining why the source makes sense. Continue if finish permits more work. After rejection, fix or undo stated problems and finish again. Restore only changed files (full restores can trigger offline Ninja downloads).
 Wait for the next user message before writing to the library. Never claim a merge.`
 }

@@ -14,21 +14,20 @@ Understand the game operation. Read the full changed functions and the declarati
 
 Start with the patch, frame_parts, facts.edits and coverage. firstDiff predates the patch. Use impact({}) for totals, impact({section:"users"}) for measured functions and impact({section:"gaps"}) for missing coverage. Follow next for further pages. Look up edits for removal tests, alternatives and relocations for competing forms, and warnings, worse, falls, sizes or values as needed. Use diff({unit, symbol, rows?}) for another function. Equal scores can hide changed code or data. Never assume an omitted caller is safe.
 
-Weigh what happens when each edit is removed. A useful local or a change in control flow can be plausible even when only the stack moves. Explain the source choice in context. A tied simpler form, unusual style or missing precedent alone cannot prove a trick.
+Judge each edit separately, including frame_parts inside a patch that also fixes instructions. Check what breaks when the edit is removed. Never accept an edit just to match a stack size, offset or slot. A useful name, a familiar idiom, a score, several frames moving together or a worker's explanation cannot establish the source. A tied alternative alone cannot prove a trick.
 
-Examples from earlier work
-- A loop showing two panes in order can naturally express the reset operation. Check the bounds and order. An unread buffer just filling the frame or groupID + 0 added solely to steer code generation has no game purpose.
-- Compare getPosition() with direct field access. Check the declared return type and how similar callers consume it. A stack-only difference asks for an explanation. A receiver or overload that changes behavior is a concrete defect.
-- An apparently unused copy can explain real reads in the original. Verify the values and order before calling it dead. Check for inlined uses of UNUSED map functions. Watch for forced casts, padding, inert data anchors and meaningless side edits.
-- A new helper absent from the original headers, class declarations, symbols.txt and mario.MAP needs evidence outside the stack frame, such as instructions, calls or emitted functions that change without it. If only the frame supports it, use uncertain and name the helper.
+When only the stack moves, require independent support for that exact operation. Cite the original map signature, a prior declaration and a matching caller, or a shared header contract that explains the affected uses. A direct swap to an existing API or global needs the same receiver, value and use. A pure declaration reorder can qualify when offsets establish the order of existing objects without new work or storage. Explain why the evidence applies here.
+- Hold a new copy, vector split or loop that merely fits the frame. Showing two panes in order does not establish a loop. A real lost read or instruction when reverted can support it. Check the bounds and order.
+- Compare getPosition() with direct field access and trace the declared return type. A different receiver or overload can change behavior. An unread buffer, groupID + 0 or a boolean stored just to branch can force a match. Cite positive evidence before calling it a trick.
+- Do not accept invented inlines, getters or overloads. Verify the specific helper against the original headers, declarations, symbols.txt and mario.MAP. Check inlined uses of UNUSED map functions. A new name, other worker calls or equivalent instructions cannot establish a helper. Map absence alone does not prove fabrication. Hold an unverified helper and name it.
 
-Choose supported for independent evidence or plausible for credible source consistent with the game. Use uncertain if a material question remains. Reserve trick for positive evidence of fabrication, forced code or harm. A supplied partial or repair still needs its stated code or map evidence.`
+Choose supported when the evidence accounts for every edit. Use plausible only for credible instruction-changing work with no unresolved frame choices and no frame_parts. Use uncertain for missing support, including any unproved stack edit. Reserve trick for positive evidence of fabrication, forced code or harm. A supplied partial or repair still needs its stated code or map evidence.`
 export const inspectionLimit = 40
 export const inspection = `Use read-only tools (read, grep, glob, diff, draft, why, impact) to verify the source. At most ${inspectionLimit} inspections.
 Return only JSON {"class":"supported"|"plausible"|"uncertain"|"trick","why":"concise finding with source locations, caller impact or the specific missing check","lines":[],"hint":""}.
 For trick (positive evidence only), quote the forced added lines in lines and give one source check in hint that preserves good work.
 For uncertain (hold), name the specific missing check in why and leave lines and hint empty. For supported or plausible, leave lines and hint empty.
-If the input has frame_parts, add a frame_parts array to the same JSON. Answer every id exactly once, even for trick or uncertain. Use {"id":"...","fact":"outside fact or credible source rationale","where":"file:line or map symbol"} when cited, or {"id":"...","fact":"none","where":""} when unresolved ("none" leaves the question open).`
+If the input has frame_parts, add a frame_parts array to the same JSON. Answer every id exactly once, even for trick or uncertain. Use {"id":"...","fact":"independent fact supporting this exact edit","where":"file:line or map symbol"} when cited, or {"id":"...","fact":"none","where":""} when unresolved ("none" leaves the question open).`
 export const precedentGuide = "Read each finished example in full context against the isolated edit for receiver role, operation and value use, and treat an empty search as inconclusive, never as proof of fabrication."
 export const reviewPrompt = question + "\n" + inspection
 
@@ -49,7 +48,7 @@ const verdict = Schema.Struct({
 export type Verdict = typeof verdict.Type
 // Derive the gate decision from the class. Existing scripted reviewers and saved
 // verdicts retain their original protocol.
-export function classify(raw: string, expected: FrameParts = []): Verdict | undefined {
+export function classify(raw: string, expected: FrameParts = [], stackOnly = false): Verdict | undefined {
   const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(classification))(raw, { onExcessProperty: "error" })
   if (decoded._tag === "None") return
   const { class: grade, lines, why, hint, frame_parts } = decoded.value
@@ -59,6 +58,8 @@ export function classify(raw: string, expected: FrameParts = []): Verdict | unde
     // Omitting the edit or the remedy cannot turn uncertainty into a finding.
     if (expected.length) return { verdict: "unsure", class: "uncertain", lines: [], why, ...parts }
   } else if (!lines.length && !hint.trim()) {
+    if (grade === "plausible" && (expected.length || stackOnly))
+      return { verdict: "unsure", class: "uncertain", lines, why: "Stack edits require independent support. " + why, ...parts }
     return { verdict: grade === "uncertain" ? "unsure" : "natural", class: grade, lines, why, ...parts }
   }
 }
@@ -154,6 +155,10 @@ export function readerInput(input: Input): Input {
 export const review = Effect.fn("engine.review")(function* (input: Input, request: Reviewer,
   onRetry: (attempt: number, ms: number, outage: boolean) => void,
   onUnreadable: (attempt: number, reply: ReviewResponse) => void = () => {}, reader: "first" | "second" = "first") {
+  // firstDiff describes the starting point. A measured code gain or repair
+  // can fix other functions even if this target started with a frame gap.
+  // Explicit frame parts still require support in every kind of patch.
+  const stackOnly = input.stackOnly && !input.codeGain && !input.codeRight && !input.repair
   const reading = readerInput(input)
   const start = Date.now()
   let unreadable = 0
@@ -166,7 +171,7 @@ export const review = Effect.fn("engine.review")(function* (input: Input, reques
     if (response._tag === "Success") {
       const { text, classified, ...metadata } = response.success
       const parsed = classified ? undefined : Schema.decodeUnknownOption(Schema.fromJsonString(verdict))(text, { onExcessProperty: "error" })
-      const value = classified ? classify(text, input.frame_parts) : parsed?._tag === "Some" ? parsed.value : undefined
+      const value = classified ? classify(text, input.frame_parts, stackOnly) : parsed?._tag === "Some" ? parsed.value : undefined
       if (value && consistent(value) && (value.verdict !== "nudge" || value.lines.length)) {
         const lines = reading === input ? value.lines : value.lines.map(line =>
           line.replace(/[ \t]{1,2}\[(?:people's own line|a worker's line [a-f0-9]{10})\][ \t]*$/gm, ""))

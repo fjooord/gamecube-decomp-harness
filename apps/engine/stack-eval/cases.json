@@ -1,0 +1,242 @@
+[
+  {
+    "id": "0322",
+    "unit": "mario/Enemy/gatekeeper",
+    "job": "50ff9db7-5627-444a-9b9d-ebba94c7d36d",
+    "symbol": "perform__17TBiancoGateKeeperFUlPQ26JDrama9TGraphics",
+    "split": "tune",
+    "verified": false,
+    "label": 1,
+    "checked": true
+  },
+  {
+    "id": "1079",
+    "unit": "mario/Player/MarioDraw",
+    "job": "95f66a61-25ee-4c62-ae3c-b417cade767b",
+    "symbol": "calcView__6TMarioFPQ26JDrama9TGraphics",
+    "split": "tune",
+    "verified": false,
+    "label": 1,
+    "checked": true
+  },
+  {
+    "id": "0316",
+    "unit": "mario/Enemy/gatekeeper",
+    "job": "97f348d6-2b17-47e4-b123-58134dab40c8",
+    "symbol": "execute__14TNerveBGKWait2CFP24TSpineBase<10TLiveActor>",
+    "split": "tune",
+    "verified": false,
+    "label": 2,
+    "checked": true
+  },
+  {
+    "id": "0333",
+    "unit": "mario/Enemy/graph",
+    "job": "43475dac-135d-4ba5-9b7f-fc3c22e3a395",
+    "symbol": "getEscapeFromMarioIndex__9TGraphWebCFiiRCQ29JGeometry8TVec3<f>Ul",
+    "split": "tune",
+    "verified": false,
+    "label": 2,
+    "checked": true
+  },
+  {
+    "id": "0318",
+    "unit": "mario/Enemy/gatekeeper",
+    "job": "bc0370fe-28b8-4179-b727-5fe0345c3e09",
+    "symbol": "execute__19TNerveBGKLaunchGoroCFP24TSpineBase<10TLiveActor>",
+    "split": "tune",
+    "verified": false,
+    "label": 3,
+    "checked": true
+  },
+  {
+    "id": "1081",
+    "unit": "mario/Player/MarioDraw",
+    "job": "978ac72d-8095-49e3-9439-711bbda27d7e",
+    "symbol": "drawLogic__6TMarioFv",
+    "split": "tune",
+    "verified": false,
+    "label": 3,
+    "checked": true
+  },
+  {
+    "id": "0342",
+    "unit": "mario/Enemy/graph",
+    "job": "9d8ad6d1-eb77-4185-a737-1a1fd56673c7",
+    "symbol": "traceSpline__12TGraphTracerFf",
+    "split": "tune",
+    "verified": false,
+    "label": 4,
+    "checked": true
+  },
+  {
+    "id": "1078",
+    "unit": "mario/Player/MarioDraw",
+    "job": "a7596c4d-6272-4f80-aeb7-2af44c0336e9",
+    "symbol": "calcBaseMtx__6TMarioFPA4_f",
+    "split": "tune",
+    "verified": false,
+    "label": 4,
+    "checked": true
+  },
+  {
+    "id": "0670",
+    "unit": "mario/M3DUtil/MActor",
+    "job": "2735dfa1-096e-464e-ab73-4b32c5501a63",
+    "symbol": "perform__6MActorFUlPQ26JDrama9TGraphics",
+    "split": "tune",
+    "verified": false,
+    "label": 1,
+    "checked": true
+  },
+  {
+    "id": "0691",
+    "unit": "mario/MSound/MSound",
+    "job": "37bafc10-a456-45d3-ab14-468b39a39a57",
+    "symbol": "__ct__6MSoundFP7JKRHeapP7JKRHeapUlPUcPUcUl",
+    "split": "tune",
+    "verified": false,
+    "label": 2,
+    "checked": true
+  },
+  {
+    "id": "0987",
+    "unit": "mario/MoveBG/MapObjTown",
+    "job": "947eb70a-7704-4c68-9772-10c76912a065",
+    "symbol": "makeManholeUnuseful__8TManholeFPC11TMapObjBase",
+    "split": "tune",
+    "verified": false,
+    "label": 3,
+    "checked": true
+  },
+  {
+    "id": "0613",
+    "unit": "mario/GC2D/hx_wiper",
+    "job": "c08ade06-e348-471d-8ae4-71c56e8c7720",
+    "symbol": "Hxs1_Test1",
+    "split": "tune",
+    "verified": false,
+    "label": 4,
+    "checked": true
+  },
+  {
+    "id": "0196",
+    "unit": "mario/Enemy/bosstelesa",
+    "job": "0d76e433-8a98-468c-9486-0bd66a2327cf",
+    "symbol": "calcRootMatrix__11TBossTelesaFv",
+    "split": "held",
+    "verified": false,
+    "label": 1,
+    "checked": true
+  },
+  {
+    "id": "0446",
+    "unit": "mario/Enemy/launcher",
+    "job": "9c91769d-e7f5-436e-9be4-8e02f0cbd187",
+    "symbol": "stateLaunch__15TCommonLauncherFv",
+    "split": "held",
+    "verified": false,
+    "label": 1,
+    "checked": true
+  },
+  {
+    "id": "0255",
+    "unit": "mario/Enemy/elecNokonoko",
+    "job": "cbebe954-20f8-400e-bada-81b6b812268b",
+    "symbol": "calcRootMatrix__13TElecCarapaceFv",
+    "split": "held",
+    "verified": false,
+    "label": 1,
+    "checked": true
+  },
+  {
+    "id": "0209",
+    "unit": "mario/Enemy/bosstelesa",
+    "job": "7be988b2-a76b-4a32-80f2-137c1bbe12af",
+    "symbol": "init__7TBubbleFP12TLiveManager",
+    "split": "held",
+    "verified": false,
+    "label": 2,
+    "checked": true
+  },
+  {
+    "id": "0387",
+    "unit": "mario/Enemy/hauntLeg",
+    "job": "0e7adf7b-6cef-4c95-aeb3-b6e058ddcd2f",
+    "symbol": "attackToMario__9THauntLegFv",
+    "split": "held",
+    "verified": false,
+    "label": 2,
+    "checked": true
+  },
+  {
+    "id": "0782",
+    "unit": "mario/MarioUtil/DrawUtil",
+    "job": "b2386df9-9434-43d5-a4b1-1d31c2b678f6",
+    "symbol": "reset__19TTrembleModelEffectFv",
+    "split": "held",
+    "verified": false,
+    "label": 2,
+    "checked": true
+  },
+  {
+    "id": "0257",
+    "unit": "mario/Enemy/elecNokonoko",
+    "job": "adf9f5cb-6f9e-4f4b-8807-9a33c5cc7d61",
+    "symbol": "execute__22TNerveElecCarapaceMoveCFP24TSpineBase<10TLiveActor>",
+    "split": "held",
+    "verified": false,
+    "label": 3,
+    "checked": true
+  },
+  {
+    "id": "0260",
+    "unit": "mario/Enemy/elecNokonoko",
+    "job": "d83e7ad7-5505-49c0-af4e-8abd422bda3a",
+    "symbol": "execute__25TNerveElecNokonokoCollectCFP24TSpineBase<10TLiveActor>",
+    "split": "held",
+    "verified": false,
+    "label": 3,
+    "checked": true
+  },
+  {
+    "id": "0729",
+    "unit": "mario/Map/MapEventMare",
+    "job": "d16c8efd-583a-43eb-b198-deadd139b8ab",
+    "symbol": "loadAfter__13TMareWallRockFv",
+    "split": "held",
+    "verified": false,
+    "label": 3,
+    "checked": true
+  },
+  {
+    "id": "0842",
+    "unit": "mario/MoveBG/MapObjBianco",
+    "job": "eda2e956-8106-4647-8791-c249eda517be",
+    "symbol": "bind__9TLeafBoatFv",
+    "split": "held",
+    "verified": false,
+    "label": 4,
+    "checked": true
+  },
+  {
+    "id": "0078",
+    "unit": "mario/Enemy/Koopa",
+    "job": "e8d835be-829c-476d-b3bf-819eca3f4d74",
+    "symbol": "execute__15TNerveKoopaWaitCFP24TSpineBase<10TLiveActor>",
+    "split": "held",
+    "verified": false,
+    "label": 4,
+    "checked": true
+  },
+  {
+    "id": "0083",
+    "unit": "mario/Enemy/Koopa",
+    "job": "7f8d4a6f-722a-40fd-8259-7c0862fbe7e6",
+    "symbol": "perform__6TKoopaFUlPQ26JDrama9TGraphics",
+    "split": "held",
+    "verified": false,
+    "label": 4,
+    "checked": true
+  }
+]

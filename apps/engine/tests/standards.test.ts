@@ -17,19 +17,22 @@ const flagMatrix: Array<{ accessor: boolean; tries: boolean }> = [
   { accessor: true, tries: true }
 ]
 
-test.each(flagMatrix)("worker standards stay delivered, concise and free of absolute stack bans for %o", flags => {
+test.each(flagMatrix)("worker standards require evidence and stay concise for %o", flags => {
   const text = workerPrompt(flags)
   expect(text.split(/\s+/).length).toBeLessThan(600)
   expect(text).not.toContain("{{")
   for (const term of ["C++98", "libs/", "JSystem", "<System/DummyStrings.hpp>", "symbols.txt", "mario.MAP",
     "UNUSED", "MarNameRefGen", "groupID + 0", "stack padding", "affected callers", "getPosition()", "independent reviewer"])
     expect(text).toContain(term)
+  expect(text).toContain("Never target frame size or offsets")
+  expect(text).toContain("Never invent helpers or overloads")
+  expect(text).toContain("Cite independent evidence for each edit")
   expect(text).not.toContain("does not count")
   expect(text).not.toContain("fake matches even at 100%")
   expect(text).not.toContain("needs proof from finish")
   expect(text.includes("test_accessor (/opt/gc/accessor)")).toBe(flags.accessor)
   expect(text.includes("Shared evidence from finish")).toBe(flags.tries)
-  expect(text.includes("Stack layout alone is weak evidence")).toBe(!flags.tries)
+  expect(text.includes("Stack layout alone cannot justify a rewrite")).toBe(!flags.tries)
 })
 
 test("default worker system prompt matches both flags off", () => {
@@ -43,7 +46,7 @@ test("reviewer instructions encode the whole-change contract, tools and live8 in
   expect(reviewPrompt).toContain("At most 40 inspections.")
   for (const term of ["untouched callers", "side edit", "untrusted", "impact({})", 'section:"users"', 'section:"gaps"',
     "diff({unit, symbol", "groupID + 0", "getPosition()", "only the stack", "positive evidence", "specific missing check",
-    "credible source rationale", '"fact":"none","where":""'])
+    "independent fact supporting this exact edit", '"fact":"none","where":""'])
     expect(reviewPrompt).toContain(term)
   expect(precedentGuide).toContain("inconclusive")
   expect(precedentGuide).toContain("never as proof of fabrication")
