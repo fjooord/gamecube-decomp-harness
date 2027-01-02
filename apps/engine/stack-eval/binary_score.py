@@ -23,6 +23,8 @@ MODEL = {"model": "claude-opus-5-6", "effort": "low"}
 PROBES = {"read", "grep", "glob", "diff", "draft", "why", "impact"}
 VOTES = ("accept", "reject")
 SPLITS = ("tune", "held", "confirm")
+EXTENDED_SPLITS = SPLITS + ("practice", "reserve")
+CASE_SPLIT = {"confirm": "held", "practice": "tune", "reserve": "held"}
 SCHEMA = {"type": "object", "additionalProperties": False, "required": ["accept", "why"],
           "properties": {"accept": {"type": "boolean"}, "why": {"type": "string"}}}
 SOURCES = set("""
@@ -78,7 +80,7 @@ def selection(path, split):
     require(isinstance(cases, list) and cases, "empty split")
     for c in cases:
         require(type(c["id"]) in (str, int) and re.fullmatch(r"[\w.-]+", str(c["id"]))
-                and c["checked"] is True and c["label"] == 2 and c["split"] == ("held" if split == "confirm" else split)
+                and c["checked"] is True and c["label"] == 2 and c["split"] == CASE_SPLIT.get(split, split)
                 and type(c["verified"]) is bool and "quality" not in c
                 and all(nonempty(c[k]) for k in ("job", "unit", "symbol")), "invalid case")
     for key in ("id", "job"):
@@ -86,13 +88,13 @@ def selection(path, split):
     return cases, digest(data)
 
 
-def metadata(folder, cases, cases_hash, arm):
+def metadata(folder, cases, cases_hash, arm, effort):
     pre = arm is None
     m = read(folder / "manifest.json")
     runtime = read(folder / "runtime.json")
     prompt = read(folder / "prompt.json")
     require(not (folder / "failure.json").exists() and same(m["selected"], cases)
-            and m["casesHash"] == cases_hash and m["models"] == [MODEL]
+            and m["casesHash"] == cases_hash and m["models"] == [dict(MODEL, effort=effort)]
             and m["mode"] == ("preflight" if pre else "inference")
             and natural(m["repeat"]) and m["repeat"] == (1 if pre else 3)
             and natural(m["parallel"]) and m["parallel"] > 0 and nonempty(m["started"])
@@ -149,9 +151,9 @@ def event(folder, kind):
     return read(matches[0])
 
 
-def vote(folder, result, version):
+def vote(folder, result, version, model):
     raw = event(folder, "response")
-    require(all(raw[k] == v for k, v in MODEL.items()) and raw["version"] == version
+    require(all(raw[k] == v for k, v in model.items()) and raw["version"] == version
             and natural(raw["calls"]) and 0 < raw["calls"] <= 50
             and isinstance(raw["inspections"], list) and len(raw["inspections"]) <= 40
             and all(i["tool"] in PROBES and isinstance(i["target"], str) for i in raw["inspections"])
@@ -182,7 +184,8 @@ def attempt(folder, case, n, m, result, patch, source, version):
             and value["function"] == case["symbol"] and same(read(folder / "schema.json"), SCHEMA),
             "wrong input or schema")
     started = event(folder, "started")
-    require(same(started, dict(**MODEL, inputHash=h, at=started["at"])) and natural(started["at"])
+    model = m["models"][0]
+    require(same(started, dict(**model, inputHash=h, at=started["at"])) and natural(started["at"])
             and not any(folder.glob("*-request-failure.json")), "invalid reader start or failed request")
     if pre:
         probes = read(folder / "probes.json")
@@ -190,17 +193,32 @@ def attempt(folder, case, n, m, result, patch, source, version):
                 and not any(folder.glob("*-response.json")) and not (folder / "decision.json").exists(),
                 "invalid preflight evidence")
         return h, None
-    return h, vote(folder, result, version)
+    return h, vote(folder, result, version, model)
 
 
-def run(root, split, arm=None, reference=None):
+def expected_sources(base, effort):
+    # Archived replays pin the effort in two places outside the candidate.
+    # Verify the precise edit against the original files used in preflight.
+    expected = base["sources"].copy()
+    del expected["binary.ts"]
+    if effort == "medium":
+        for name in ("cli.ts", "replay.ts"):
+            source = Path(__file__).with_name(name).read_bytes()
+            token = b'effort: "low"'
+            require(source.count(token) == 1 and digest(source) == expected[name], "invalid effort source")
+            expected[name] = digest(source.replace(token, b'effort: "medium"'))
+    return expected
+
+
+def run(root, split, arm=None, reference=None, *, effort="low"):
+    require(effort == "low" or (effort == "medium" and reference is not None), "invalid effort")
     folder = root / f"{split}-{arm or 'preflight'}"
     cases, cases_hash = selection(DATA / f"{split}.json", split)
-    m, runtime, jobs = metadata(folder, cases, cases_hash, arm)
+    m, runtime, jobs = metadata(folder, cases, cases_hash, arm, effort)
     if reference:
         base, env, inputs, _ = reference
-        require(runtime == env and all(m[k] == base[k] for k in ("image", "bun", "models"))
-                and all(m["sources"][k] == base["sources"][k] for k in SOURCES - {"binary.ts"}),
+        require(runtime == env and all(m[k] == base[k] for k in ("image", "bun"))
+                and all(m["sources"][k] == h for k, h in expected_sources(base, effort).items()),
                 "environment or sources changed")
         if m["rubric"] == base["rubric"] and m["sources"]["binary.ts"] == base["sources"]["binary.ts"]:
             require(m["promptHash"] == base["promptHash"], "prompt changed without source change")
@@ -257,23 +275,29 @@ def summary(rows):
                 allMisses=[k for k, r in rows.items() if r["decision"] not in r["votes"]])
 
 
-def evaluate(root, split, arm, labels):
-    require(split in SPLITS and arm != "preflight"
+def evaluate(root, split, arm, labels, *, extended=False, effort="low"):
+    splits = EXTENDED_SPLITS if extended else SPLITS
+    require(split in splits and arm != "preflight"
             and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", arm), "invalid split or arm")
     pre = run(root, split)
-    seen = {field: set() for field in ("id", "job", "unit")}
-    changed = set()
-    available = [name for name in SPLITS if name == split or (root / f"{name}-preflight").exists()]
+    seen = {field: set() for field in ("id", "job")}
+    units, files = {}, {}
+    available = [name for name in splits if extended or name == split or (root / f"{name}-preflight").exists()]
     for name in available:
         current = pre if name == split else run(root, name)
+        selected = current[0]["selected"]
         for field, values in seen.items():
-            keys = {str(c[field]) for c in current[0]["selected"]}
+            keys = {str(c[field]) for c in selected}
             require(keys.isdisjoint(values), "overlapping splits")
             values.update(keys)
-        require(changed.isdisjoint(current[3]), "overlapping changed files")
-        changed.update(current[3])
+        # Only practice can reuse the tuning group's units and changed files.
+        group = "tune" if name == "practice" else name
+        for case in selected:
+            require(units.setdefault(case["unit"], group) == group, "overlapping splits")
+        for path in current[3]:
+            require(files.setdefault(path, group) == group, "overlapping changed files")
     both = "tune" in available and "held" in available
-    m, runtime, rows, _ = run(root, split, arm, pre)
+    m, runtime, rows, _ = run(root, split, arm, pre, effort=effort)
     targets = read(labels)
     cases = {}
     for key, row in rows.items():
@@ -306,12 +330,14 @@ def evaluate(root, split, arm, labels):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--split", choices=SPLITS, required=True)
+    parser.add_argument("--extended", action="store_true", help="require all five preflights and allow practice and reserve")
+    parser.add_argument("--effort", default="low", choices=("low", "medium"))
+    parser.add_argument("--split", choices=EXTENDED_SPLITS, required=True)
     parser.add_argument("--arm", required=True)
     parser.add_argument("--labels", type=Path, default=DATA / "labels.json")
     args = parser.parse_args()
     try:
-        report = evaluate(args.root, args.split, args.arm, args.labels)
+        report = evaluate(args.root, args.split, args.arm, args.labels, extended=args.extended, effort=args.effort)
     except InvalidReplay as exc:
         sys.exit("Cannot score replay: " + str(exc))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):

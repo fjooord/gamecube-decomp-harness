@@ -1,0 +1,552 @@
+[
+  {
+    "id": "0528",
+    "job": "751d65fb-7af2-42ce-bddd-84c0eafc6631",
+    "symbol": "TobiPukuRollCallback__FP7J3DNodei",
+    "unit": "mario/Enemy/tobiPuku",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0418",
+    "job": "3ab1ec21-a898-41d9-8c84-89e038f36e70",
+    "symbol": "walkBehavior__9TGorogoroFif",
+    "unit": "mario/Enemy/igaiga",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0183",
+    "job": "fbc186a9-6bdd-4fd3-beed-9e7a729030c4",
+    "symbol": "execute__15TNerveBPTornadoCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/bosspakkun",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0295",
+    "job": "42c6b229-be48-49d1-b7f6-dc352184abad",
+    "symbol": "bind__11TFireWanwanFv",
+    "unit": "mario/Enemy/fireWanwan",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0462",
+    "job": "3c055140-650b-4695-8a97-e4f796ddb34b",
+    "symbol": "NameKuriScaleCallback__FP7J3DNodei",
+    "unit": "mario/Enemy/namekuri",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0158",
+    "job": "ace432e1-2c85-4bcb-9f87-0ad2da9be7c9",
+    "symbol": "doAttackDouble__10TBossGessoFv",
+    "unit": "mario/Enemy/bossgesso",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0157",
+    "job": "4c9429ed-0550-4000-9654-28fb3036631e",
+    "symbol": "calc__17TBossGessoMtxCalcFUs",
+    "unit": "mario/Enemy/bossgesso",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0472",
+    "job": "06c119b6-c27e-451a-bdaf-15dd3e2c9ffa",
+    "symbol": "loadInit__11TPakkunSeedFP11TSpineEnemyPCc",
+    "unit": "mario/Enemy/pakkun",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0180",
+    "job": "13bfd6c3-efa0-4f0d-89d0-687c5532b21a",
+    "symbol": "execute__14TNerveBPTumbleCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/bosspakkun",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0177",
+    "job": "e7c3cb73-6e84-4a63-9042-cd8eb62d5e3f",
+    "symbol": "execute__12TNerveBPWaitCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/bosspakkun",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0965",
+    "job": "0a118d26-d5ab-4e08-9ca2-178efc9b145a",
+    "symbol": "initGraphTracer__11TRailMapObjFP9TGraphWeb",
+    "unit": "mario/MoveBG/MapObjRailBlock",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0465",
+    "job": "c675309f-4240-4b45-84c2-dc87f6f1f50a",
+    "symbol": "init__9TNameKuriFP12TLiveManager",
+    "unit": "mario/Enemy/namekuri",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0409",
+    "job": "8f5cee70-edc9-4247-9057-28c07469b29b",
+    "symbol": "behaveToWater__7TIgaigaFP9THitActor",
+    "unit": "mario/Enemy/igaiga",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0172",
+    "job": "3a44d5d1-cb90-4382-89f5-ef198906dfc6",
+    "symbol": "calcBellyScale__18TBossPakkunMtxCalcFUs",
+    "unit": "mario/Enemy/bosspakkun",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0536",
+    "job": "0695059b-f41b-4299-bd28-86d0aa399420",
+    "symbol": "forceLaunch__18TTobiPukuLaunchPadFP9TTobiPuku",
+    "unit": "mario/Enemy/tobiPuku",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0168",
+    "job": "e585bb58-338d-4869-acd9-036962111ac8",
+    "symbol": "moveObject__10TBossGessoFv",
+    "unit": "mario/Enemy/bossgesso",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0449",
+    "job": "7fe0469a-396c-4625-903b-41b4f318ee1e",
+    "symbol": "init__11TLimitKoopaFP12TLiveManager",
+    "unit": "mario/Enemy/limitkoopa",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0963",
+    "job": "e15fdcf1-9970-44c5-b7f8-deea8419e339",
+    "symbol": "control__10TRailBlockFv",
+    "unit": "mario/MoveBG/MapObjRailBlock",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0179",
+    "job": "c2dd8858-fd12-4e6f-b240-3645dacd3284",
+    "symbol": "execute__14TNerveBPPreDieCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/bosspakkun",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0161",
+    "job": "12ce3ae0-4ec5-444e-9342-e172d38f8c9b",
+    "symbol": "doAttackUnison__10TBossGessoFv",
+    "unit": "mario/Enemy/bossgesso",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0711",
+    "job": "4be850fb-f273-41fd-9cc0-84f39266dd5d",
+    "symbol": "loadAfter__17TBathWaterManagerFv",
+    "unit": "mario/Map/BathWaterManager",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0463",
+    "job": "7e2385f7-aa36-4ca4-a66b-f1a518cfb4f1",
+    "symbol": "execute__19TNameIndParCallbackFP14JPABaseEmitterP15JPABaseParticle",
+    "unit": "mario/Enemy/namekuri",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0194",
+    "job": "b6b77e91-5580-462b-966a-113e0e16ef60",
+    "symbol": "setGroundCollision__11TBossPakkunFv",
+    "unit": "mario/Enemy/bosspakkun",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0417",
+    "job": "c3193bc4-e037-4079-af7b-50b53822a26b",
+    "symbol": "walkBehavior__10TRollEnemyFif",
+    "unit": "mario/Enemy/igaiga",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0461",
+    "job": "977dd58d-b28a-4178-803d-3efb2d8952a2",
+    "symbol": "NameKuriAttackCallback__FP7J3DNodei",
+    "unit": "mario/Enemy/namekuri",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0961",
+    "job": "207344cd-bab5-481c-a9b0-f7caa32954c0",
+    "symbol": "calcRecycle__10TWoodBlockFv",
+    "unit": "mario/MoveBG/MapObjRailBlock",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0470",
+    "job": "78aeeb2c-1dc8-4966-961c-1b705dde67cd",
+    "symbol": "forceKill__11TPakkunSeedFv",
+    "unit": "mario/Enemy/pakkun",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0537",
+    "job": "3cee41c6-f685-4500-aa51-4d4962f154a6",
+    "symbol": "hitWall__9TTobiPukuFv",
+    "unit": "mario/Enemy/tobiPuku",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0515",
+    "job": "e3357de3-5fa1-4a45-aabb-cc310e8732b0",
+    "symbol": "execute__25TNerveKageMarioModokiWaitCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/telesa",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0296",
+    "job": "f5744ad7-8b6b-4edd-a7b5-65e25b783b65",
+    "symbol": "checkWalls__11TFireWanwanFPQ29JGeometry8TVec3<f>P18TBGWallCheckRecordf",
+    "unit": "mario/Enemy/fireWanwan",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0787",
+    "job": "b9306927-bb65-4a6e-b2ee-d1e5f3034b54",
+    "symbol": "calcLocalXY__11TMtxSwingRZFPA4_fP3VecP3Vec",
+    "unit": "mario/MarioUtil/MtxUtil",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0305",
+    "job": "75367449-2233-4cb4-a334-88d81350c310",
+    "symbol": "perform__18TFireWanwanManagerFUlPQ26JDrama9TGraphics",
+    "unit": "mario/Enemy/fireWanwan",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0162",
+    "job": "5033c157-32ac-42af-a7a6-15be5e0d5100",
+    "symbol": "execute__11TNerveBGDieCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/bossgesso",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0165",
+    "job": "d48d8d00-6857-40f8-b315-7ea5765d25fa",
+    "symbol": "execute__18TNerveBGBeakDamageCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/bossgesso",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0294",
+    "job": "a3ac9408-2427-4eeb-a83b-50e08f4e3f48",
+    "symbol": "bindPoint__11TFireWanwanFPQ29JGeometry8TVec3<f>RCQ29JGeometry8TVec3<f>RCQ29JGeometry8TVec3<f>fP18TBGWallCheckRecord",
+    "unit": "mario/Enemy/fireWanwan",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0464",
+    "job": "3268f1a7-6c05-4be0-9c8c-d573c41fa090",
+    "symbol": "initSetEnemies__16TNameKuriManagerFv",
+    "unit": "mario/Enemy/namekuri",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0468",
+    "job": "aba9c831-15a8-484b-90cd-0fc3860b8ba7",
+    "symbol": "PakkunRootCallback__FP7J3DNodei",
+    "unit": "mario/Enemy/pakkun",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0156",
+    "job": "3f92e1bd-ce35-4a44-bb94-7b66e3669ad3",
+    "symbol": "bind__9TBGBinderFP10TLiveActor",
+    "unit": "mario/Enemy/bossgesso",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0534",
+    "job": "359b08ae-3d86-4f72-9d49-2544eddf4909",
+    "symbol": "execute__19TNerveTobiPukuBoundCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/tobiPuku",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0307",
+    "job": "e3132dbf-36de-42f5-aced-c631935f98d7",
+    "symbol": "reset__11TFireWanwanFv",
+    "unit": "mario/Enemy/fireWanwan",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0167",
+    "job": "9167f4ff-3407-4de5-a772-ce41913e674c",
+    "symbol": "init__10TBossGessoFP12TLiveManager",
+    "unit": "mario/Enemy/bossgesso",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0298",
+    "job": "66f4c10a-8911-4c7f-95e6-8e681ad93b55",
+    "symbol": "execute__19TNerveFireWanwanDieCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/fireWanwan",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0415",
+    "job": "cddffdca-59b4-4e52-8859-1b18c9dfe1ac",
+    "symbol": "reset__10TRollEnemyFv",
+    "unit": "mario/Enemy/igaiga",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0184",
+    "job": "121e0d69-995c-4a0b-9e04-963854ecfe13",
+    "symbol": "execute__16TNerveBPTumbleInCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/bosspakkun",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0512",
+    "job": "2a377c32-7326-4c61-85a7-5f00d6585ee1",
+    "symbol": "attackToMario__7TTelesaFv",
+    "unit": "mario/Enemy/telesa",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0521",
+    "job": "c9eaa3af-2dee-4eff-a538-f460300762ac",
+    "symbol": "load__18TMarioModokiTelesaFR20JSUMemoryInputStream",
+    "unit": "mario/Enemy/telesa",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0407",
+    "job": "bb2aa38b-1769-4667-a9fd-42dcc7703aaa",
+    "symbol": "RollEnemyBodyCallback__FP7J3DNodei",
+    "unit": "mario/Enemy/igaiga",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0450",
+    "job": "b9e089b2-bad5-42f0-825c-c6edfc192c53",
+    "symbol": "reset__11TLimitKoopaFv",
+    "unit": "mario/Enemy/limitkoopa",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0160",
+    "job": "e60b4ecc-d028-4848-82b0-fffbb69ced79",
+    "symbol": "doAttackSkipRope__10TBossGessoFv",
+    "unit": "mario/Enemy/bossgesso",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0301",
+    "job": "7efae787-92a1-4323-859b-756818980616",
+    "symbol": "execute__28TNerveFireWanwanRecoverGraphCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/fireWanwan",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0451",
+    "job": "891fa7ab-4506-4b72-b331-672cb6a2496c",
+    "symbol": "startHipDrop__11TLimitKoopaFv",
+    "unit": "mario/Enemy/limitkoopa",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0448",
+    "job": "88c05b38-8970-4c88-aa14-3d93b53ea7c7",
+    "symbol": "execute__23TNerveLimitKoopaGetDownCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/limitkoopa",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0173",
+    "job": "12a69640-0fe7-49c0-a788-ca32382a1c1a",
+    "symbol": "calcHeadDir__18TBossPakkunMtxCalcFUs",
+    "unit": "mario/Enemy/bosspakkun",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0299",
+    "job": "a835ce18-5ac2-487b-afb9-606f4ff86245",
+    "symbol": "execute__22TNerveFireWanwanEscapeCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/fireWanwan",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0190",
+    "job": "e5b29079-b791-4c65-9261-1610d78aebfe",
+    "symbol": "perform__11TBossPakkunFUlPQ26JDrama9TGraphics",
+    "unit": "mario/Enemy/bosspakkun",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  }
+]

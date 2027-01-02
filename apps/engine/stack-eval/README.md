@@ -2,7 +2,7 @@
 
 ## Source-quality advisory
 
-Use [binary source quality](quality/binary/README.md) to test whether a maintainer would keep a rewrite. The isolated `--rubric binary` replay asks Opus for Accept or Reject. The older `quality` mode reproduces [historical comparisons](quality/README.md). Neither mode can publish a patch.
+Use [binary source quality](quality/binary/README.md) to test whether a maintainer would keep a rewrite. See the [201-patch comparison](quality/binary/FOLLOWUP.md) for the latest results. The isolated `--rubric binary` replay asks Opus for Accept or Reject. The older `quality` mode reproduces [historical comparisons](quality/README.md). Neither mode can publish a patch.
 
 See the [measured results](RESULTS.md) for the frozen PR #498 sample.
 
