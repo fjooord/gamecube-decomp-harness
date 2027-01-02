@@ -67,13 +67,15 @@ Confirmation gained 11.8 percentage points. The same bootstrap procedure gave an
 
 | Case | Expected | Wrong runs | Decisive difference |
 | --- | --- | ---: | --- |
-| [0287](https://stack-quality-498.review.lascari.dev/?case=0287) | accept | 3 | One scale reference serves nine reads. Opus accepted that part but objected to a separate header type change. |
-| [1055](https://stack-quality-498.review.lascari.dev/?case=1055) | accept | 3 | The result variable disappears. Opus also counted the change from a field read to a getter. |
-| [0224](https://stack-quality-498.review.lascari.dev/?case=0224) | accept | 3 | The reference avoids copying a vector. Opus weighed that against splitting a single condition into two nested checks. |
-| [0460](https://stack-quality-498.review.lascari.dev/?case=0460) | reject | 1 | The respawn logic moves into an existing method. One run credited that change without requiring a separate benefit for the interval alias. |
+| [0287](https://stack-quality-498.review.lascari.dev/?case=0287) | accept | 3 | A scale reference serves nine reads. The same patch changes a header type. The evidence for that type is disputed. |
+| [1055](https://stack-quality-498.review.lascari.dev/?case=1055) | accept | 3 | The direct return removes a temporary but adds a getter. The replay parent already contains part of the broader PR cleanup. |
+| [0224](https://stack-quality-498.review.lascari.dev/?case=0224) | accept | 3 | Opus vetoed a nested condition. The removal test shows that the condition was optional. The required reference avoided a vector copy. |
+| [0460](https://stack-quality-498.review.lascari.dev/?case=0460) | reject | 1 | The majority rejected a redundant interval alias. Opus treated the method body as separate instruction work. No removal test isolates that alias. |
 | [1232](https://stack-quality-498.review.lascari.dev/?case=1232) | accept | 3 | The name stageIndex distinguishes the zero-based index from the one-based stage. Opus thought the subtraction already made this clear. |
 | [0978](https://stack-quality-498.review.lascari.dev/?case=0978) | accept | 2 | The local identifies a switch behind an opaque field. Two runs found the expression clear enough without a name. |
 | [1236](https://stack-quality-498.review.lascari.dev/?case=1236) | accept | 3 | Saving the earlier track avoids repeating a constant. Opus preferred the original explicit assignments. |
+
+An independent diagnostic pass checked every case with a wrong answer. The labels and scores stayed fixed. The lone v2 false approval on confirmation, case 0460, exposes a scope disagreement. Its score counts as a miss. It does not establish that a required padding edit passed.
 
 ## Recommendation
 
