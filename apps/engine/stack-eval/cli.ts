@@ -9,7 +9,8 @@ import { version } from "../agent"
 import { listen } from "../mcp"
 import { rubricPrompt } from "./quality"
 import { cases, file, loadArchive, prepare, ReplayError, sha } from "./inputs"
-import { models, replay } from "./replay"
+import { panel } from "./matrix"
+import { replay } from "./replay"
 
 function writer(dir: string) {
   mkdirSync(dir, { mode: 0o700 })
@@ -31,15 +32,17 @@ function options() {
   const { values: v } = parseArgs({ args: Bun.argv.slice(2), options: {
     cases: string, db: string, archive: string, image: string, game: string, objects: string,
     out: string, id: string, split: string, all: { type: "boolean" }, run: { type: "boolean" },
-    repeat: string, parallel: string, rubric: string
+    repeat: string, parallel: string, rubric: string, panel: string
   } })
   if (!v.out || !v.image || !v.game || !v.objects || !!v.db === !!v.archive ||
       [v.id, v.split, v.all].filter(x => x !== undefined).length !== 1)
-    throw new Error("Use --out NEW --image IMAGE --game ORIGINAL --objects GIT_DIR (--db DB | --archive JSON) (--id ID | --split tune|held | --all) [--cases FILE] [--repeat N] [--parallel N] [--rubric evidence|quality] [--run]")
+    throw new Error("Use --out NEW --image IMAGE --game ORIGINAL --objects GIT_DIR (--db DB | --archive JSON) (--id ID | --split tune|held | --all) [--cases FILE] [--repeat N] [--parallel N] [--rubric evidence|quality] [--panel low|medium|xhigh|sol-low|sol-high] [--run]")
   const repeat = Number(v.repeat ?? 1), parallel = Number(v.parallel ?? 1)
   if (![repeat, parallel].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error("Expected positive counts")
   const rubric = v.rubric ?? "evidence"
   const prompt = rubricPrompt(rubric)
+  if (v.panel !== undefined && rubric !== "quality") throw new Error("--panel requires --rubric quality")
+  const models = panel(v.panel)
   const raw = readFileSync(v.cases ?? resolve(import.meta.dir, "cases.json"), "utf8")
   const entries = Schema.decodeUnknownSync(Schema.fromJsonString(cases))(raw)
   if (new Set(entries.map(c => String(c.id))).size !== entries.length) throw new Error("Duplicate case id")
@@ -57,14 +60,14 @@ function options() {
   if (new Set(selected.map(c => c.job)).size !== selected.length) throw new Error("Select one case per checked job")
   const image = execFileSync("podman", ["image", "inspect", "--format", "{{.Id}}", v.image], { encoding: "utf8" }).trim()
   if (!/^[a-f0-9]{64}$/.test(image)) throw new Error("Missing local image")
-  return { rubric, prompt, out: resolve(v.out), game: resolve(v.game), objects: resolve(v.objects), db: v.db, archive: v.archive,
+  return { rubric, prompt, models, out: resolve(v.out), game: resolve(v.game), objects: resolve(v.objects), db: v.db, archive: v.archive,
     repeat, parallel, image, selected, run: v.run ?? false, casesHash: sha(raw) }
 }
 
 const sources = [
   "../agent.ts", "../review.ts", "../review-cli.ts", "../pair.ts", "../frame-parts.ts", "../tools.ts",
   "../inspection.ts", "../mcp.ts", "../facts.ts", "../model.ts", "../gateway.ts", "../sandbox.ts",
-  "../measure/build.py", "../measure/origin.ts", "prepare.py", "archive.py", "cli.ts", "inputs.ts", "replay.ts", "quality.ts"
+  "../measure/build.py", "../measure/origin.ts", "prepare.py", "archive.py", "cli.ts", "inputs.ts", "replay.ts", "quality.ts", "matrix.ts"
 ]
 const message = (cause: Cause.Cause<unknown>) => {
   const failure = Cause.squash(cause)
@@ -73,7 +76,7 @@ const message = (cause: Cause.Cause<unknown>) => {
 }
 
 const runSuite = (opts: ReturnType<typeof options>, save: ReturnType<typeof writer>) => Effect.gen(function* () {
-  const { game, objects, image, selected, repeat, parallel, run, out, casesHash } = opts
+  const { game, objects, image, selected, repeat, parallel, run, out, casesHash, models } = opts
   const mode = run ? "inference" : "preflight"
   save("manifest", { mode, rubric: opts.rubric, started: new Date(), models, repeat, parallel, image, casesHash, selected,
     bun: Bun.version, promptHash: sha(opts.prompt), sources: Object.fromEntries(sources.map(s => [s, sha(file(s))])) })
@@ -107,7 +110,7 @@ const runSuite = (opts: ReturnType<typeof options>, save: ReturnType<typeof writ
       const key = { id: c.id, job: c.job, repeat: n, mode, start }
       store("started", key)
       const outcome = ready._tag === "Failure" ? ready : yield* Effect.result(
-        replay(archive, ready.success.row, ready.success.copy, ready.success.result, image, store, host, opts.prompt)
+        replay(archive, ready.success.row, ready.success.copy, ready.success.result, image, store, host, opts.prompt, models)
           .pipe(Effect.scoped, Effect.timeout("30 minutes"), Effect.sandbox))
       const result = { ...key, ms: Date.now() - start, ...(outcome._tag === "Failure"
         ? { status: "error", error: message(outcome.failure) } : outcome.success) }

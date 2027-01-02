@@ -1,19 +1,64 @@
 # Source-quality replay
 
-This advisory rubric asks whether a stack-only rewrite improves the C++ source when the match score stays unchanged. It is separate from the unattended evidence gate.
+This offline review asks which edits a C++ maintainer would keep at an unchanged match score. The unattended evidence gate and its dashboard preview keep their existing rules.
 
-The 24 checked cases are provisional source-quality labels. The tuning split has 12 cases. The held-out split has 12 cases. Both splits contain four accepts, four case-by-case reviews and four rejects. A case contains the real parent patch, archived facts and read-only inspection tools. It does not expose labels, old verdicts or final PR text.
+The [first experiment](RESULTS.json) compared two different tasks on 24 cases. It asked for historical evidence in one arm and source quality in the other. Keep these cases for regression testing. The [expansion](expansion/README.md) adds 12 tuning and 36 held-out cases from separate files and jobs. The new comparison asks for source quality in **both** arms. The labels are provisional.
 
-Run the baseline and advisory prompts from the isolated replay directory.
+## Reproduce the comparison
 
-```sh
-python3 precheck.py tune-preflight
-sh run.sh tune --rubric evidence --run --repeat 3 --out tune-evidence
-sh run.sh tune --rubric quality --run --repeat 3 --out tune-quality
-python3 precheck.py held-preflight
-sh run.sh held --rubric evidence --run --repeat 3 --out held-evidence
-sh run.sh held --rubric quality --run --repeat 3 --out held-quality
-python3 -B apps/engine/stack-eval/quality_score.py RESULTS --cases apps/engine/stack-eval/quality
+Use the [isolated Linux setup](../README.md#5-running) in a private scratch directory. Set `DB` to the read-only archive source and `IMAGE` to the local compiler image. Use two independent copies of this branch's engine with their dependencies. Name the current one `engine` and the other `baseline`. In the baseline copy, restore only `stack-eval/quality.ts` from commit `43cbfaf75`. Do not replace the worker or unattended reviewer.
+
+Create one archive for all four files so the history and facts stay fixed. Keep all outputs outside the game and the repository. Choose a concurrency cap that fits the host. Run the commands in the same Bash shell.
+
+```bash
+set -euo pipefail
+umask 077
+eval_dir=engine/stack-eval
+cases=$eval_dir/quality
+mkdir -p tmp regression matrix
+export TMPDIR="$PWD/tmp"
+python3 - "$cases" <<'PY' | python3 -IS "$eval_dir/archive.py" "$DB" > archive.json
+import json, pathlib, sys
+base = pathlib.Path(sys.argv[1])
+print(json.dumps([c["job"] for folder in (base, base / "expansion")
+                  for split in ("held","tune")
+                  for c in json.loads((folder / (split + ".json")).read_bytes())]))
+PY
+common=(--game original --objects objects.git --image "$IMAGE" --archive archive.json
+        --all --parallel 6 --rubric quality)
+for part in regression expansion; do
+  folder=$cases out=regression
+  if [[ $part == expansion ]]; then folder=$cases/expansion out=.; fi
+  for split in tune held; do
+    bun "$eval_dir/cli.ts" "${common[@]}" --cases "$folder/$split.json" --out "$out/$split-preflight"
+  done
+done
 ```
 
-`accept` maps to a natural recommendation. `review` maps to an unsure or held recommendation. `reject` maps to a nudge recommendation. A combined pass requires both readers to agree. Repeated runs report per-reader variation. Ford verification is recorded separately on the review page and is currently zero.
+Check the preflight inputs, patch attribution and all seven probes before inference. The historical directory suffix `-evidence` denotes the **original quality prompt** here. The suffix `-quality` denotes the revised prompt. Process tuning first. Freeze the wording before testing the held cases.
+
+```bash
+for split in tune held; do
+  for part in regression expansion; do
+    folder=$cases out=regression
+    if [[ $part == expansion ]]; then folder=$cases/expansion out=.; fi
+    args=("${common[@]}" --cases "$folder/$split.json" --run --repeat 3)
+    bun baseline/stack-eval/cli.ts "${args[@]}" --out "$out/$split-evidence"
+    bun "$eval_dir/cli.ts" "${args[@]}" --out "$out/$split-quality"
+  done
+done
+python3 -B "$eval_dir/generalization.py" . > generalization.json
+for panel in low medium xhigh sol-low sol-high; do
+  bun "$eval_dir/cli.ts" "${common[@]}" --cases "$cases/expansion/held.json" \
+    --run --repeat 3 --panel "$panel" --out "matrix/$panel"
+done
+python3 -B "$eval_dir/matrix_score.py" . > matrix.json
+```
+
+Each panel supplies two independent sessions. The default high-effort run supplies Opus and Astra at high. The low, medium and xhigh panels use those models at the specified effort. The two Sol panels pair low with medium and high with xhigh. Score individuals separately. Timing depends on reader position, retry policy and load.
+
+## Historical run
+
+The saved comparison used the CLI from `43cbfaf75` for both arms. The grid subsequently added panel selection in `cli.ts`, `replay.ts` and `matrix.ts`. The scorer checks that only these sources differ, plus the expected prompt change from preflight. Use `generalization.py --historical` only to rescore the archived runs. It checks the regression scheduling limits of 12 and 3. The primary comparison still requires the same limit on both arms.
+
+The scorer checks the actual parent, facts, inputs, CLI versions, model settings and completed answers. It never fills a missing answer. A natural vote means accept, unsure means review, and nudge means reject. Disagreement or an engine hold sends a case to review. This advisory rule cannot authorize publication.

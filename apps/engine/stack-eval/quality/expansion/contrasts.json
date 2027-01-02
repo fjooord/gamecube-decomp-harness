@@ -1,0 +1,10 @@
+[
+  {"test":"A named threshold must explain more than the getter", "ids":["0328","0384"]},
+  {"test":"A measured quantity versus a forwarded component", "ids":["1154","0880"]},
+  {"test":"An input role versus a member alias", "ids":["1049","1173"]},
+  {"test":"Iteration over related actions versus expansion of one operation", "ids":["0567","0023"]},
+  {"test":"A purposeful intermediate versus a mechanical conversion", "ids":["0886","1058"]},
+  {"test":"Real reuse versus hiding a named constant", "ids":["0786","0039"]},
+  {"test":"Similar nested guards with different information gain", "ids":["1116","1096"]},
+  {"test":"The same local name with different lifetimes", "ids":["0807","0490"]}
+]

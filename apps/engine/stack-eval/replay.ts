@@ -2,15 +2,14 @@ import { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
 import { emptyUsage } from "../gateway"
 import { inspectionTools, type AgentHost, type Tool } from "../mcp"
-import { secondModel } from "../pair"
-import { defaultReviewer, reviewerEffort, reviewPrompt, type Reviewer } from "../review"
+import { panel, type Panel } from "./matrix"
+import { reviewPrompt, type Reviewer } from "../review"
 import { cliReviewer, verdictSchema } from "../review-cli"
 import { sandbox } from "../sandbox"
 import { Journal } from "../store"
 import { tools, type Progress } from "../tools"
 import { ReplayError, sha, type Archive, type Snapshot, type Staged } from "./inputs"
 
-export const models = [defaultReviewer, secondModel].map(model => ({ model, effort: reviewerEffort(model) }))
 type Save = (name: string, value: unknown) => void
 
 // No engine database, queue, worker, settlement or publisher. checkFinish owns
@@ -53,7 +52,7 @@ const pair = Schema.Struct({ verdict: Schema.String, first: reading, second: rea
 
 export const replay = Effect.fn("stackEval.replay")(function* (
   archive: Archive, row: Snapshot, game: string, staged: Staged, image: string, save: Save,
-  host?: AgentHost["Service"], prompt = reviewPrompt
+  host?: AgentHost["Service"], prompt = reviewPrompt, models: Panel = panel()
 ) {
   const box = yield* sandbox({ image, game, commandSeconds: 90 })
   let seq = 0
@@ -65,7 +64,8 @@ export const replay = Effect.fn("stackEval.replay")(function* (
   }
   let inputHash: string | undefined
   let failedProbe: string | undefined
-  function reader(model: string): Reviewer {
+  function reader(index: 0 | 1): Reviewer {
+    const { model, effort } = models[index]
     return async (input, signal) => {
       const hash = sha(JSON.stringify(input))
       if (inputHash && inputHash !== hash) throw new Error("Invalid request: reader inputs differ")
@@ -74,11 +74,11 @@ export const replay = Effect.fn("stackEval.replay")(function* (
         save("schema", JSON.parse(verdictSchema(input.frame_parts?.map(p => p.id))))
         inputHash = hash
       }
-      record("started", { model, inputHash: hash, at: Date.now() })
+      record("started", { model, effort, inputHash: hash, at: Date.now() })
       const inspections = inspectionTools(reviewTools)
       if (!host) {
         try {
-          if (model === defaultReviewer) save("probes", await probe(inspections, row, signal))
+          if (index === 0) save("probes", await probe(inspections, row, signal))
         } catch (error) {
           failedProbe = String(error)
           throw new Error("Invalid request: inspection probe failed")
@@ -91,7 +91,7 @@ export const replay = Effect.fn("stackEval.replay")(function* (
         }) }
       }
       const request = cliReviewer({
-        model, effort: reviewerEffort(model), prompt, host, tools: () => inspections,
+        model, effort, prompt, host, tools: () => inspections,
         retry: (attempt, ms) => record("retry", { model, attempt, ms }), reply: () => {}
       })
       try {
@@ -110,8 +110,8 @@ export const replay = Effect.fn("stackEval.replay")(function* (
   const checked = JSON.stringify(check)
   const { reviewTools, checkFinish } = tools(row, row.job, journal, {
     ...box, gc: (args, input) => args[0] === "check" ? Effect.succeed(checked) : box.gc(args, input)
-  }, state, reader(defaultReviewer), () => {}, {
-    second: reader(secondModel), facts: () => Effect.succeed(row.report),
+  }, state, reader(0), () => {}, {
+    second: reader(1), facts: () => Effect.succeed(row.report),
     recheckPatch: () => Effect.succeed(checked), ...(support && { importSupport: support }),
     shared: {
       latest: () => check.commit, origin: archive.origin,
@@ -125,7 +125,7 @@ export const replay = Effect.fn("stackEval.replay")(function* (
   const parsed = Schema.decodeUnknownOption(pair)(journal.decision)
   if (parsed._tag === "None") return yield* new ReplayError({ message: "Incomplete pair. See the recorded review and request failures." })
   const decision = parsed.value
-  if (decision.first.model !== defaultReviewer || decision.second.model !== secondModel ||
+  if (decision.first.model !== models[0].model || decision.second.model !== models[1].model ||
       decision.first.why === "no readable verdict" || decision.second.why === "no readable verdict")
     return yield* new ReplayError({ message: "Missing or unreadable reading" })
   return host ? { status: "complete", inputHash, first: decision.first.verdict, firstClass: decision.first.class,
