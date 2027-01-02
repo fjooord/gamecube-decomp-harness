@@ -46,7 +46,7 @@ test("reviewer instructions encode the whole-change contract, tools and live8 in
   expect(reviewPrompt).toContain("At most 40 inspections.")
   for (const term of ["untouched callers", "side edit", "untrusted", "impact({})", 'section:"users"', 'section:"gaps"',
     "diff({unit, symbol", "groupID + 0", "getPosition()", "only the stack", "positive evidence", "specific missing check",
-    "independent fact supporting this exact edit", '"fact":"none","where":""'])
+    "unchanged pre-run definition", "cannot justify a neighboring rewrite", "independent fact supporting this exact edit", '"fact":"none","where":""'])
     expect(reviewPrompt).toContain(term)
   expect(precedentGuide).toContain("inconclusive")
   expect(precedentGuide).toContain("never as proof of fabrication")
