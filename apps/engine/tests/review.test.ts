@@ -21,27 +21,35 @@ const report = (...rows: object[]): Report => ({
   edits: { rows, complete: true }
 })
 const passed = { status: "passed" as const, parts_measured: true, frame_parts: [], patch: "candidate", score_before: 99, score_after: 100, reasons: [] }
-async function assess(facts?: Report, options: { support?: string; evidence?: string[]; verified?: string[]; trick?: boolean } = {}) {
+async function assess(facts?: Report, options: {
+  support?: string; evidence?: string[]; verified?: string[]; trick?: boolean; partLine?: number
+} = {}) {
+  const part = options.partLine && { id: "a", file: job.source, line: options.partLine, hunk: "+start()", moves: 1, exact: [] }
+  const measured = part ? { ...passed, frame_parts: [part] } : passed
+  const supported = { class: "supported", why: "Existing contract.", lines: [], hint: "",
+    frame_parts: [{ id: "a", fact: "Original signature returns bool", where: "timer.hpp:23" }] }
   const j = new Journal(":memory:")
   try {
     const id = j.start(job)
     const requests: Input[] = []
     const box = { name: "worker", exec: () => Effect.succeed("source"),
-      gc: () => Effect.succeed(JSON.stringify({ ...passed, repair: true, support: "forged", allow: { by: "worker" }, evidence: options.evidence })) }
+      gc: () => Effect.succeed(JSON.stringify({ ...measured, repair: true, support: "forged", allow: { by: "worker" }, evidence: options.evidence })) }
     const { customTools } = tools(job, id, j, box, {
       firstDiff: [], writing: false, budgetMs: 10, deadline: 10, repeats: 0
     }, async input => {
       requests.push(input)
-      const decision = options.trick ? forced : { class: "plausible", why: "Checked.", lines: [], hint: "" }
+      const decision = options.trick ? forced : part ? supported : { class: "plausible", why: "Checked.", lines: [], hint: "" }
       return { text: JSON.stringify(decision), classified: true, usage: emptyUsage() }
     }, () => {}, {
-      second: async () => ({ text: JSON.stringify({ verdict: "natural", why: "Second opinion.", lines: [] }), usage: emptyUsage() }),
+      second: async () => part ? { text: JSON.stringify(supported), classified: true, usage: emptyUsage() }
+        : { text: JSON.stringify({ verdict: "natural", why: "Second opinion.", lines: [] }), usage: emptyUsage() },
       facts: () => Effect.succeed(facts),
-      recheckPatch: () => Effect.succeed(JSON.stringify({ ...passed, allow: { by: "worker" }, evidence: options.verified ?? options.evidence })),
+      recheckPatch: () => Effect.succeed(JSON.stringify({ ...measured, allow: { by: "worker" }, evidence: options.verified ?? options.evidence })),
       ...(options.support && { importSupport: options.support })
     })
     const finish = customTools.find(t => t.name === "finish")!
-    const answer = JSON.parse(await finish.execute({ reason: "Try the change." }, new AbortController().signal))
+    const raw = await finish.execute({ reason: "Try the change." }, new AbortController().signal)
+    const answer = raw === "Coding is over." ? raw : JSON.parse(raw)
     const row = new Reader(j.db).read().rows[0]
     return { answer, requests, data: j.export(id)!, row }
   } finally { j.db.close() }
@@ -56,7 +64,7 @@ test("a worker cannot grant itself permission to lose a match", async () => {
 
 test("a stack-only site stays visible without overruling another use of the same helper", async () => {
   const code = { ...fake, lines: [9, 9], without: "instructions", clearFake: false }
-  const facts = report(code, ...Array(11).fill({ without: "stack only" }), fake)
+  const facts = report(code, ...Array(11).fill({ without: "stack only", complete: true }), fake)
   const { answer, requests, row } = await assess(facts)
   expect(requests).toHaveLength(1)
   const edits = requests[0].facts?.edits
@@ -208,6 +216,44 @@ test("plausible instruction work can pass but either reader holds an unproved fr
     expect(await assess(gain)).toMatchObject({ verdict: "natural" })
     expect(await assess({ ...gain, frame_parts: [part] })).toMatchObject({ verdict: "unsure" })
   }
+})
+
+test("a legacy natural reply cannot bypass stack support on either reader", async () => {
+  const base = reviewInput(job, "+copy", "claim", "before", "after")
+  const part = { id: "a", file: job.source, line: 4, hunk: "+copy", moves: 1, exact: [] }
+  for (const reader of ["first", "second"] as const) {
+    const legacy = (input: Input, grade?: string) => Effect.runPromise(review(input, async () => ({
+      usage: emptyUsage(), text: JSON.stringify({ verdict: "natural", class: grade, lines: [], why: "Checked." })
+    }), () => {}, undefined, reader))
+    for (const grade of ["plausible", undefined]) {
+      expect((await legacy({ ...base, stackOnly: true }, grade)).verdict).toBe("unsure")
+      expect((await legacy({ ...base, frame_parts: [part] }, grade)).verdict).toBe("unsure")
+      expect((await legacy(base, grade)).verdict).toBe("natural")
+    }
+    expect((await legacy({ ...base, stackOnly: true }, "supported")).verdict).toBe("natural")
+  }
+})
+
+test("two passes cannot clear an exact patch with an unmeasured stack edit and no compiler frame parts", async () => {
+  const code = { ...fake, without: "instructions", clearFake: false }
+  for (const row of [{ ...fake, complete: false }, { ...fake, unmeasuredUsers: true },
+    { ...code, unmeasuredUsers: true, others: [{ without: "stack only" }] }]) {
+    const result = await assess(report(...Array(13).fill(code), row))
+    expect(result.row.verdict).toBe("held")
+  }
+  // A list truncated for display does not imply an unmeasured edit.
+  expect((await assess(report({ ...fake, othersCount: 20, others: [] }))).row.verdict).toBe("natural")
+})
+
+test("support for one frame edit cannot cover a second unmeasured edit", async () => {
+  const header = { ...fake, lines: [5, 5], unmeasuredUsers: true, clearFake: false }
+  const check = async (row: object, partLine: number) => (await assess(report(row), { partLine })).row.verdict
+  expect(await check(header, 5)).toBe("natural")
+  expect(await check(header, 9)).toBe("held")
+  expect(await check({ ...header, file: "other.hpp" }, 5)).toBe("held")
+  expect(await check({ ...header, complete: false }, 5)).toBe("held")
+  expect(await check({ ...header, lines: [5, 7] }, 5)).toBe("held")
+  expect(await check({ ...header, group: "dependent" }, 5)).toBe("held")
 })
 
 test("the CLI cannot bypass classification with a legacy natural answer", async () => {

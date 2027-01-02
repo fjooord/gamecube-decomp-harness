@@ -923,7 +923,7 @@ test.skipIf(!ready)("a correction exposes a new frame vote and queues both reade
       const read = async (input: import("../review").Input) => {
         reads++
         expect(input.frame_parts).toMatchObject([{ id: "frame-a", evidence: expect.stringContaining("gameLoop") }])
-        return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Same job.",
+        return { text: JSON.stringify({ verdict: "natural", class: "supported", lines: [], why: "Same job.",
           frame_parts: [{ id: "frame-a", fact: "Same receiver and value use.", where: "gameLoop" }] }),
           usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }
       }
@@ -1522,9 +1522,14 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("code right via " +
       const shared = yield* sharedGame(j, game, image)
       const { id, snapshot } = yield* shared.dispatch(target)
       expect(readFileSync(resolve(snapshot.game, target.source), "utf8")).toBe("stack\n")
+      const supported = async (input: import("../review").Input) => {
+        expect(input.stackOnly).toBe(true)
+        return { classified: true, text: JSON.stringify({ class: "supported", lines: [], hint: "", why: "Verified the declaration." }),
+          usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }
+      }
       const result = yield* work(target, id, j, { ...config, shared, ...snapshot, search: false }, () => {}, [
         edit(target.source, "stack", "right"), finish, { text: "Done" }
-      ])
+      ], supported, supported)
       expect(result.check).toMatchObject({ score_after: 100, integrated: shared.latest() })
     })).pipe(Effect.provide(AgentHost.layer)))
     catalog.refresh()

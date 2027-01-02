@@ -20,7 +20,8 @@ export function sameEdits(a: string, b: string) {
 
 export const reviewPair = Effect.fn("engine.reviewPair")(function* (
   input: Input, firstReader: Reviewer, secondReader: Reviewer, journal: Journal, id: string, check: Check,
-  unavailable: (down: boolean) => void, settlement?: { job: string; patch: string; reason: string }
+  unavailable: (down: boolean) => void, settlement?: { job: string; patch: string; reason: string },
+  coverageGap?: string
 ) {
   const parts = input.frame_parts ?? []
   if (settlement && sameEdits(settlement.patch, input.patch) &&
@@ -69,6 +70,8 @@ export const reviewPair = Effect.fn("engine.reviewPair")(function* (
   if (first.verdict === "unsure" || second?.verdict === "unsure")
     return { ...pair, ...evidence, verdict: "held" as const, lines: [], why: first.verdict === "unsure" ? first.why : second!.why }
   if (first.verdict === "nudge") return { ...first, ...pair }
+  if (coverageGap && second?.verdict === "natural")
+    return { ...pair, ...evidence, verdict: "held" as const, lines: [], why: coverageGap }
   if (second?.verdict === "natural") return { ...first, ...pair }
   return { ...pair, ...evidence, verdict: "held" as const, lines: [], why: second?.why ?? "no second reading" }
 })

@@ -79,6 +79,24 @@ function editRows(r: Report) {
   return record(r.edits) && Array.isArray(r.edits.rows) ? r.edits.rows.filter(record).map(checkedRow) : []
 }
 
+// A partial removal test can expose a frame dependency that the compiler
+// did not isolate. Check all rows, including those outside the prompt window.
+export function frameCoverageGap(impact: ReturnType<typeof impactRows>) {
+  const gap = impact.gaps.find(g => {
+    const row = impact.edits[g.edit]
+    if (!stack(row)) return false
+    if (!g.complete) return true
+    if (!g.unmeasuredUsers) return false
+    // A shared header may have unmeasured callers even when its removal
+    // test completed. A matching compiler part still needs both citations.
+    // Never let one location stand for a group of dependent edits.
+    if (row.group || !Array.isArray(g.lines) || g.lines.length !== 2 || g.lines[0] !== g.lines[1]) return true
+    const [line] = g.lines
+    return !impact.frame_parts.some(part => part.file === g.file && part.line === line)
+  })
+  if (gap) return "Incomplete stack measurement at " + location(impact.edits[gap.edit], gap.file) + "."
+}
+
 function invented(row: Record<string, unknown>) {
   const made = Array.isArray(row.made) ? row.made.filter(record) : []
   return made.flatMap(x => x.map === false && typeof x.form === "string" ? [x.form] : [])

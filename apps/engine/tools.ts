@@ -1,4 +1,4 @@
-import { byPlace, checkFacts, forJudge, impactRows, incomplete, unsupportedEdits, type Report } from "./facts"
+import { byPlace, checkFacts, forJudge, frameCoverageGap, impactRows, incomplete, unsupportedEdits, type Report } from "./facts"
 import { diffArgs, impactArgs, impactDescription, impactPage } from "./inspection"
 import { Value } from "typebox/value"
 import type { Approval, Takeout } from "./jobs"
@@ -403,7 +403,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           [input.claim, input.before, input.after, importSupport].join("\n"))
         if (prior) input.madeInThisRun = prior
         const response = yield* reviewPair(input, reviewer, options.second, journal, id, result, unavailable,
-          options.settlement).pipe(Effect.result)
+          options.settlement, result.score_after === 100 ? frameCoverageGap(impact) : undefined
+        ).pipe(Effect.result)
         if (response._tag === "Failure") {
           state.stop = "review-error"
           state.reviewerError = response.failure.message

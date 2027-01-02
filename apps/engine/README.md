@@ -215,6 +215,10 @@ Each review records the CLI version, model, effort, time, tokens and verdict.
 The [frame review evaluation](stack-eval/README.md) replays archived checks in isolated copies.
 The judge gives a class and states the evidence in its reason. Supported means natural. Plausible can pass instruction work. It holds any measured frame part. It also holds a stack-only target unless a separate code gain, code-right check or repair applies.
 A trick from the first reader is a nudge. Its forced lines and required hint go to the worker. The lead can see the classes in `status` and the evidence in `job`.
+The same stack rules apply to scripted replies. A bare natural verdict cannot replace a supported class on a stack edit.
+At 100%, incomplete stack removal tests hold an otherwise accepted patch.
+When only caller coverage is missing, a completed single-line edit can proceed if the compiler lists that file and line as a frame part.
+Both readers must still support the part. A different location or one line in a group cannot cover the missing measurement.
 Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
 
 Set `ENGINE_REVIEW_FACTS` to the folder containing the match evidence kit (`facts.py`, `edits.py`, `source.py` and the

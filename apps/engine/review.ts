@@ -51,8 +51,14 @@ const verdict = Schema.Struct({
   frame_parts: Schema.optionalKey(Schema.Unknown)
 })
 export type Verdict = typeof verdict.Type
-// Derive the gate decision from the class. Existing scripted reviewers and saved
-// verdicts retain their original protocol.
+// Apply the same evidence requirement to current and legacy reader replies.
+// Saved verdicts and explicit settlements do not pass through this decoder.
+function requireSupport(value: Verdict, expected: FrameParts = [], stackOnly = false): Verdict {
+  if (value.verdict !== "natural" || value.class === "supported" || (!expected.length && !stackOnly)) return value
+  return { ...value, verdict: "unsure", class: "uncertain", lines: [],
+    why: "Stack edits require independent support. " + value.why }
+}
+
 export function classify(raw: string, expected: FrameParts = [], stackOnly = false): Verdict | undefined {
   const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(classification))(raw, { onExcessProperty: "error" })
   if (decoded._tag === "None") return
@@ -63,9 +69,8 @@ export function classify(raw: string, expected: FrameParts = [], stackOnly = fal
     // Omitting the edit or the remedy cannot turn uncertainty into a finding.
     if (expected.length) return { verdict: "unsure", class: "uncertain", lines: [], why, ...parts }
   } else if (!lines.length && !hint.trim()) {
-    if (grade === "plausible" && (expected.length || stackOnly))
-      return { verdict: "unsure", class: "uncertain", lines, why: "Stack edits require independent support. " + why, ...parts }
-    return { verdict: grade === "uncertain" ? "unsure" : "natural", class: grade, lines, why, ...parts }
+    return requireSupport({ verdict: grade === "uncertain" ? "unsure" : "natural", class: grade, lines, why, ...parts },
+      expected, stackOnly)
   }
 }
 
@@ -176,8 +181,9 @@ export const review = Effect.fn("engine.review")(function* (input: Input, reques
     if (response._tag === "Success") {
       const { text, classified, ...metadata } = response.success
       const parsed = classified ? undefined : Schema.decodeUnknownOption(Schema.fromJsonString(verdict))(text, { onExcessProperty: "error" })
-      const value = classified ? classify(text, input.frame_parts, stackOnly) : parsed?._tag === "Some" ? parsed.value : undefined
-      if (value && consistent(value) && (value.verdict !== "nudge" || value.lines.length)) {
+      const value = classified ? classify(text, input.frame_parts, stackOnly)
+        : parsed?._tag === "Some" && consistent(parsed.value) ? requireSupport(parsed.value, input.frame_parts, stackOnly) : undefined
+      if (value && (value.verdict !== "nudge" || value.lines.length)) {
         const lines = reading === input ? value.lines : value.lines.map(line =>
           line.replace(/[ \t]{1,2}\[(?:people's own line|a worker's line [a-f0-9]{10})\][ \t]*$/gm, ""))
         return { ...decisionFields(value), lines, ...metadata, attempt, ms: Date.now() - start }
