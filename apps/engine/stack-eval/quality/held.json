@@ -1,0 +1,182 @@
+[
+  {
+    "id": "0062",
+    "unit": "mario/Enemy/BossHanachanMain",
+    "job": "f8d95f5a-ff85-4bdd-8581-08bcea27ab63",
+    "symbol": "execDamage__13TBossHanachanFv",
+    "label": 2,
+    "split": "held",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "accept",
+      "form": "loop",
+      "verified": false
+    }
+  },
+  {
+    "id": "0807",
+    "unit": "mario/MoveBG/Item",
+    "job": "418a2749-67d5-4c15-9075-f195e2a586b1",
+    "symbol": "receiveMessage__9TEggYoshiFP9THitActorUl",
+    "label": 2,
+    "split": "held",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "accept",
+      "form": "context",
+      "verified": false
+    }
+  },
+  {
+    "id": "1032",
+    "unit": "mario/NPC/NpcChange",
+    "job": "cf2242f9-5c91-453d-84e5-224b8cef4a0b",
+    "symbol": "releaseTaken___8TBaseNPCFv",
+    "label": 2,
+    "split": "held",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "accept",
+      "form": "context",
+      "verified": false
+    }
+  },
+  {
+    "id": "0118",
+    "unit": "mario/Enemy/bgtentacle",
+    "job": "1788baca-e270-4858-943c-6b598853f294",
+    "symbol": "perform__11TBGTentacleFUlPQ26JDrama9TGraphics",
+    "label": 2,
+    "split": "held",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "accept",
+      "form": "concept",
+      "verified": false
+    }
+  },
+  {
+    "id": "1008",
+    "unit": "mario/NPC/NpcAnm",
+    "job": "763aa853-af20-4dc6-ac25-5e6526acd2ea",
+    "symbol": "npcMadding__8TBaseNPCFv",
+    "label": 2,
+    "split": "held",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "review",
+      "form": "alias",
+      "verified": false
+    }
+  },
+  {
+    "id": "0933",
+    "unit": "mario/MoveBG/MapObjMamma",
+    "job": "2f04a3ea-c767-4ed5-9ff3-25dba44164d8",
+    "symbol": "withering__11TSandCastleFv",
+    "label": 2,
+    "split": "held",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "review",
+      "form": "split",
+      "verified": false
+    }
+  },
+  {
+    "id": "0707",
+    "unit": "mario/MSound/MSoundSE",
+    "job": "41014d3f-1638-4b80-afa1-a3899aefc03d",
+    "symbol": "randPlay__Q214MSoundSESystem10MSRandPlayFUl",
+    "label": 2,
+    "split": "held",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "review",
+      "form": "context",
+      "verified": false
+    }
+  },
+  {
+    "id": "1141",
+    "unit": "mario/Player/MarioSwim",
+    "job": "7fe9bd1d-df9f-4b72-815a-c7fd817e9b9a",
+    "symbol": "checkSwimJump__6TMarioFv",
+    "label": 2,
+    "split": "held",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "review",
+      "form": "context",
+      "verified": false
+    }
+  },
+  {
+    "id": "0916",
+    "unit": "mario/MoveBG/MapObjMamma",
+    "job": "689477dc-b4e6-4ea5-960c-958f2c56fea5",
+    "symbol": "__ct__23TMammaMirrorMapOperatorFPCc",
+    "label": 2,
+    "split": "held",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "reject",
+      "form": "loop",
+      "verified": false
+    }
+  },
+  {
+    "id": "0814",
+    "unit": "mario/MoveBG/MapObjBall",
+    "job": "84eb76e5-3577-4209-9a2e-f61b3c6d99af",
+    "symbol": "appearing__11TResetFruitFv",
+    "label": 2,
+    "split": "held",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "reject",
+      "form": "split",
+      "verified": false
+    }
+  },
+  {
+    "id": "0688",
+    "unit": "mario/MSound/MSHandle",
+    "job": "c2f9b274-c0f7-4f1d-8dfe-27c905197506",
+    "symbol": "setSeDistanceVolume__8MSHandleFUc",
+    "label": 2,
+    "split": "held",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "reject",
+      "form": "alias",
+      "verified": false
+    }
+  },
+  {
+    "id": "0478",
+    "unit": "mario/Enemy/poihana",
+    "job": "2e9b1c83-7690-41a2-a714-426a834118f9",
+    "symbol": "walkBehavior__8TPoiHanaFif",
+    "label": 2,
+    "split": "held",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "reject",
+      "form": "split",
+      "verified": false
+    }
+  }
+]

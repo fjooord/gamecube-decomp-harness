@@ -53,7 +53,7 @@ const pair = Schema.Struct({ verdict: Schema.String, first: reading, second: rea
 
 export const replay = Effect.fn("stackEval.replay")(function* (
   archive: Archive, row: Snapshot, game: string, staged: Staged, image: string, save: Save,
-  host?: AgentHost["Service"]
+  host?: AgentHost["Service"], prompt = reviewPrompt
 ) {
   const box = yield* sandbox({ image, game, commandSeconds: 90 })
   let seq = 0
@@ -91,7 +91,7 @@ export const replay = Effect.fn("stackEval.replay")(function* (
         }) }
       }
       const request = cliReviewer({
-        model, effort: reviewerEffort(model), prompt: reviewPrompt, host, tools: () => inspections,
+        model, effort: reviewerEffort(model), prompt, host, tools: () => inspections,
         retry: (attempt, ms) => record("retry", { model, attempt, ms }), reply: () => {}
       })
       try {

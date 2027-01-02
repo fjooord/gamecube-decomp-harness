@@ -17,7 +17,10 @@ const revision = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/))
 export const cases = Schema.NonEmptyArray(Schema.Struct({
   id: Schema.Union([text, Schema.Int]), job: text, unit: text, symbol: text,
   label: Schema.Literals([1, 2, 3, 4]), checked: Schema.Literal(true),
-  split: Schema.Literals(["tune", "held"]), verified: Schema.Boolean
+  split: Schema.Literals(["tune", "held"]), verified: Schema.Boolean,
+  quality: Schema.optionalKey(Schema.Struct({
+    decision: Schema.Literals(["accept", "review", "reject"]), form: text, verified: Schema.Boolean
+  }))
 }))
 export type Case = typeof cases.Type[number]
 const probes = Schema.Struct({

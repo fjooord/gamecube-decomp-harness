@@ -1,0 +1,182 @@
+[
+  {
+    "id": "0782",
+    "unit": "mario/MarioUtil/DrawUtil",
+    "job": "b2386df9-9434-43d5-a4b1-1d31c2b678f6",
+    "symbol": "reset__19TTrembleModelEffectFv",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "accept",
+      "form": "loop",
+      "verified": false
+    }
+  },
+  {
+    "id": "0387",
+    "unit": "mario/Enemy/hauntLeg",
+    "job": "0e7adf7b-6cef-4c95-aeb3-b6e058ddcd2f",
+    "symbol": "attackToMario__9THauntLegFv",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "accept",
+      "form": "concept",
+      "verified": false
+    }
+  },
+  {
+    "id": "0386",
+    "unit": "mario/Enemy/hauntLeg",
+    "job": "b9bfa86a-b5aa-47ff-b832-eb90460a487b",
+    "symbol": "HauntLegCallback__FP7J3DNodei",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "accept",
+      "form": "context",
+      "verified": false
+    }
+  },
+  {
+    "id": "0781",
+    "unit": "mario/MarioUtil/DrawUtil",
+    "job": "df427e2f-e845-4aae-a509-c15f32756ad0",
+    "symbol": "movement__19TTrembleModelEffectFv",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "accept",
+      "form": "concept",
+      "verified": false
+    }
+  },
+  {
+    "id": "0209",
+    "unit": "mario/Enemy/bosstelesa",
+    "job": "7be988b2-a76b-4a32-80f2-137c1bbe12af",
+    "symbol": "init__7TBubbleFP12TLiveManager",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "review",
+      "form": "alias",
+      "verified": false
+    }
+  },
+  {
+    "id": "0693",
+    "unit": "mario/MSound/MSound",
+    "job": "6e557eef-12f0-476e-b17a-3a347d2a42c1",
+    "symbol": "fadeOutAllSound__6MSoundFUl",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "review",
+      "form": "alias",
+      "verified": false
+    }
+  },
+  {
+    "id": "0694",
+    "unit": "mario/MSound/MSound",
+    "job": "e19c8c07-532b-44eb-8f15-8e771ca91fda",
+    "symbol": "loadWaveBackword__10MSLoadWaveFPQ38JASystem13WaveArcLoader7TObject",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "review",
+      "form": "split",
+      "verified": false
+    }
+  },
+  {
+    "id": "0317",
+    "unit": "mario/Enemy/gatekeeper",
+    "job": "491ea904-01e6-443f-bcb4-dc3ea4df8d85",
+    "symbol": "execute__15TNerveBGKAppearCFP24TSpineBase<10TLiveActor>",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "review",
+      "form": "alias",
+      "verified": false
+    }
+  },
+  {
+    "id": "0692",
+    "unit": "mario/MSound/MSound",
+    "job": "b3f03393-ed2e-432a-9d05-d070cd017315",
+    "symbol": "exitStage__6MSoundFv",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "reject",
+      "form": "loop",
+      "verified": false
+    }
+  },
+  {
+    "id": "0333",
+    "unit": "mario/Enemy/graph",
+    "job": "43475dac-135d-4ba5-9b7f-fc3c22e3a395",
+    "symbol": "getEscapeFromMarioIndex__9TGraphWebCFiiRCQ29JGeometry8TVec3<f>Ul",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "reject",
+      "form": "other",
+      "verified": false
+    }
+  },
+  {
+    "id": "0205",
+    "unit": "mario/Enemy/bosstelesa",
+    "job": "479df05b-83d8-4936-a72e-0f49dac85bf4",
+    "symbol": "generateSlotItem__11TBossTelesaFv",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "reject",
+      "form": "split",
+      "verified": false
+    }
+  },
+  {
+    "id": "0779",
+    "unit": "mario/MarioUtil/DrawUtil",
+    "job": "4edb00f0-a463-4808-a88e-15ecb819859c",
+    "symbol": "SMS_ResetDamageFogEffect__FP12J3DModelData",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "reject",
+      "form": "alias",
+      "verified": false
+    }
+  }
+]

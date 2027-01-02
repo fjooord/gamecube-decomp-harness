@@ -1,5 +1,9 @@
 # Replay a checked frame edit
 
+## Source-quality advisory
+
+The isolated `--rubric quality` replay evaluates whether a stack-only rewrite is useful source code. It does not change the unattended evidence policy. See [quality/README.md](quality/README.md).
+
 See the [measured results](RESULTS.md) for the frozen PR #498 sample.
 
 ## 1. Subject under test
