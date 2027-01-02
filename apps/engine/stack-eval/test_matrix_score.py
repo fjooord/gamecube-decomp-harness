@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from matrix_score import HELD, evaluate, paired_bootstrap, preflight
-from score import read
+from score import read, read_run
 from test_quality_score import save
 
 
@@ -101,6 +101,10 @@ class Matrix(unittest.TestCase):
         self.assertEqual([(r["id"], r["all"]["correct"]) for r in ranking[:2]],
                          [("gpt-6.1-sol/medium", 108), ("gpt-6.1-sol/high", 107)])
         self.assertEqual(ranking[0]["medianMs"], 118.5)
+        self.assertEqual(ranking[0]["blind"]["correct"], 26 * 3)
+        self.assertEqual(ranking[0]["contrasts"], {"correct": 21, "total": 21})
+        self.assertEqual(set(report["opusAstra"]), {"low", "medium", "high", "xhigh"})
+        self.assertEqual(report["opusAstra"]["low"]["byClass"]["review"]["correct"], 36)
         self.assertEqual(ranking[1]["medianMs"], 18.5)
         self.assertEqual(ranking[0]["all"]["varied"], 0)
         self.assertEqual(ranking[1]["all"]["varied"], 1)
@@ -218,3 +222,35 @@ class Matrix(unittest.TestCase):
     def test_requires_the_whole_held_split(self):
         with self.assertRaisesRegex(ValueError, "12 held"):
             preflight(self.root, read(HELD)[:-1])
+
+    def test_rerun_only_replaces_an_entire_failed_case(self):
+        cases = read(HELD)
+        folder = self.root / "matrix/xhigh"
+        key = cases[0]["id"]
+        retry = folder.with_name("xhigh-" + key)
+        retry.mkdir()
+        for name in ("archive.json", "runtime.json", "prompt.json", "case-1"):
+            (retry / name).symlink_to(folder / name)
+        manifest = read(folder / "manifest.json")
+        save(retry / "manifest.json", {**manifest, "selected": cases[:1], "parallel": 1})
+        results = read(folder / "results.json")
+        save(retry / "results.json", results[:3])
+        with self.assertRaisesRegex(ValueError, "complete case"):
+            read_run(folder, cases, reruns={key: retry})
+        failed = {**results[0], "status": "error"}
+        # Give the failing case its own result files, detached from the rerun.
+        with TemporaryDirectory() as tmp:
+            from shutil import copytree
+            (retry / "case-1").unlink()
+            copied = copytree(folder / "case-1", Path(tmp) / "copy")
+            (retry / "case-1").symlink_to(copied)
+            with self.replace("matrix/xhigh/results.json", [failed, *results[1:]]), self.replace(
+                "matrix/xhigh/case-1/repeat-1/result.json", failed
+            ):
+                with self.assertRaisesRegex(ValueError, "incomplete"):
+                    evaluate(self.root)
+                report = evaluate(self.root, use_reruns=True)
+                self.assertEqual(report["failedAttemptsReplacedByCase"], {"matrix/xhigh": {key: [1]}})
+                with self.change(retry / "manifest.json", image="other"):
+                    with self.assertRaisesRegex(ValueError, "rerun environment"):
+                        evaluate(self.root, use_reruns=True)

@@ -8,7 +8,7 @@ from random import Random
 from statistics import median
 
 from generalization import DATA, majority
-from quality_score import DECISIONS, recommendation, touched_files
+from quality_score import DECISIONS, recommendation, touched_files, votes
 from score import read, read_run, require
 
 HELD = DATA / "expansion/held.json"
@@ -59,11 +59,11 @@ def preflight(root, cases):
     return m, runtime, reference
 
 
-def check_evidence(folder, cases, reference, rows):
+def check_evidence(folder, cases, reference, rows, reruns):
     times = {"first": [], "second": []}
     for i, case in enumerate(cases, 1):
-        base = folder / f"case-{i}"
         key = case["id"]
+        base = reruns[key] / "case-1" if key in reruns else folder / f"case-{i}"
         expected = reference[key]
         require(read(base / "identity.json") == expected["identity"] and
                 rows[key]["inputHash"] == expected["inputHash"], f"{base}: different identity or input")
@@ -139,30 +139,57 @@ def paired_bootstrap(labels, first, second):
                 ci95=[samples[DRAWS // 40 - 1] / total, samples[39 * DRAWS // 40 - 1] / total])
 
 
-def evaluate(root):
+def evaluate(root, *, use_reruns=False):
     cases = read(HELD)
     labels = {c["id"]: c["quality"]["decision"] for c in cases}
     pre, env, reference = preflight(root, cases)
     versions = {}
     check_panel(root / "held-preflight", pre, env, ARMS["held-quality"], versions)
-    ranking, manifests = [], {}
+    ranking, manifests, replacements, pairs_by_effort = [], {}, {}, {}
     for arm, panel in ARMS.items():
         folder = root / arm
-        m, runtime, rows = read_run(folder, cases)
+        reruns = {}
+        if use_reruns:
+            for r in read(folder / "results.json"):
+                if r["status"] == "error":
+                    key = r["id"]
+                    require(key in labels, "Unknown failed case")
+                    retry = folder.with_name(folder.name + "-" + key)
+                    reruns[key] = retry
+                    replacements.setdefault(arm, {}).setdefault(key, []).append(r["repeat"])
+        m, runtime, rows = read_run(folder, cases, reruns=reruns)
         check_panel(folder, m, runtime, panel, versions)
         require(m["repeat"] == REPEATS and m["rubric"] == "quality", f"{folder}: wrong repeats or rubric")
         require(all(m[k] == pre[k] for k in ("casesHash", "image", "bun")) and
                 runtime["archiveHash"] == env["archiveHash"], f"{folder}: different cases or environment")
         manifests[arm] = m
-        times = check_evidence(folder, cases, reference, rows)
+        times = check_evidence(folder, cases, reference, rows, reruns)
         for side, (model, effort) in zip(("first", "second"), panel, strict=True):
             ranking.append(dict(id=f"{model}/{effort}", arm=arm, side=side, model=model, effort=effort,
                                 **score_reader(labels, rows, side, times[side])))
+        if panel[0][0] == OPUS and panel[1][0] == ASTRA:
+            joint = {k: votes(row)["combined"] for k, row in rows.items()}
+            pairs_by_effort[panel[0][1]] = {
+                "all": summary(joint, labels),
+                "byClass": {y: summary({k: p for k, p in joint.items() if labels[k] == y}, labels)
+                            for y in DECISIONS},
+                "falseAcceptOnReject": sum(p.count("accept") for k, p in joint.items() if labels[k] == "reject"),
+                "falseRejectOnAccept": sum(p.count("reject") for k, p in joint.items() if labels[k] == "accept"),
+                "predictions": joint,
+            }
     changes = check_sources(pre, manifests)
     blind = read(HELD.with_name("blind.json"))
     agreed = [k for k in labels if labels[k] == blind[k]]
+    pairs = [p["ids"] for p in read(HELD.with_name("contrasts.json")) if set(p["ids"]) <= labels.keys()]
     for reader in ranking:
-        reader["agreed"] = summary({k: reader["predictions"][k]["repeats"] for k in agreed}, labels)
+        predictions = {k: v["repeats"] for k, v in reader["predictions"].items()}
+        reader["agreed"] = summary({k: predictions[k] for k in agreed}, labels)
+        reader["blind"] = summary(predictions, blind)
+        reader["contrasts"] = {
+            "total": len(pairs) * REPEATS,
+            "correct": sum(all(predictions[k][n] == labels[k] for k in pair)
+                           for pair in pairs for n in range(REPEATS)),
+        }
     baseline = manifests["held-quality"]
     runs = {arm: dict(started=m["started"], parallel=m["parallel"]) for arm, m in manifests.items()}
     # Reader ID only breaks exact ties for reproducible display and pair selection.
@@ -171,16 +198,20 @@ def evaluate(root):
                   bun=pre["bun"], versions=versions, repeat=REPEATS, promptHash=baseline["promptHash"],
                   preflightPromptHash=pre["promptHash"], preflightQualityHash=pre["sources"]["quality.ts"],
                   sources=baseline["sources"], matrixOverrides=changes, runs=runs)
-    return dict(config=config, labels=labels, verified=sum(c["quality"]["verified"] for c in cases),
-                ranking=ranking, pairedBootstrap=paired_bootstrap(labels, *ranking[:2]))
+    return dict(config=config, labels=labels, failedAttemptsReplacedByCase=replacements,
+                verified=sum(c["quality"]["verified"] for c in cases),
+                ranking=ranking, opusAstra=pairs_by_effort,
+                pairedBootstrap=paired_bootstrap(labels, *ranking[:2]))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path)
+    parser.add_argument("--use-reruns", action="store_true",
+                        help="Replace each errored case with a complete --id run in PANEL-ID")
     args = parser.parse_args()
     try:
-        report = evaluate(args.run_dir)
+        report = evaluate(args.run_dir, use_reruns=args.use_reruns)
     except (OSError, ValueError, KeyError) as error:
         parser.error(str(error))
     print(json.dumps(report, separators=(",", ":"), allow_nan=False))

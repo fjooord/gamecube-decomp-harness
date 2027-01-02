@@ -15,7 +15,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def read_run(root, cases, preflight=False):
+def read_run(root, cases, preflight=False, *, reruns=None):
     manifest = read(root / "manifest.json")
     runtime = read(root / "runtime.json")
     # Early offline preflights did not copy the checked flag to the manifest.
@@ -35,10 +35,28 @@ def read_run(root, cases, preflight=False):
             f"{root}: stale archive")
     rows = {}
     files = {}
+    if reruns:
+        require(not preflight and set(reruns) <= {case["id"] for case in cases}, "Unexpected rerun")
     for index, case in enumerate(cases):
         key = case["id"]
         folder = root / f"case-{index + 1}"
         identity = read(folder / "identity.json")
+        if reruns and key in reruns:
+            # Only replace a failed case, never a vote or a successful case.
+            retry = reruns[key]
+            old = results[index * count:(index + 1) * count]
+            require(any(r["status"] == "error" for r in old), f"{key}: cannot rerun a complete case")
+            for n, r in enumerate(old, 1):
+                require(r == read(folder / f"repeat-{n}/result.json") and r["id"] == key
+                        and r["repeat"] == n and r["job"] == case["job"], f"{key}: stale failed run")
+            new, env, replacement = read_run(retry, [case])
+            ignore = {"parallel", "started", "selected"}
+            require(env == runtime and {k: v for k, v in manifest.items() if k not in ignore}
+                    == {k: v for k, v in new.items() if k not in ignore}
+                    and read(retry / "case-1/identity.json") == identity,
+                    f"{key}: rerun environment or identity changed")
+            rows[key] = replacement[key]
+            continue
         require(case["checked"] and identity["job"] == case["job"] and identity["id"] == key,
                 f"{folder}: wrong job or unchecked")
         row = {k: identity[k] for k in ("parent", "patchHash", "factsHash", "tree")}

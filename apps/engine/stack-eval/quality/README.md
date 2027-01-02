@@ -1,5 +1,7 @@
 # Source-quality replay
 
+See [measured results for all 12 settings](expansion/RESULTS.md).
+
 This offline review asks which edits a C++ maintainer would keep at an unchanged match score. The unattended evidence gate and its dashboard preview keep their existing rules.
 
 The [first experiment](RESULTS.json) compared two different tasks on 24 cases. It asked for historical evidence in one arm and source quality in the other. Keep these cases for regression testing. The [expansion](expansion/README.md) adds 12 tuning and 36 held-out cases from separate files and jobs. The new comparison asks for source quality in **both** arms. The labels are provisional.
@@ -62,3 +64,7 @@ Each panel supplies two independent sessions. The default high-effort run suppli
 The saved comparison used the CLI from `43cbfaf75` for both arms. The grid subsequently added panel selection in `cli.ts`, `replay.ts` and `matrix.ts`. The scorer checks that only these sources differ, plus the expected prompt change from preflight. Use `generalization.py --historical` only to rescore the archived runs. It checks the regression scheduling limits of 12 and 3. The primary comparison still requires the same limit on both arms.
 
 The scorer checks the actual parent, facts, inputs, CLI versions, model settings and completed answers. It never fills a missing answer. A natural vote means accept, unsure means review, and nudge means reject. Disagreement or an engine hold sends a case to review. This advisory rule cannot authorize publication.
+
+## Incomplete model panels
+
+The default scorer requires all results. If a model request times out, keep the failed directory. Rerun all three repetitions for that case with the same case file, panel, archive and environment. Replace `--all` with `--id "$id"` and use `--out "matrix/$panel-$id"`. Then score with `matrix_score.py . --use-reruns`. The report records the failed repetitions. This mode never substitutes a different setting, a single vote or an already complete case.
