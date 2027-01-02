@@ -1,0 +1,2675 @@
+{
+  "cases": {
+    "0322": {
+      "parent": "400e9b3b0938d0287b3b4b82ee56b497e1b9aaf8",
+      "patchHash": "2bb0da860314a6b5d283917be8b8e2917bc118efcf97796ac349cd7cd53b918c",
+      "factsHash": "40a5992f4efc6a62f7006ef130dba8992f0cb511d090d71cb0b0fcb53dc505f9",
+      "tree": "00670aaa3cfbfffb90a7b5002ba4b2e41ced9e7d",
+      "inputHash": "e60132da180e9e59d02a9c8fd89d13a5a795f52761da1befffc3c6419a1f5881",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "1079": {
+      "parent": "47ff9be9d6c73a8736046f5816d8c1a80863ba17",
+      "patchHash": "aa8b5d57c819478dc5ddc2eaeece2f6997f1ead8f14a4fed3c9c8463296457b4",
+      "factsHash": "453d7fad42b80e00b7f03682762096078772cfd5810bccffe9b72b8a46ac0296",
+      "tree": "ee8848bf20aa812f0c0d982311db7f4ab5e466ac",
+      "inputHash": "534b752a8404c10c650cfacf5b04b060b3367a2fe99db486cd5893388597c38a",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "unsure",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "held",
+          "natural"
+        ]
+      }
+    },
+    "0316": {
+      "parent": "4ceb14e948b3330af7f06974067e2bc396bf6689",
+      "patchHash": "f686e3806fed112a58ab3adc707d0ac817a99c42978d37652d9a383d600d1051",
+      "factsHash": "20be45b1034ca2ec4363625612d0adb9f9a3816d76fc7a7b65be12292dc9b002",
+      "tree": "332b8d6c3eddef5c01d8288da3cba69a157f058d",
+      "inputHash": "b87eabe470a4fe1180e2c140e768a78424ed8b0dcbdca1d0c1df69761ea2d899",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0333": {
+      "parent": "862918f48a6396a9fe93abc44de6ec7f6e51d8d5",
+      "patchHash": "435dc1adf16384d8fa1d9323cbf948c3d46039bf921db9fe1c69e27c516169a0",
+      "factsHash": "f39c1e4954b65bc3d9346c5d2cf4e917fe2003052102bc15610585932af33521",
+      "tree": "5f778a55a06d3b613c9f19caddc78dbe5999d6dc",
+      "inputHash": "3a08b1159ba9ecbe290ef02c614a79c86d84414c2a92c86c989f4d2826a2f109",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0318": {
+      "parent": "543aa87d433dd652da5e4a5058e3034a07da28ee",
+      "patchHash": "df9cd66fd323f1073811a6e3f489c9bc26b167a85d1653df68f040f445e9e71d",
+      "factsHash": "e3f5ef8fc31f9730e4b2da2563effd8dd4002bbe22a44ce452ab0037a46fb28d",
+      "tree": "65348d7864d15fd9bc3939b5ec2a49a57eeac5d9",
+      "inputHash": "0b507af36f40d366f53126e1266a3ee9d8930a973d0b4a108cc9c292210d375c",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "1081": {
+      "parent": "08987331aaf4639152e96fd412fea89769739b2a",
+      "patchHash": "ca5a3f6bee96aa1f247b412509630b2a4dbbee5f05bee95e8d347c6ac517f728",
+      "factsHash": "da7f023d06e05fa7cc0ffef78ce70e6d5547be191cc43e97528005f1a1ab13fe",
+      "tree": "6aa3980ffba6587a8d0d777dee3ee8a84c2d8601",
+      "inputHash": "ed1195fc39f8f78fd3781575cf550e66dbfc2689c22aaa79729df00050c6fd3f",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "unsure",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "held",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0342": {
+      "parent": "7120e30d73613d6f80da461372ee7322ee6e9b8b",
+      "patchHash": "e48edebe2af2d173598250a66c74609ee89da9d7e477437b75e2caa8b55367a9",
+      "factsHash": "2aa78415d10cfa909786ea5bd1d44360f6a2b611217d6802d39d748de142bea7",
+      "tree": "3fccf7018086ab6352d84c3db539049635ad05f2",
+      "inputHash": "a96f044947124df21bbd0cf997c65699ae31bb20f6e549647433b33f430dc4de",
+      "baseline": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "1078": {
+      "parent": "1e0e4771b9cfaba5cf66e0be18a1189f7009cc3f",
+      "patchHash": "83d0f6ce2189759a1e47932df8dae15607bbc417d4e2af483e2c0e9cbb2b112b",
+      "factsHash": "50d1950f2eacfdc76e64cabd069da93e9e873f991275f36aa905d9b42aa12ed7",
+      "tree": "e08c87c0532c5e7eccd6164e455f5e16d40e14f1",
+      "inputHash": "b2765fb8cc5add8d58da48de4afa5b4a08980d2ac290ecf1cd198db42f879176",
+      "baseline": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "nudge",
+          "nudge",
+          "unsure"
+        ],
+        "second": [
+          "nudge",
+          "nudge",
+          "unsure"
+        ],
+        "combined": [
+          "nudge",
+          "nudge",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "nudge",
+          "nudge",
+          "nudge"
+        ],
+        "second": [
+          "nudge",
+          "nudge",
+          "nudge"
+        ],
+        "combined": [
+          "nudge",
+          "nudge",
+          "nudge"
+        ]
+      }
+    },
+    "0670": {
+      "parent": "39e9ba1a7c992898496a12c57ed1ecba8580a4bb",
+      "patchHash": "25045a894b1ff7037f75dba6dc6bb3f2d6559817d228f3698595410a7da3caa7",
+      "factsHash": "e8a0ecd7eaba76e0e3ffdba1dab95779dcdcdd876ae0523926082870f0e45d10",
+      "tree": "3b615481aec3acc87b4dc993614d67bb4cf61a3c",
+      "inputHash": "b08bfd366b00455ce2fed18f3859818624e85a71de96e0ec3a6fd225c2e92490",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0691": {
+      "parent": "71b3fd7cd0a2d21a55077d0a48fdd0d97d53ff60",
+      "patchHash": "741bf5159bd534642247aae3e6280ab49311f4919caa693e471ffd20a43b87b1",
+      "factsHash": "5b5b5509d3e7be5293eeaf280c148a85b0da1cbe426ec18bd6819ef5176324f2",
+      "tree": "9cf569f58814749ac2ae7665a51a15cecb7f7422",
+      "inputHash": "98c54e6fb2cc4b9db3acdae618980bfc6f56febf4d52f057b5bfc32f29ce41f0",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0987": {
+      "parent": "8e3164dc5892b4130b48d6a6133a890e80b8d62f",
+      "patchHash": "2964ddc3c4904e70ee58fecce7591d6ab1de4cbe58898487b7277ac95cac5def",
+      "factsHash": "013610c3c073f0b2e773adedfb3c1333a35d9ca06f7b2361cecb08dab2ec8409",
+      "tree": "5fe2ecf527864c6135fadc456ed782f412955ed2",
+      "inputHash": "7ac896f76da4a46c953e19126cbc700337b01f43e017efa858f88dab2366326f",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0613": {
+      "parent": "d16132b4216e2473abe21beb796ab5c06e979744",
+      "patchHash": "94eb4005a62efd238f551295958df87adacf51633a68956a6435ba4b980c8f5e",
+      "factsHash": "7afdd9066a3edf93e673b858aa5b459e632d5eb7213da0d1433e46c99132e2f3",
+      "tree": "0663550564c1908178b718094653e978d56c1aab",
+      "inputHash": "61e866af7f6af55723c1a2a75216c6c0ab76efd47e9a7f0b847fb0c2c4c1a5e6",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0196": {
+      "parent": "71b3fd7cd0a2d21a55077d0a48fdd0d97d53ff60",
+      "patchHash": "bf56dcd7f8475973de7eeb4449cb6e6e65d63208db6006cc925b85647ab496b0",
+      "factsHash": "aeb99b24af1d6dc6d97e6fa89e95d5d7e21b9cc8c975474c86ebd052805e6081",
+      "tree": "f3eb38b95826511c8563c82c026801d4ef6980f8",
+      "inputHash": "e8c37616c9008f76710d070d2c8a041912808787b8851cb890d91101a5e276ec",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0446": {
+      "parent": "e7785ccb028f688565b2c4b45b8e8aa146be7cc7",
+      "patchHash": "e0d62f00f3ecbe19530e16fe390755c8713a50e5033f86e3648b9a6cfa07d714",
+      "factsHash": "3c930c4c03e686fdb0d7879e289fa3d02008e65e14b4570908c48cabd3992825",
+      "tree": "749956ec979260daa66faca8e1f5cf3ef55ef655",
+      "inputHash": "3a660d6f6c441c735d44a4636bcfe73c3245f5778e048e493e25b98768caf4e9",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      }
+    },
+    "0255": {
+      "parent": "41d1d61ab8661114cd2998ea76f6f3eb46cbb682",
+      "patchHash": "dfb4ccfe91eaa2d242863b2b9aafda9b7959db28c5fa2c43f0a81abbc4432b50",
+      "factsHash": "6b28abb4da5af2cccf2866224bce9b15f9b9d1a55e114e07674d0e1131e082ae",
+      "tree": "9de5a62d6c507d9b71275b047bf5a0bdba98e915",
+      "inputHash": "1e55ec32a3624ff084df14a61a14cb0652dbc8dfaaec12ab9a587b95d067c2db",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      }
+    },
+    "0209": {
+      "parent": "2724fa8dd448a4033b73494ae4138ce428fbbf27",
+      "patchHash": "c749588b78a2b9a4cdf3d047229b141140238905049bd1d8b07a129f5293fb0c",
+      "factsHash": "0875b9268d25799e38d12001cfe81e9cc616a2022b2dbc81f5a14967bed400d5",
+      "tree": "27bcd2f54fcd7c51b133b79e10dabfab503de419",
+      "inputHash": "ebf0058431bf6b87c560baed21b94f55c896d146dd2dfdd62ff6939f9670bb3e",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "natural",
+          "unsure",
+          "natural"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "natural",
+          "unsure",
+          "natural"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0387": {
+      "parent": "015f339417e3aeeca76b49c58afbc26a693ed5e9",
+      "patchHash": "a811c4c8fa2747bb3f1b34e666dfbdc18b3c7309e501fb25cc3eb8b3e3cac997",
+      "factsHash": "4cacfa2be221c1836cca27aab5e0192fbbc456b6f1b34f7e2e4ff0effc96c57e",
+      "tree": "069328b7904c42fdc21fc3611a4284d59d0f87e4",
+      "inputHash": "ff19746705a924c481e208d1a12371536fea3642a732405afb59f117b28d3adf",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0782": {
+      "parent": "3b001e978478a95c548d35efb2dee59ebb66a51b",
+      "patchHash": "9f6b713c15765c788f4bbe8d753505f2ab7037b26efa2bbab079cb9b0adc1764",
+      "factsHash": "de27913b1f278308d3ed097e04bdc84efdc6eea3e9578331bbc68d297b6aceae",
+      "tree": "7b4b40c8b8d1a36de7f12096503ce57e8ce2e892",
+      "inputHash": "b8f95161a5f436d5223ea8de1f3d45e74b6d4a7ab2b9dfedd197af57069804ac",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0257": {
+      "parent": "2820ec6f15af2834b95737731ccc3a3e5b238da3",
+      "patchHash": "d0751eaeb01a3a2fe2831781a3f2941a8da7352c39a2f252b29aaca9180d052e",
+      "factsHash": "f274808a00445c64b7786cd799910301dff073d6c486c4d3c20388bc561b51da",
+      "tree": "f186aa75d164a7696805720d84482f764dea0794",
+      "inputHash": "51eb54408b6c25b74f77edea009b1cc26ff56239a2982647d825d1637c55a715",
+      "baseline": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0260": {
+      "parent": "fd80858332cb5b2b3a1ed915a0660ea23823f215",
+      "patchHash": "bf8df79f56d1a2d306c55c8e305ec482bea48c305b8853b7ad4c7fb5d3e39686",
+      "factsHash": "b5a594c2dcda1476a12af87f77d0aaa603b81d6d964ad4395572571c99cd3542",
+      "tree": "3d23f052159f6540f24fbc3d8618e51c9ae90be3",
+      "inputHash": "2b24e4a4314186fddecd6f8c6b2d160691b3c0845e04346fde17495e2393c0ca",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0729": {
+      "parent": "9578f9ab25a5090c5cba1c59539b9dfe7a9b31c2",
+      "patchHash": "24feaf02bc3fe3ca717ed66e15cc6b1a01c9bcf984da7395869e7111c2493889",
+      "factsHash": "aa928e083c8e6d74b3033b0993f559626c43ac34f67cd239d55ee5fc77d38d98",
+      "tree": "1e6e466ab6cabdaed1953c77ae4af388ee301290",
+      "inputHash": "35f4ad868ae8903afeafbe2e7b753225e4c58f1de62c677b9535c46879fd8da3",
+      "baseline": {
+        "first": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "natural",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0842": {
+      "parent": "d4bbb018b252ae270c0d8e53c1ca727f4a053f7e",
+      "patchHash": "f6f1fee635bf14c0654895bfc825d5582bc1721d3907cfa1aab7ac90be2cbbca",
+      "factsHash": "e9a18de25af25be2edfda61b4061d2e42c925f63f005e525beca534d2037139b",
+      "tree": "5aa662fa62c9f5ba46c763058a880541f30c533e",
+      "inputHash": "3e247d203459f85bc97ba8b426b35f974ac745abb6d603a424c72a428696220f",
+      "baseline": {
+        "first": [
+          "unsure",
+          "unsure",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0078": {
+      "parent": "f630b232c9c306847501ae845857a7af48a62f87",
+      "patchHash": "6aa2308e0958bb547f5136bc0156232d4723de4c98e5d5e96edf8b35ca90ceea",
+      "factsHash": "30e7c7c5625866bc1a4ee151916c616ae4dd21b7c51beb91b66f4cc38eee7b95",
+      "tree": "cfb58a79d15a27d71b37b6cde54c968da84131d8",
+      "inputHash": "0777cd55825ef498cbdd44ccebe4db55a31bc41a58b379abf6b20f80b9a22e6c",
+      "baseline": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    },
+    "0083": {
+      "parent": "4c5be417ff4a10867eccadbfefb1948791970549",
+      "patchHash": "0fca7df2f7142a8924b9180435ce1241a235b4e36a5426501f9e754c9e844f1e",
+      "factsHash": "cbe9412034b03b627fc316e13aa72965df76dbedb03c2158f7aba16694527329",
+      "tree": "dda0f56bab38fc2801b0b07257e2c8e4c7a62dc7",
+      "inputHash": "cf3ce254d1d618d85879688eb729b4ce0c9536ef608bc1f5ed19bbd0942df213",
+      "baseline": {
+        "first": [
+          "natural",
+          "unsure",
+          "natural"
+        ],
+        "second": [
+          "natural",
+          "natural",
+          "natural"
+        ],
+        "combined": [
+          "natural",
+          "held",
+          "natural"
+        ]
+      },
+      "candidate": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      },
+      "firstDraft": {
+        "first": [
+          "unsure",
+          "unsure",
+          "unsure"
+        ],
+        "second": [
+          "natural",
+          "unsure",
+          "unsure"
+        ],
+        "combined": [
+          "held",
+          "held",
+          "held"
+        ]
+      }
+    }
+  },
+  "runtime": {
+    "versions": [
+      "2.1.358 (Claude Code)",
+      "codex-cli 0.180.0"
+    ],
+    "archiveHash": "a6e773aaf86bff016f7ecd23370395c877fc3d29167ad7c294ff46890dfb0709"
+  },
+  "models": [
+    {
+      "model": "claude-opus-5-6",
+      "effort": "high"
+    },
+    {
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+    }
+  ],
+  "image": "427418d21860241cd398e25ea37c6d3a39053ef6fdf8bc07d3afb6893bb298af",
+  "baseline": {
+    "promptHash": "f4f228ef600c7dba32de1dba089511cdbf630cec4f521ceb7f5b741b8b29f971",
+    "started": "2027-01-01T23:31:34.214Z",
+    "sources": {
+      "../agent.ts": "dcd0d7405a027188dddc3ddb3a65aac37ba0537a3becdfc62c6608f1b60bea3b",
+      "../review.ts": "b50ea3204119180dbad5e7051829097c48ce3e8e806f9838f3d8f15e1c4eb7b3",
+      "../review-cli.ts": "7330efcd0d86dc2bbecb6d660abc59563f2f5eb062f1fb7714d2109071b5c0f5",
+      "../pair.ts": "f2cb1718a920eac7cd415e179e930e746dec9a776813a94e643f1891a9db1d9b",
+      "../frame-parts.ts": "39590424b28748366ef4ef6cfa7a6bac1f02396ccfc8cbbc40a9705c3ba6ce65",
+      "../tools.ts": "7f67d8bacddc023ea00a6e3074ba08144ad6d01776d9711e5b7c52a346113a4f",
+      "../inspection.ts": "82ad38453296a0fee12696b64466099f453cc41a84dcb2fe2d55215ffd22ccfe",
+      "../mcp.ts": "d15f1cb67da63a75da96d033755fb6ef60b9291f65247c0bb129fd439d9c3990",
+      "../facts.ts": "dbb0f3a03ee7a75b019b07d90ef1d52588c4fb2c539ac8d216395411806b4c3f",
+      "../model.ts": "650440697501fbd52e4724fe5356677d7f45fb30319ac262554ea2b9027ae0fd",
+      "../gateway.ts": "fcbfdd58ea0e26dfb659996c9003f3bef713566b9e59751003eb72b7d76196a7",
+      "../sandbox.ts": "32c27e29b936431335d4d0be3b19753285f4df95d4df8a6022399bcd746cebcd",
+      "../measure/build.py": "33837256531fc7b460ce19ddbe3e3e9a33dbf115ac0a5c94168b22375a4bd7fa",
+      "../measure/origin.ts": "814286f439eafb61962c6c57f1f74ae7e6cc593922bf2cc59b6ea10709a1fb7e",
+      "prepare.py": "0964fdd8b287ed1f5bc234405b4d550a5936d237770b06eb7498e72e38b158da",
+      "archive.py": "086a6cd9476719f585878b2dade4db42b11fa3f054b0c724552f2dbbd56a3117",
+      "cli.ts": "a4ff799395be693d42b3660d2ff8650a1f5c3a0bd17e331b986a1ffe4a679253",
+      "inputs.ts": "1a7c505ab32acf5bae6b6aab061fe7288284d970275ed4e60c2e0a6c5d6537ca",
+      "replay.ts": "652752a6855227483673ff8c62deea86a3cf390be0cb69d3c8875e916fe0be98"
+    },
+    "scores": [
+      {
+        "split": "tune",
+        "label": 1,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 1,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 1,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 2,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          0,
+          0,
+          0
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 2,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          0,
+          0,
+          0
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 2,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          0,
+          0,
+          0
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": "2\u20134",
+        "reader": "first",
+        "cases": 9,
+        "correct": [
+          2,
+          2,
+          2
+        ],
+        "total": 27,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": "2\u20134",
+        "reader": "second",
+        "cases": 9,
+        "correct": [
+          3,
+          2,
+          2
+        ],
+        "total": 27,
+        "changed": 1
+      },
+      {
+        "split": "tune",
+        "label": "2\u20134",
+        "reader": "combined",
+        "cases": 9,
+        "correct": [
+          3,
+          2,
+          2
+        ],
+        "total": 27,
+        "changed": 1
+      },
+      {
+        "split": "tune",
+        "label": 3,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          0,
+          0,
+          0
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 3,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          1,
+          0,
+          0
+        ],
+        "total": 9,
+        "changed": 1
+      },
+      {
+        "split": "tune",
+        "label": 3,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          1,
+          0,
+          0
+        ],
+        "total": 9,
+        "changed": 1
+      },
+      {
+        "split": "tune",
+        "label": 4,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          2,
+          2,
+          2
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 4,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          2,
+          2,
+          2
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 4,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          2,
+          2,
+          2
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 1,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 1,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 1,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 2,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          0,
+          0,
+          0
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 2,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          0,
+          0,
+          0
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 2,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          0,
+          0,
+          0
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": "2\u20134",
+        "reader": "first",
+        "cases": 9,
+        "correct": [
+          3,
+          4,
+          2
+        ],
+        "total": 27,
+        "changed": 2
+      },
+      {
+        "split": "held",
+        "label": "2\u20134",
+        "reader": "second",
+        "cases": 9,
+        "correct": [
+          1,
+          2,
+          3
+        ],
+        "total": 27,
+        "changed": 2
+      },
+      {
+        "split": "held",
+        "label": "2\u20134",
+        "reader": "combined",
+        "cases": 9,
+        "correct": [
+          3,
+          4,
+          3
+        ],
+        "total": 27,
+        "changed": 1
+      },
+      {
+        "split": "held",
+        "label": 3,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          1,
+          1,
+          1
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 3,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          1,
+          1,
+          1
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 3,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          1,
+          1,
+          1
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 4,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          2,
+          3,
+          1
+        ],
+        "total": 9,
+        "changed": 2
+      },
+      {
+        "split": "held",
+        "label": 4,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          0,
+          1,
+          2
+        ],
+        "total": 9,
+        "changed": 2
+      },
+      {
+        "split": "held",
+        "label": 4,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          2,
+          3,
+          2
+        ],
+        "total": 9,
+        "changed": 1
+      }
+    ]
+  },
+  "changedSources": [
+    "../review.ts",
+    "inputs.ts"
+  ],
+  "candidate": {
+    "promptHash": "0a009a89f0aba43499dfef72f61db371fd2cd1dbf549385557f815c936fa3df9",
+    "started": "2027-01-02T00:00:19.309Z",
+    "sources": {
+      "../agent.ts": "dcd0d7405a027188dddc3ddb3a65aac37ba0537a3becdfc62c6608f1b60bea3b",
+      "../review.ts": "af3709096463719cd1ea5c01e184f5d857fcb13e00d139a13b16d1aa1b2b4646",
+      "../review-cli.ts": "7330efcd0d86dc2bbecb6d660abc59563f2f5eb062f1fb7714d2109071b5c0f5",
+      "../pair.ts": "f2cb1718a920eac7cd415e179e930e746dec9a776813a94e643f1891a9db1d9b",
+      "../frame-parts.ts": "39590424b28748366ef4ef6cfa7a6bac1f02396ccfc8cbbc40a9705c3ba6ce65",
+      "../tools.ts": "7f67d8bacddc023ea00a6e3074ba08144ad6d01776d9711e5b7c52a346113a4f",
+      "../inspection.ts": "82ad38453296a0fee12696b64466099f453cc41a84dcb2fe2d55215ffd22ccfe",
+      "../mcp.ts": "d15f1cb67da63a75da96d033755fb6ef60b9291f65247c0bb129fd439d9c3990",
+      "../facts.ts": "dbb0f3a03ee7a75b019b07d90ef1d52588c4fb2c539ac8d216395411806b4c3f",
+      "../model.ts": "650440697501fbd52e4724fe5356677d7f45fb30319ac262554ea2b9027ae0fd",
+      "../gateway.ts": "fcbfdd58ea0e26dfb659996c9003f3bef713566b9e59751003eb72b7d76196a7",
+      "../sandbox.ts": "32c27e29b936431335d4d0be3b19753285f4df95d4df8a6022399bcd746cebcd",
+      "../measure/build.py": "33837256531fc7b460ce19ddbe3e3e9a33dbf115ac0a5c94168b22375a4bd7fa",
+      "../measure/origin.ts": "814286f439eafb61962c6c57f1f74ae7e6cc593922bf2cc59b6ea10709a1fb7e",
+      "prepare.py": "0964fdd8b287ed1f5bc234405b4d550a5936d237770b06eb7498e72e38b158da",
+      "archive.py": "086a6cd9476719f585878b2dade4db42b11fa3f054b0c724552f2dbbd56a3117",
+      "cli.ts": "a4ff799395be693d42b3660d2ff8650a1f5c3a0bd17e331b986a1ffe4a679253",
+      "inputs.ts": "5bb6ffb9b3857772974a1ad716345ca70906436643014d952b77351e1bc9efdd",
+      "replay.ts": "652752a6855227483673ff8c62deea86a3cf390be0cb69d3c8875e916fe0be98"
+    },
+    "scores": [
+      {
+        "split": "tune",
+        "label": 1,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 1,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 1,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 2,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          2,
+          2,
+          2
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 2,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          2,
+          2,
+          2
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 2,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          2,
+          2,
+          2
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": "2\u20134",
+        "reader": "first",
+        "cases": 9,
+        "correct": [
+          8,
+          8,
+          8
+        ],
+        "total": 27,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": "2\u20134",
+        "reader": "second",
+        "cases": 9,
+        "correct": [
+          8,
+          8,
+          8
+        ],
+        "total": 27,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": "2\u20134",
+        "reader": "combined",
+        "cases": 9,
+        "correct": [
+          8,
+          8,
+          8
+        ],
+        "total": 27,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 3,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 3,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 3,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 4,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 4,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 4,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 1,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 1,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 1,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 2,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 2,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          2,
+          3,
+          2
+        ],
+        "total": 9,
+        "changed": 1
+      },
+      {
+        "split": "held",
+        "label": 2,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": "2\u20134",
+        "reader": "first",
+        "cases": 9,
+        "correct": [
+          9,
+          9,
+          9
+        ],
+        "total": 27,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": "2\u20134",
+        "reader": "second",
+        "cases": 9,
+        "correct": [
+          8,
+          9,
+          8
+        ],
+        "total": 27,
+        "changed": 1
+      },
+      {
+        "split": "held",
+        "label": "2\u20134",
+        "reader": "combined",
+        "cases": 9,
+        "correct": [
+          9,
+          9,
+          9
+        ],
+        "total": 27,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 3,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 3,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 3,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 4,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 4,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 4,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      }
+    ]
+  },
+  "firstDraft": {
+    "promptHash": "ad3cabb3360b7fc7b813f396c83d1828d2effa7ffb65c0797ddeee34825cfe5b",
+    "started": "2027-01-01T23:50:13.031Z",
+    "sources": {
+      "../agent.ts": "dcd0d7405a027188dddc3ddb3a65aac37ba0537a3becdfc62c6608f1b60bea3b",
+      "../review.ts": "e9a708eccfdfe0e5c1ad35a6ca5c54d07f831372bc4a16211ec11068ab0832f6",
+      "../review-cli.ts": "7330efcd0d86dc2bbecb6d660abc59563f2f5eb062f1fb7714d2109071b5c0f5",
+      "../pair.ts": "f2cb1718a920eac7cd415e179e930e746dec9a776813a94e643f1891a9db1d9b",
+      "../frame-parts.ts": "39590424b28748366ef4ef6cfa7a6bac1f02396ccfc8cbbc40a9705c3ba6ce65",
+      "../tools.ts": "7f67d8bacddc023ea00a6e3074ba08144ad6d01776d9711e5b7c52a346113a4f",
+      "../inspection.ts": "82ad38453296a0fee12696b64466099f453cc41a84dcb2fe2d55215ffd22ccfe",
+      "../mcp.ts": "d15f1cb67da63a75da96d033755fb6ef60b9291f65247c0bb129fd439d9c3990",
+      "../facts.ts": "dbb0f3a03ee7a75b019b07d90ef1d52588c4fb2c539ac8d216395411806b4c3f",
+      "../model.ts": "650440697501fbd52e4724fe5356677d7f45fb30319ac262554ea2b9027ae0fd",
+      "../gateway.ts": "fcbfdd58ea0e26dfb659996c9003f3bef713566b9e59751003eb72b7d76196a7",
+      "../sandbox.ts": "32c27e29b936431335d4d0be3b19753285f4df95d4df8a6022399bcd746cebcd",
+      "../measure/build.py": "33837256531fc7b460ce19ddbe3e3e9a33dbf115ac0a5c94168b22375a4bd7fa",
+      "../measure/origin.ts": "814286f439eafb61962c6c57f1f74ae7e6cc593922bf2cc59b6ea10709a1fb7e",
+      "prepare.py": "0964fdd8b287ed1f5bc234405b4d550a5936d237770b06eb7498e72e38b158da",
+      "archive.py": "086a6cd9476719f585878b2dade4db42b11fa3f054b0c724552f2dbbd56a3117",
+      "cli.ts": "a4ff799395be693d42b3660d2ff8650a1f5c3a0bd17e331b986a1ffe4a679253",
+      "inputs.ts": "5bb6ffb9b3857772974a1ad716345ca70906436643014d952b77351e1bc9efdd",
+      "replay.ts": "652752a6855227483673ff8c62deea86a3cf390be0cb69d3c8875e916fe0be98"
+    },
+    "scores": [
+      {
+        "split": "tune",
+        "label": 1,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          1,
+          1,
+          1
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 1,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          2,
+          1,
+          2
+        ],
+        "total": 9,
+        "changed": 1
+      },
+      {
+        "split": "tune",
+        "label": 1,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          1,
+          0,
+          1
+        ],
+        "total": 9,
+        "changed": 1
+      },
+      {
+        "split": "tune",
+        "label": 2,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 2,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          3,
+          2,
+          2
+        ],
+        "total": 9,
+        "changed": 1
+      },
+      {
+        "split": "tune",
+        "label": 2,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": "2\u20134",
+        "reader": "first",
+        "cases": 9,
+        "correct": [
+          9,
+          9,
+          9
+        ],
+        "total": 27,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": "2\u20134",
+        "reader": "second",
+        "cases": 9,
+        "correct": [
+          9,
+          8,
+          8
+        ],
+        "total": 27,
+        "changed": 1
+      },
+      {
+        "split": "tune",
+        "label": "2\u20134",
+        "reader": "combined",
+        "cases": 9,
+        "correct": [
+          9,
+          9,
+          9
+        ],
+        "total": 27,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 3,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 3,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 3,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 4,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 4,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "tune",
+        "label": 4,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 1,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          2,
+          2,
+          2
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 1,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 1,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          2,
+          2,
+          2
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 2,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 2,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          2,
+          3,
+          2
+        ],
+        "total": 9,
+        "changed": 1
+      },
+      {
+        "split": "held",
+        "label": 2,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": "2\u20134",
+        "reader": "first",
+        "cases": 9,
+        "correct": [
+          9,
+          9,
+          9
+        ],
+        "total": 27,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": "2\u20134",
+        "reader": "second",
+        "cases": 9,
+        "correct": [
+          7,
+          9,
+          8
+        ],
+        "total": 27,
+        "changed": 2
+      },
+      {
+        "split": "held",
+        "label": "2\u20134",
+        "reader": "combined",
+        "cases": 9,
+        "correct": [
+          9,
+          9,
+          9
+        ],
+        "total": 27,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 3,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 3,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 3,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 4,
+        "reader": "first",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      },
+      {
+        "split": "held",
+        "label": 4,
+        "reader": "second",
+        "cases": 3,
+        "correct": [
+          2,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 1
+      },
+      {
+        "split": "held",
+        "label": 4,
+        "reader": "combined",
+        "cases": 3,
+        "correct": [
+          3,
+          3,
+          3
+        ],
+        "total": 9,
+        "changed": 0
+      }
+    ]
+  },
+  "runNames": {
+    "baseline": "baseline24",
+    "firstDraft": "candidate24",
+    "candidate": "clarified24"
+  },
+  "casesHash": "e8130464af1678e75627558455ce37a63e3c2fd50e7bd0e1de17f3079cc541b6"
+}

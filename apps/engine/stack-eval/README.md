@@ -1,5 +1,7 @@
 # Replay a checked frame edit
 
+See the [measured results](RESULTS.md) for the frozen PR #498 sample.
+
 ## 1. Subject under test
 
 Run the engine version beside this folder. The first reader uses the default in
