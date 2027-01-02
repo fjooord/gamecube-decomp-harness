@@ -1,6 +1,8 @@
 # Source-quality replay
 
-See [measured results for all 12 settings](expansion/RESULTS.md).
+See the [new rules and actual review counts](rules/RESULTS.md) and the [earlier comparison of 12 settings](expansion/RESULTS.md).
+The latest round adds 36 held-out patches to the previous 72. The same 12 tuning cases are counted once.
+The candidate scored lower on fresh cases. The offline command retains its prior wording.
 
 This offline review asks which edits a C++ maintainer would keep at an unchanged match score. The unattended evidence gate and its dashboard preview keep their existing rules.
 
@@ -8,7 +10,7 @@ The [first experiment](RESULTS.json) compared two different tasks on 24 cases. I
 
 ## Reproduce the comparison
 
-Use the [isolated Linux setup](../README.md#5-running) in a private scratch directory. Set `DB` to the read-only archive source and `IMAGE` to the local compiler image. Use two independent copies of this branch's engine with their dependencies. Name the current one `engine` and the other `baseline`. In the baseline copy, restore only `stack-eval/quality.ts` from commit `43cbfaf75`. Do not replace the worker or unattended reviewer.
+Use the [isolated Linux setup](../README.md#5-running) in a private scratch directory. Set `DB` to the read-only archive source and `IMAGE` to the local compiler image. Use two independent copies of this branch's engine with their dependencies. For this historical comparison, use `61a591b00` for both copies. Name the candidate `engine` and the other `baseline`. In the baseline copy, restore only `stack-eval/quality.ts` from commit `43cbfaf75`. Do not replace the worker or unattended reviewer.
 
 Create one archive for all four files so the history and facts stay fixed. Keep all outputs outside the game and the repository. Choose a concurrency cap that fits the host. Run the commands in the same Bash shell.
 

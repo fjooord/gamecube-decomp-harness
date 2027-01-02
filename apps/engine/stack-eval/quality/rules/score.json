@@ -1,0 +1,4682 @@
+{
+  "run": {
+    "config": {
+      "repeat": 3,
+      "parallel": 24,
+      "models": [
+        {
+          "model": "claude-opus-5-6",
+          "effort": "high"
+        },
+        {
+          "model": "gpt-6.3-astra",
+          "effort": "high"
+        }
+      ],
+      "image": "427418d21860241cd398e25ea37c6d3a39053ef6fdf8bc07d3afb6893bb298af",
+      "bun": "1.5.0",
+      "versions": [
+        "2.1.358 (Claude Code)",
+        "codex-cli 0.180.0"
+      ],
+      "archiveHash": "e8cb52df1a68020292cbb52cbc5eb3914a26c0cf4b40fcd5322f9dc1f3794d46",
+      "sourcesByArm": {
+        "evidence": {
+          "../agent.ts": "dcd0d7405a027188dddc3ddb3a65aac37ba0537a3becdfc62c6608f1b60bea3b",
+          "../review.ts": "af3709096463719cd1ea5c01e184f5d857fcb13e00d139a13b16d1aa1b2b4646",
+          "../review-cli.ts": "7330efcd0d86dc2bbecb6d660abc59563f2f5eb062f1fb7714d2109071b5c0f5",
+          "../pair.ts": "f2cb1718a920eac7cd415e179e930e746dec9a776813a94e643f1891a9db1d9b",
+          "../frame-parts.ts": "39590424b28748366ef4ef6cfa7a6bac1f02396ccfc8cbbc40a9705c3ba6ce65",
+          "../tools.ts": "7f67d8bacddc023ea00a6e3074ba08144ad6d01776d9711e5b7c52a346113a4f",
+          "../inspection.ts": "82ad38453296a0fee12696b64466099f453cc41a84dcb2fe2d55215ffd22ccfe",
+          "../mcp.ts": "d15f1cb67da63a75da96d033755fb6ef60b9291f65247c0bb129fd439d9c3990",
+          "../facts.ts": "dbb0f3a03ee7a75b019b07d90ef1d52588c4fb2c539ac8d216395411806b4c3f",
+          "../model.ts": "650440697501fbd52e4724fe5356677d7f45fb30319ac262554ea2b9027ae0fd",
+          "../gateway.ts": "fcbfdd58ea0e26dfb659996c9003f3bef713566b9e59751003eb72b7d76196a7",
+          "../sandbox.ts": "32c27e29b936431335d4d0be3b19753285f4df95d4df8a6022399bcd746cebcd",
+          "../measure/build.py": "33837256531fc7b460ce19ddbe3e3e9a33dbf115ac0a5c94168b22375a4bd7fa",
+          "../measure/origin.ts": "814286f439eafb61962c6c57f1f74ae7e6cc593922bf2cc59b6ea10709a1fb7e",
+          "prepare.py": "0964fdd8b287ed1f5bc234405b4d550a5936d237770b06eb7498e72e38b158da",
+          "archive.py": "086a6cd9476719f585878b2dade4db42b11fa3f054b0c724552f2dbbd56a3117",
+          "cli.ts": "3c6ef05e3522e997b0ab3622df513fdf8487a74c93ce5e73ddb37d331ad8a4ba",
+          "inputs.ts": "172387683e0d257b44bc64be3c50a7b16dac7927a0a19ffbfde5384808aaea96",
+          "replay.ts": "beefde91bc04ce81a09df8350459b8bd81db38c903e84ce97816660a91781a78",
+          "quality.ts": "fc92fc0b7e10737a2ef5313b1073ed1ce1fd49e483ab468a37eb21b4a86a5e57",
+          "matrix.ts": "00fbf8646819b08c7297c370c77e8c2896c5dec6e6b3161d38d2d293ca41325c"
+        },
+        "quality": {
+          "../agent.ts": "dcd0d7405a027188dddc3ddb3a65aac37ba0537a3becdfc62c6608f1b60bea3b",
+          "../review.ts": "af3709096463719cd1ea5c01e184f5d857fcb13e00d139a13b16d1aa1b2b4646",
+          "../review-cli.ts": "7330efcd0d86dc2bbecb6d660abc59563f2f5eb062f1fb7714d2109071b5c0f5",
+          "../pair.ts": "f2cb1718a920eac7cd415e179e930e746dec9a776813a94e643f1891a9db1d9b",
+          "../frame-parts.ts": "39590424b28748366ef4ef6cfa7a6bac1f02396ccfc8cbbc40a9705c3ba6ce65",
+          "../tools.ts": "7f67d8bacddc023ea00a6e3074ba08144ad6d01776d9711e5b7c52a346113a4f",
+          "../inspection.ts": "82ad38453296a0fee12696b64466099f453cc41a84dcb2fe2d55215ffd22ccfe",
+          "../mcp.ts": "d15f1cb67da63a75da96d033755fb6ef60b9291f65247c0bb129fd439d9c3990",
+          "../facts.ts": "dbb0f3a03ee7a75b019b07d90ef1d52588c4fb2c539ac8d216395411806b4c3f",
+          "../model.ts": "650440697501fbd52e4724fe5356677d7f45fb30319ac262554ea2b9027ae0fd",
+          "../gateway.ts": "fcbfdd58ea0e26dfb659996c9003f3bef713566b9e59751003eb72b7d76196a7",
+          "../sandbox.ts": "32c27e29b936431335d4d0be3b19753285f4df95d4df8a6022399bcd746cebcd",
+          "../measure/build.py": "33837256531fc7b460ce19ddbe3e3e9a33dbf115ac0a5c94168b22375a4bd7fa",
+          "../measure/origin.ts": "814286f439eafb61962c6c57f1f74ae7e6cc593922bf2cc59b6ea10709a1fb7e",
+          "prepare.py": "0964fdd8b287ed1f5bc234405b4d550a5936d237770b06eb7498e72e38b158da",
+          "archive.py": "086a6cd9476719f585878b2dade4db42b11fa3f054b0c724552f2dbbd56a3117",
+          "cli.ts": "3c6ef05e3522e997b0ab3622df513fdf8487a74c93ce5e73ddb37d331ad8a4ba",
+          "inputs.ts": "172387683e0d257b44bc64be3c50a7b16dac7927a0a19ffbfde5384808aaea96",
+          "replay.ts": "beefde91bc04ce81a09df8350459b8bd81db38c903e84ce97816660a91781a78",
+          "quality.ts": "0e50f07ec58e04fd9253b5fa44b99dc583ccfb0ebe5047aaf0e9816882974c6e",
+          "matrix.ts": "00fbf8646819b08c7297c370c77e8c2896c5dec6e6b3161d38d2d293ca41325c"
+        }
+      },
+      "qualityVersions": {
+        "evidence": "original",
+        "quality": "new"
+      }
+    },
+    "runs": {
+      "tune-evidence": {
+        "casesHash": "3bbe2ba66c83a43850867d45d6eb2ed2c2dd05f8f738d519ede6f3f740c77d75",
+        "started": "2027-01-02T13:34:55.030Z"
+      },
+      "tune-quality": {
+        "casesHash": "3bbe2ba66c83a43850867d45d6eb2ed2c2dd05f8f738d519ede6f3f740c77d75",
+        "started": "2027-01-02T13:36:01.682Z"
+      },
+      "held-evidence": {
+        "casesHash": "a28a7a878332c583706ff898bf9891961e1d54dd9779f68f5411744940337954",
+        "started": "2027-01-02T13:35:53.404Z"
+      },
+      "held-quality": {
+        "casesHash": "a28a7a878332c583706ff898bf9891961e1d54dd9779f68f5411744940337954",
+        "started": "2027-01-02T13:38:01.682Z"
+      }
+    },
+    "promptHashes": {
+      "evidence": "ffc41f9e47b238de5e54de6e52a5e0cdddff46cde95154fa5983eae1e6f2b419",
+      "quality": "80b799c8d157798b8f0e830290fdc25ca8fdd0a927ec8d9ae90be77169a7d00c"
+    },
+    "cases": {
+      "0050": {
+        "parent": "24f7a0f562760ee85925c8bac637d7b2143b1d57",
+        "patchHash": "5130833a044dcfc7eb0d280f44b9051652582325fdf8c716a263dce3fa7f3133",
+        "factsHash": "261f7873e123d3fc27f3c73c7730ba80d10960ad14fc6540e5d0397d0fe066f6",
+        "tree": "db318c2b51d3b81261f8473b15904db271d93b69",
+        "inputHash": "cc04624a94dc16560dfaa30c5f9f11997f1da311cf7970c6347b4bea12536686",
+        "id": "0050",
+        "unit": "mario/Enemy/Amenbo",
+        "job": "b09a2756-a84b-42e3-ad49-e208095ba76f",
+        "symbol": "init__7TAmenboFP12TLiveManager",
+        "label": 2,
+        "split": "tune",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "context",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "accept",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "accept",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "natural",
+            "held"
+          ]
+        }
+      },
+      "0902": {
+        "parent": "172a5eddf13714ab1ba46c792e31dd169697e331",
+        "patchHash": "eec9d18b0acebaed929ab14053b3b4940007ff68d9752f6e18dd2564ce92b6bc",
+        "factsHash": "1a6ca319b00af738789b10f35f6f3a0402c8e95653ca0bb174fd3b06d9359ca3",
+        "tree": "ee31e163aeee426d1d0705b36eaabada88fa6fd0",
+        "inputHash": "9359b58f4cd7c3383da0759d170afceb1f094be443bfcfc26c04ed1ec65300bb",
+        "id": "0902",
+        "unit": "mario/MoveBG/MapObjItem2",
+        "job": "01ec8eca-c3ce-4723-aa75-48a79b6f8560",
+        "symbol": "control__12TMushroom1upFv",
+        "label": 2,
+        "split": "tune",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "context",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0075": {
+        "parent": "8e54c1c525682e2ea93cbace6adf88191bd26a54",
+        "patchHash": "8e0199c1b308bbefecba8644c77ea5b4a4bbfc1b462de5867b3f121a5219e3db",
+        "factsHash": "26ff59c1c25d08c49b019904a7574088b42459a3b994e70d9c752be624381fcb",
+        "tree": "9ac0bee2daa096fefe7178416669fb42f8a34c07",
+        "inputHash": "67da353eb03c7f857b74701891756f262b52ee0542a8e354e55d5d0d9a16561d",
+        "id": "0075",
+        "unit": "mario/Enemy/Kazekun",
+        "job": "45becab2-5a97-4311-9141-546aa051e15c",
+        "symbol": "reset__8TKazekunFv",
+        "label": 2,
+        "split": "tune",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "split",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "0425": {
+        "parent": "a11528b39f1324abbf9ab4a8f5844d98cc754efd",
+        "patchHash": "f25e49a10ffec115cac087039b68578d5188bd1c7377529acb8c41399fb2679d",
+        "factsHash": "eb7055ad4b5b7869754fe3586f40a8353a3ec5c5e18d459ccb4339f7b266ebb2",
+        "tree": "549485742cce354e4a564b37ca1da9cb4edefd71",
+        "inputHash": "cce84f6fac02d6d96d2ac890921864e40a05b745da577d0f183541e27a48d8e6",
+        "id": "0425",
+        "unit": "mario/Enemy/killer",
+        "job": "a9ce368d-44fd-42b4-a62b-7a35df1229d8",
+        "symbol": "execute__21TNerveKillerExplosionCFP24TSpineBase<10TLiveActor>",
+        "label": 2,
+        "split": "tune",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "review",
+            "review",
+            "review"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "review",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "accept"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "natural"
+          ]
+        }
+      },
+      "0747": {
+        "parent": "2d40823b32c4307744c5de6285ebeac3b2cec375",
+        "patchHash": "49dce59b8298beb1e1c0f145581d55eeee6453820aad26d696f8dfe0f5feecc3",
+        "factsHash": "867ca2fa2ceec57d47cb9dbf74c82bf8e7bcae1f379b708b8696d12782876f5c",
+        "tree": "716afb77c5e628adc62737e28aa81221007ca793",
+        "inputHash": "c1cc80488429f8f33ed6102492e4cf9bc5b1fdb2acfd0d6a4004dd3e93cf5235",
+        "id": "0747",
+        "unit": "mario/Map/MapMirror",
+        "job": "1da99090-da8c-41d4-9960-74d41da45aac",
+        "symbol": "setPlane__15TMirrorModelObjFv",
+        "label": 2,
+        "split": "tune",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "review",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "review",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "held",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "0704": {
+        "parent": "a292700ac57c904642b598508b904224dcc2a414",
+        "patchHash": "9efde2d40f43d481f4dd30e92e1d6c02257c072d940cd824d8940a61574c426e",
+        "factsHash": "705d60f04f2d8dc8f313318ca5f9b23ab487fc11e4191ee273b27f0eb3d92b7e",
+        "tree": "f5adad7d07fa9704e16cb4ea0d3805954aa8439b",
+        "inputHash": "196476fa9b29b30b3015b98717cd29b4a853cafc023ba480078f78457de4ac66",
+        "id": "0704",
+        "unit": "mario/MSound/MSoundBGM",
+        "job": "65146af2-a7bd-4701-9480-9fdba1753731",
+        "symbol": "init__5MSBgmFv",
+        "label": 2,
+        "split": "tune",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "0640": {
+        "parent": "71b3fd7cd0a2d21a55077d0a48fdd0d97d53ff60",
+        "patchHash": "243cab60c895b87d51a376fcd773e6f6f03906e9e17698e7c1fed169138458c6",
+        "factsHash": "45e308a9c2c530507cbcb044674a49af9530d545d93b66ef7b67b27dd7c1263d",
+        "tree": "7874c0ec67693cf57ab0f5d574ac4af8dc27c476",
+        "inputHash": "e64e0df95013cb180bb70b1df30fbf515ba6064dcaa8f6bab90def066af57f1a",
+        "id": "0640",
+        "unit": "mario/JSystem/JParticle/JPADrawVisitor",
+        "job": "ba95d963-d228-4524-a8e6-fff131e1345c",
+        "symbol": "dirTypePrevPtcl__FP15JPABaseParticleP14JPABaseEmitterRQ29JGeometry8TVec3<f>",
+        "label": 2,
+        "split": "tune",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "review",
+            "reject",
+            "review"
+          ],
+          "second": [
+            "review",
+            "review",
+            "review"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "other",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "reject",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "1122": {
+        "parent": "ba8b764fbec373e81e93a0ea9bab39068e14e64a",
+        "patchHash": "342601549dd231622fc5b090e86262c558da8c4ccc270d39d3749f7b59db9c28",
+        "factsHash": "c7bf9324ab167550a3c412d54a22de7b3e1fd3c82f58ae5181cf679f48d827a7",
+        "tree": "fede796dc276b1b2eb28680910ef3f00ec39a31d",
+        "inputHash": "ebcae5fa65d8ba17ad13d2aa6578e24c9da38ba067a25684a46eccdb223dc496",
+        "id": "1122",
+        "unit": "mario/Player/MarioReceiveMsg",
+        "job": "ca8dc4cc-d714-4037-91e2-fa9e8a43e402",
+        "symbol": "getGesso__6TMarioFP9THitActor",
+        "label": 2,
+        "split": "tune",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "split",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "0588": {
+        "parent": "940c23d16ce37debddd52002d10e9cb3e674dd2d",
+        "patchHash": "6cc30faffbec4a881a580679a705e2cc60beeefc5e76b348393053819ac1cb9d",
+        "factsHash": "1a1f4f01a4cf6d81daf4002eba2a6209e274f24c0ba3f41e84cd1882253496aa",
+        "tree": "5f7ea1a686928b86a89890acb1105cc3255f0e5f",
+        "inputHash": "56cba0c208a2d53ce9e1e4ebbbf07923c9f0823bf10a7d478dda5ded087753ed",
+        "id": "0588",
+        "unit": "mario/GC2D/Guide",
+        "job": "daf9399b-6195-4e41-8421-899a2dfc261b",
+        "symbol": "resetObjects__6TGuideFv",
+        "label": 2,
+        "split": "tune",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "loop",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        }
+      },
+      "0309": {
+        "parent": "e82cb6a0b318265d93cf692208602421832ac29d",
+        "patchHash": "2cdafacf763627aeed1a292523a2fefacf0f1c9483b26993aee0bcb7de4b962a",
+        "factsHash": "66bc1131e5e0664e7fe40a20431fae2f8e5bed71180f33524eb84ac46ea3b43d",
+        "tree": "b1b05775936f0357b3b99d8200b9b885c5d57dfa",
+        "inputHash": "23ca50e5bce05353ef76a86d1038c2a1c36e2741604701053b6d3ca8654fbedf",
+        "id": "0309",
+        "unit": "mario/Enemy/fruitsboat",
+        "job": "619e946d-914a-4d93-b939-a84d8d44bb25",
+        "symbol": "execute__24TNerveFruitsBoatBckTraceCFP24TSpineBase<10TLiveActor>",
+        "label": 2,
+        "split": "tune",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "0550": {
+        "parent": "3726b209e8636cefba8c004ce31e69a629db3c76",
+        "patchHash": "79bf0018efcb3b3b7e9dcb60d356ca34183f0e372be9eff7b3f0cae0336336c5",
+        "factsHash": "1ac319192744648c119c9438c4672dccd2f58e8562d9d7b0aba6855ffb9027f3",
+        "tree": "f29c64dd201a83841ffd36ff8591fe39e59e55c6",
+        "inputHash": "da87ff53561b816ab4deb71ce8932545a9d495bc69035ed72b341bcb36fee15f",
+        "id": "0550",
+        "unit": "mario/Enemy/wireTrap",
+        "job": "b3f331bb-1977-488a-aa8d-2363c58651a4",
+        "symbol": "load__9TWireTrapFR20JSUMemoryInputStream",
+        "label": 2,
+        "split": "tune",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "other",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        }
+      },
+      "0135": {
+        "parent": "8925fa7955d8243868c696a76dd054f5f40a9714",
+        "patchHash": "7416c1e743d90c6d515529bf7d92ffeb4949a82f9129f04c61f1db048826f8c9",
+        "factsHash": "0bcdf0d8c1aa4e95ae1853022ec76f52e12f3b5e70bb9a10f51551a8f8964a6b",
+        "tree": "da636fcd9a47ac52380676f4cad0c968d6c3e6f6",
+        "inputHash": "f954ee31db850ee16df65407778b26fd2c3a38cbc848f68d08512f22e267c8e6",
+        "id": "0135",
+        "unit": "mario/Enemy/bosseel",
+        "job": "76d169c4-85f3-4783-97b3-edec3b0e4e44",
+        "symbol": "ExecBackNerve_Sub__FP24TSpineBase<10TLiveActor>f",
+        "label": 2,
+        "split": "tune",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "concept",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "review",
+            "review"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "nudge",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "1149": {
+        "parent": "c015c04c22cbc146efaef9d29654511c099d88eb",
+        "patchHash": "28a071452440eba8668fcc03dbf6eb739906486bf2da8e32dec4a884ab71e1db",
+        "factsHash": "b241ef6cda88cb2944af185deaea80c701eabb2e47a6aa6fec62a07112273b6a",
+        "tree": "2db75168a6ed52c4d4d7b8f9dcbcde3521fe9e54",
+        "inputHash": "7b711bb737cf3ab66d191be20f1683aa9ded790795ef7526a16d124d452559cf",
+        "id": "1149",
+        "unit": "mario/Player/MarioWait",
+        "job": "870456ae-dfd9-4a52-b823-4454cdd31daa",
+        "symbol": "waitMain__6TMarioFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "review",
+            "review",
+            "review"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0898": {
+        "parent": "4d6197080f8cb9e259612875039d55adb030ee5c",
+        "patchHash": "5bac870437e595242ae850bedbae9ed2f0c0c104d56d0d8b2f1ac161395d41b6",
+        "factsHash": "e2fac78cfb1f94cbf2f49a9bb8487e3cd4400b836d4618bc8d7d1ee63dfa46a0",
+        "tree": "3641a905d88d00129855b681cf7f54556c676d78",
+        "inputHash": "8ade105b6acb44a86e6cb4e224533d6ad63dd598863ef0b8a6c161ca57e2325c",
+        "id": "0898",
+        "unit": "mario/MoveBG/MapObjHide",
+        "job": "a9b425ad-3601-4396-ba59-a2ccb5ec17d0",
+        "symbol": "touchFruit__12TFruitBasketFP9THitActor",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "review",
+            "review",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "review"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0007": {
+        "parent": "a93ad1d0beb7caa29881adfa3e3e1e090b7ee345",
+        "patchHash": "1d34940d288a160c0cf08fc5ced7b5be5f3c4911f6abaf51769fa52edce4f457",
+        "factsHash": "623a1655aaf2d87d2b2bde6bbeb2b2ac24c1d420cc3febf14ce7ec36c2d8f763",
+        "tree": "c389ef8288f12d208473ea41bae35e1a5ad6a51d",
+        "inputHash": "d30480d47d9d0bcee8c7cc7edee45677b9ca9963773b6e2dafaec3670f1d6cf1",
+        "id": "0007",
+        "unit": "mario/Animal/BeeHive",
+        "job": "39de6c84-4846-492b-9ff8-06aa6bf9fd22",
+        "symbol": "load__8TBeeHiveFR20JSUMemoryInputStream",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0036": {
+        "parent": "d07052060ce033a99f4ac32c49b88528a4e436d8",
+        "patchHash": "a40180c9475fc98d419e05539f3dcd501eb0ffd57c1224c80e729bc0acd2a13c",
+        "factsHash": "36899b62ad826a27cfeb5d49dc16bec089e926c704aac84d682654dafe772424",
+        "tree": "3bf72ae1a18418d9cf7f216ed6c97af52e596d8b",
+        "inputHash": "6799793a4d792eb9142bc96cf9ef40f8848ec0d094ea7bf9bd8726c261abf6e7",
+        "id": "0036",
+        "unit": "mario/Camera/cameragc",
+        "job": "8831ecd9-913e-4136-946e-0988a147fd92",
+        "symbol": "isMarioCrabWalk___15CPolarSubCameraCFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "other",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "0090": {
+        "parent": "b7be9dca9c341e6de1ed96f2229b49d9e2eb0e8d",
+        "patchHash": "485f41b255f04a81b8227beb36eacdc5b59604b900d8e06aced5365b3df48185",
+        "factsHash": "5a6fcc742e98ad9e5737f9759a33967d1402b525a140926ef045c33fa110ced4",
+        "tree": "646499016e4a50174a6072375a065560ee748d0c",
+        "inputHash": "678891febbf422a9771afedbb7116ed0189f0614da3b29a0d958842d23918ca3",
+        "id": "0090",
+        "unit": "mario/Enemy/Kukku",
+        "job": "abeafdf0-9bb8-4f20-bcb4-a5be59723102",
+        "symbol": "updateRotation__6TKukkuFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "other",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        }
+      },
+      "0493": {
+        "parent": "da52199eeb0da3112753e4347c06660a76235026",
+        "patchHash": "ebe7d04c794757cfa4a63f6f56060ce812f3971193d9de59a490bb2fe4aaf3f2",
+        "factsHash": "4ebfb22231f5e6b02f695071b5b8a486899454bbdb8a55ca54122550ada76d4d",
+        "tree": "e78eba94db4a612ab2632ec255c6c797cbd5c64b",
+        "inputHash": "f8632f1ff48bfa7c9c8a489579b1b26627d8e926c416ea8723964d9f9eea0acc",
+        "id": "0493",
+        "unit": "mario/Enemy/rocket",
+        "job": "7ae42ecf-3724-4a2c-a103-035045b02830",
+        "symbol": "setDeadAnm__7TRocketFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "split",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "0760": {
+        "parent": "e7785ccb028f688565b2c4b45b8e8aa146be7cc7",
+        "patchHash": "97b873424ebf828e09165a2c4d2585426fca747f31de3aa8ed06eb74984a7839",
+        "factsHash": "c9aaac5bf4a312d9325bea9443cf26aaa6500a0c892095939d6c416cb55a4e95",
+        "tree": "7ad611ec9c38e2a412703ffdb1e217b86f0e1c36",
+        "inputHash": "6cfdc731f5238e870d853d8e15186e8bfd51b57607b447349aedf0ea4fd06441",
+        "id": "0760",
+        "unit": "mario/Map/PollutionAction",
+        "job": "ce4b4cc6-682f-486b-a9f3-d1cb0a82f336",
+        "symbol": "fire__15TPollutionLayerFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "context",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        }
+      },
+      "1186": {
+        "parent": "4d6197080f8cb9e259612875039d55adb030ee5c",
+        "patchHash": "6dd85ca4e2ba82eb433581bce9879eb019e132777ec4e9739f762cea37a16706",
+        "factsHash": "54c82f9c169b06ee83883212f73aa17e1d14a57abc39f09255e396f689650a09",
+        "tree": "025142ec1e93157be75df382df4a511eef55212e",
+        "inputHash": "d8178eab09befb9849f6c6982c905b201467e65d87e30d8452d2cacbdc286355",
+        "id": "1186",
+        "unit": "mario/Strategic/ObjModel",
+        "job": "19a0bb42-5734-494b-8df0-daca7da1ecb1",
+        "symbol": "getDataByName__16TModelDataKeeperCFPCc",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "review",
+            "review",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "other",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "review"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "1120": {
+        "parent": "ba8b764fbec373e81e93a0ea9bab39068e14e64a",
+        "patchHash": "9fcd4bb66f7d3b66e1f8db070822b3e5c1668e77fbeec11f2e0a522d310f52bf",
+        "factsHash": "a5475b5866f88daaeb91bc31e9e319295850e7484162a8fc578f5808ea732cc9",
+        "tree": "34e1225fa7643f63087c26721f457a7eee4c1184",
+        "inputHash": "6e3b91803ed999e981f7c70b7ec992203e5f41a59ad95a85e6492ed25f6edff6",
+        "id": "1120",
+        "unit": "mario/Player/MarioPhysics",
+        "job": "f0f2d0f6-a359-40bf-88d7-f826b4b23046",
+        "symbol": "checkGroundAtJumping__6TMarioFRC3Veci",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "accept",
+            "review",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "review",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "held",
+            "natural"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "concept",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "accept",
+            "accept",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "review"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "held"
+          ]
+        }
+      },
+      "0970": {
+        "parent": "ff203d099b43483fb6f3ed0ad20764c5d6747f5d",
+        "patchHash": "88f2e61d090544ae5bb8b680072941a0fbd31945e41f917f71a4562c4a0950ed",
+        "factsHash": "13c7e65e529cde7164f46163e504c698667fed392708e55d267f9be074486254",
+        "tree": "3696dc7e9e4599ac9a2cb4fff643e75ab2d70582",
+        "inputHash": "5ed49a0b9d593e514b8c7cf2059f0f1a3baf98e440ec17a9faeeb01dda17f02e",
+        "id": "0970",
+        "unit": "mario/MoveBG/MapObjRicco",
+        "job": "e2c5b793-3a78-4aae-ab0f-3ed52e90588a",
+        "symbol": "control__10TCraneRotYFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "concept",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        }
+      },
+      "0129": {
+        "parent": "0a797a41d7f1e83cd98f603580092a6d64177ab1",
+        "patchHash": "e962445cf9ceb561f925fc9208fe1aa621764334430c126275e24d09201c48ef",
+        "factsHash": "e3f96c7981840167d225d8e2d15f37440c32ac0b8a96a6c521dbd987e4547b91",
+        "tree": "8a1b9db391a4c3996a9a7c36aea14ce2632535d2",
+        "inputHash": "b97b8cec4e4fd2b6c264807a8e50d6155e6911c2860b1d410a92c1c522f9191c",
+        "id": "0129",
+        "unit": "mario/Enemy/bossManta",
+        "job": "36c7068e-041e-4863-90f9-d04877e23eea",
+        "symbol": "getIntoGraphVec__10TBossMantaFPQ29JGeometry8TVec3<f>",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "other",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "1188": {
+        "parent": "4cf29dd2e3df2f880ce8b8d4e5ce6deb8ded7d09",
+        "patchHash": "75168852ed8adfd6d146a882014f9d08b4269218a00ccda5bae3ecf032ee29b4",
+        "factsHash": "b1225264b98a810918473a70553cdf905e5e361e32b6d93b66a362e31966effd",
+        "tree": "b95ba73bd0752582062fa96cb12bd4fca2f40010",
+        "inputHash": "0f490b5ffdd6166607f6d4ea4440f3fdc1db5e4a2e7fc4ec61de66a7c8a60017",
+        "id": "1188",
+        "unit": "mario/Strategic/livemanager",
+        "job": "31f576d1-28bc-431a-bbfa-e3de30e59ba1",
+        "symbol": "setFlagOutOfCube__12TLiveManagerFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "split",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "0996": {
+        "parent": "857374f2d4c5c4239dde1e78e14372b2ae2df575",
+        "patchHash": "4c86b1a8eb9840ccfbd69a0ac8c68e0f56a01901ecf09c3db11eae859b30b580",
+        "factsHash": "546ecbcfd0a8d9485e199849d299d1fe5d4c6855f7009e814180a8b80840bbcd",
+        "tree": "25a47c937f143ccef9ee26abf807471ead93e1da",
+        "inputHash": "547b36d5725e208bb3caf3cb261b4733f7c7d04455573420c1a6b1bc5b873c74",
+        "id": "0996",
+        "unit": "mario/MoveBG/MapObjTrap",
+        "job": "9ed75152-69f2-407b-8ef0-44c3103fd730",
+        "symbol": "receiveMessage__13TLampTrapIronFP9THitActorUl",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "review",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "review",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "held",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "1065": {
+        "parent": "9bda9dd68a1342bc77edc9b3c3dc997396932665",
+        "patchHash": "a259f667fcbe03398ff0ac1f74ad15b5ba9accc2b64524d7d51ed507f60cb68e",
+        "factsHash": "6777a26e0d28ba83dd4baece92a607ebbb956812d664d6ef07beb616f7bdee0a",
+        "tree": "5e93a3733a2f6391671c149e1b7af372064854d4",
+        "inputHash": "eb49d7145b2af51f289d7d935bbee32ade2f9d902727fb05c52af9184b2d15fa",
+        "id": "1065",
+        "unit": "mario/Player/MarioAutodemo",
+        "job": "70b838b4-924f-44b6-80bf-3f72fd661b7b",
+        "symbol": "demoMain__6TMarioFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "context",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "reject",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0542": {
+        "parent": "3bc91e2a2f9591b09a73c4942d95eccda5535445",
+        "patchHash": "84ae109c32439b1ec7dbbe88ded946a48f91efd463860919b2454b482b6f97cb",
+        "factsHash": "0a3b98ac5830ae2281c7a810ec403734a5d8ba0d005ecf8985f56f665ad60dd6",
+        "tree": "aa34310fae85bdc83272a8ea1366554690af64ba",
+        "inputHash": "d30c1608eb62e725b1d8fa99207388ab5ff39a350d31b320fa6c8ed81127ace5",
+        "id": "0542",
+        "unit": "mario/Enemy/walker",
+        "job": "b27ff6d7-9101-4293-8455-f438801aad4d",
+        "symbol": "calcFarthestVertex__FPC12TBGCheckDataRCQ29JGeometry8TVec3<f>RCQ29JGeometry8TVec3<f>",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "review",
+            "reject",
+            "review"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "review",
+            "reject",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "nudge",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "split",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "review",
+            "review",
+            "review"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "1021": {
+        "parent": "2728bf3cdd09ca3f42e4b3632216f40a3073a704",
+        "patchHash": "0e59aef214f696ab251a4067c71eb289ac5282dcc482719686cdef6310609746",
+        "factsHash": "98927be1576abc7de34775e40ff5da13e4f5705dfe8ebc8c036bcaebebb7e3c3",
+        "tree": "4aa674de96f9dbe66e4637d0921fcc44d77dadaa",
+        "inputHash": "b7fe2509d6d27ea6b91bb2fecbf28655e6c16e748e4e7a277d9bc0dbce8fff37",
+        "id": "1021",
+        "unit": "mario/NPC/NpcBase",
+        "job": "3840cdb2-8196-43e5-ad2b-4752efc5960a",
+        "symbol": "isNeedNeckStraight__8TBaseNPCCFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "other",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "review",
+            "review",
+            "review"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0572": {
+        "parent": "61b19e8cf388d285dae621b3e084ca7f897e9900",
+        "patchHash": "2163008bbdd6b5f5b176e3790609f5025f181c1b9aeddde6cfe10499751cdaac",
+        "factsHash": "52e8f442ebc4c42b55e0cd51a974bc0d72dc3ef3a49a258896bf51f36d7c60fa",
+        "tree": "f8f832ff78148c5576da1fc470771d23747f97e5",
+        "inputHash": "945d9ccff1d3f8541c9e2675c9ae4d98b52cf188b8434014a0e63a449553cf43",
+        "id": "0572",
+        "unit": "mario/GC2D/GCConsole2",
+        "job": "0a85f367-c6cd-4a6d-ab02-bf9d2930dbfc",
+        "symbol": "processAppearCoin__11TGCConsole2Fi",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "review",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "review"
+          ],
+          "combined": [
+            "reject",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "nudge",
+            "held",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "context",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "review"
+          ],
+          "second": [
+            "review",
+            "review",
+            "review"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0102": {
+        "parent": "ca0ac7282d4efee2e9f3fb6e8525dbe4dc98e518",
+        "patchHash": "3492293ca0c53da37e34732a011f846ff7b78333b3ef66ae44411410dd441ac6",
+        "factsHash": "a199db6b599a4997de3c99e493e0219512b0bac900f03daba9f5d5397d3b0bb1",
+        "tree": "fdfd19832509119ea36e2ad8d4b0840d6ed28591",
+        "inputHash": "d00dcfc9c680138fd080d6efa720c870a99c9f006cd9bbf7b65578bc03c1b59a",
+        "id": "0102",
+        "unit": "mario/Enemy/amiNoko",
+        "job": "ee73cbbe-1057-408a-9de9-9927b006994e",
+        "symbol": "calcRootMatrix__8TAmiNokoFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "context",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0454": {
+        "parent": "cb098c0ce3bf7a8b492bdcce96a46edfa3f4c18b",
+        "patchHash": "89073b6525c9e2dd09283c0242ea3c6df0a267840578e0e096ccba5450499e2d",
+        "factsHash": "439e4e8c8d85f723f3401b26a5ac5f169ddc074838846c25025f41a3c7c250eb",
+        "tree": "e57525d7dcdb34be974746551029e5b4b3e1a2fe",
+        "inputHash": "9eca4fe1b33b7f9b248094bae437602ba8353af5232ff7f8a525b49d5002179f",
+        "id": "0454",
+        "unit": "mario/Enemy/limitkoopajr",
+        "job": "bb2ce0c3-6369-4bf5-917c-649b96b62980",
+        "symbol": "init__13TLimitKoopaJrFP12TLiveManager",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "split",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "0740": {
+        "parent": "a292700ac57c904642b598508b904224dcc2a414",
+        "patchHash": "135e6a4bcd033315c752f3e246405e0fb429cd8a15793dde64f28fa410f40a54",
+        "factsHash": "48af080351bd37ae7ac44b6f61859159c11d01897a5178fdebe90ffd96adfaf4",
+        "tree": "b985f74a6565c03e3c7d3fbe4ae8903a2838fee2",
+        "inputHash": "c128fe9b03309097b2e4ff85f6f3385bf0ef497678e29ba12554add2f5744ad8",
+        "id": "0740",
+        "unit": "mario/Map/MapMakeData",
+        "job": "9c204e9c-9702-43df-8aad-5074af69e960",
+        "symbol": "initAllCheckData__17TMapCollisionBaseFsPCfUsPC10TLiveActor",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "other",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "reject",
+            "review"
+          ],
+          "second": [
+            "review",
+            "review",
+            "review"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0953": {
+        "parent": "86f8d07ea13c8e84c50cd8be89756aa68653569f",
+        "patchHash": "99e20c4914c9a84fe351819fceeb9f7c0ce41b0602e007c8d7d47fb033ca9e45",
+        "factsHash": "42dd6c56849a3fa0568c630eca5bd4492bc41d36ade6b373a408a9c4785cbf5c",
+        "tree": "200f54cc03872c1c79921db62d81804dbc0cd00f",
+        "inputHash": "967ee03895d99c6d470e6c8a567a17570ef1ca67afbc6a358342b33acba3ba53",
+        "id": "0953",
+        "unit": "mario/MoveBG/MapObjPinna",
+        "job": "c1038d26-49a5-47bb-93cd-13f4ba34fd92",
+        "symbol": "control__11TPinnaShellFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "context",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "0891": {
+        "parent": "62c3ef2e2d7b8b7c6f43ce5473dc80f28a6b92c1",
+        "patchHash": "1e9b376cc1fcd2b15f9ab07d832cc9341c0f0a6d9c4f48bc6c264eff121c2fc5",
+        "factsHash": "20135ce0c2586c7a87f374ddbfe0b215305c88271119c53be955578a97b8f6e5",
+        "tree": "eb3e7ae9133104a6f5f55c2911be1717ab64ccb4",
+        "inputHash": "d1dbcfd701b3f2c62834695d55c6179daaae68d5bccb3cfab894da7ebd5826e7",
+        "id": "0891",
+        "unit": "mario/MoveBG/MapObjGrass",
+        "job": "e42cf95c-8ce3-4679-89e8-59c63657449f",
+        "symbol": "initDrawNear__19TMapObjGrassManagerCFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "other",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        }
+      },
+      "0564": {
+        "parent": "507e634b373fdfe6e51fdafc43a3fb41b13a6027",
+        "patchHash": "42f7a0ad241bdeb59bb05767eda57d72ca4431d30b650bda4da5e9fc4822ed60",
+        "factsHash": "baf60eaab0e1ec283d6afac541a7cf26c2da8aed3cbe7ab960470b441fb08f3c",
+        "tree": "6aeca15d318d4a61963501071ea364de116c5412",
+        "inputHash": "a429af9740a54dc155f1b5cd8803d47eb00afbf5c1a195e61faf779449ec4190",
+        "id": "0564",
+        "unit": "mario/GC2D/CardSave",
+        "job": "c547cdb3-f08b-465f-801c-d62a31f08abb",
+        "symbol": "waitForSelectOver__9TCardSaveFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "loop",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        }
+      },
+      "0766": {
+        "parent": "507e634b373fdfe6e51fdafc43a3fb41b13a6027",
+        "patchHash": "bf51d2ae22e9e7650fb0cdfead110f87a53089389718ff075308216db38bf99a",
+        "factsHash": "f497f8a288bad6f05c2165de4d39fd55bdfdacad324daebb8646b57489b5db4a",
+        "tree": "722880d4fb19b8cabb7a407440dae632b633cf5b",
+        "inputHash": "a15f26ae1f3f0c20a39c1f5aef14dc86e39d51dc2cdd4e62003e9669f5fb1197",
+        "id": "0766",
+        "unit": "mario/Map/PollutionLayer",
+        "job": "385efefb-a1cc-4cc7-8bcf-9aa54e9a549c",
+        "symbol": "cleaned__15TPollutionLayerFffff",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "accept"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "review"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "context",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "review"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "review"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "held"
+          ]
+        }
+      },
+      "1086": {
+        "parent": "d07052060ce033a99f4ac32c49b88528a4e436d8",
+        "patchHash": "023656e4b1040b840449631c5cfa56295e0f49d1acb4b21623b455d3997929f2",
+        "factsHash": "7b3b83dba1a0541a5067bdac502aec8a21bbb21ed0ae3661a03ad185d5016184",
+        "tree": "2a58da97b6b78e6e9e096f97e7d82377e0908ede",
+        "inputHash": "a89c190ebef467f2ac6420867fdb82bcb2c38e6006b230c4ddd5fc1dd807c1b3",
+        "id": "1086",
+        "unit": "mario/Player/MarioInit",
+        "job": "51eedd6b-cd4f-40d0-aa30-3211740d50c3",
+        "symbol": "initValues__6TMarioFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "accept",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "review",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "held",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0400": {
+        "parent": "688c4bbe2aaa2d6d2bc33194fbdfe3a6733d3044",
+        "patchHash": "eb1c4c46b28c03470cb25379017550a9c628fd1fbbab956bdfafc8ef44afd668",
+        "factsHash": "d2bf8a31ab7dd5e0a41c9b21778371419f174a438e6d5595746828a5a48466c5",
+        "tree": "488f616fe3f4ca9191d1b0dbf6bd098ec68a41e2",
+        "inputHash": "3d14a053e4bb10345daccf01deda9cd63d5a12b953a6c992ac5652d815edb346",
+        "id": "0400",
+        "unit": "mario/Enemy/hinokuri2",
+        "job": "50035d94-fe53-4cd3-9cf5-452d131075ff",
+        "symbol": "execute__17TNerveHino2JumpInCFP24TSpineBase<10TLiveActor>",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "0543": {
+        "parent": "507e634b373fdfe6e51fdafc43a3fb41b13a6027",
+        "patchHash": "5e25fa7bc055264f8a1be2bae8096aa27dd86fa1a28af24152967e6a0143914d",
+        "factsHash": "877f00ec816c74c76a27e5752d55279ed3ae4664a56b757930497f16c1ce9ab8",
+        "tree": "1b2f8bdfd9b72646d9d980b434597e129dacfb9a",
+        "inputHash": "2f72c7a6be9aa88a25bdb84628d943951ec3408be323b1e0eb8c6d387cd883cd",
+        "id": "0543",
+        "unit": "mario/Enemy/walkerEnemy",
+        "job": "e4283efb-5978-400f-a531-eb457f74085a",
+        "symbol": "execute__18TNerveWalkerAttackCFP24TSpineBase<10TLiveActor>",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "context",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "review"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0624": {
+        "parent": "4d6197080f8cb9e259612875039d55adb030ee5c",
+        "patchHash": "d830dfd26f749760776a9ce7f325453fe6b4af3499e9778c6f0d30a91af9fb5c",
+        "factsHash": "59eae3ab33df6610a37fc95eeffae55b8f3b186a57448b33f1daa12d1201a484",
+        "tree": "18bb8cd65fe2cf2bc604abf95eefafd8ea7c7d44",
+        "inputHash": "f27bc752a3d3eb54c30937826165339e6ac68ad5ca786e502e3df1759ae43ce0",
+        "id": "0624",
+        "unit": "mario/JSystem/JAudio/JASystem/JASChannel",
+        "job": "027f4a51-5d3a-493e-bfca-8874a39b5bee",
+        "symbol": "overwriteOsc__Q28JASystem8TChannelFUlPQ38JASystem11TOscillator4Osc_",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "review",
+            "review",
+            "reject"
+          ],
+          "second": [
+            "review",
+            "review",
+            "review"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "other",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "review",
+            "review",
+            "review"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0784": {
+        "parent": "537f601d73cfd1df0240675fff8f13cdecc63d56",
+        "patchHash": "16b947751a89ee3b5a89a9e68b5ae2e3cb56bc035940401a1cd126d1879bd5e8",
+        "factsHash": "f5f4561746e79b9a2172828d61d5d138574715ea1fbcd0482c1bd89ddf31ec05",
+        "tree": "c071fe36380b6992d2bf9084a48203d929184b1f",
+        "inputHash": "adde4ce1dc5c319064cd6f61b54e2df115f031f409cd26a028931fa40c229f19",
+        "id": "0784",
+        "unit": "mario/MarioUtil/EffectUtil",
+        "job": "88f754d1-736e-4b3d-9480-86716594fa5b",
+        "symbol": "SMS_EmitSinkInPollutionEffect__FRCQ29JGeometry8TVec3<f>RCQ29JGeometry8TVec3<f>b",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "split",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "reject",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "nudge",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0637": {
+        "parent": "b918d907f4ae6d8bc14f54bd257362b766ad511d",
+        "patchHash": "79cdbf5942071b9abc41ed5450a592064dddf530a8077c17bc60c3fa7acfeb88",
+        "factsHash": "2176bf66ba2a8806730a254703f338a1ce90a13483bfc264af6792251fe8b211",
+        "tree": "03877a8fa535ff5764e69f1b31bde7327967ad65",
+        "inputHash": "3eff3042d6745df6a006187308acffcbc2b7bd00ee971fda653903e907e2c377",
+        "id": "0637",
+        "unit": "mario/JSystem/JParticle/JPADraw",
+        "job": "d3de26be-5b9e-46f6-b422-3156a735f533",
+        "symbol": "loadYBBMtx__7JPADrawFPA4_f",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "concept",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "engineCombined": [
+            "natural",
+            "natural",
+            "natural"
+          ]
+        }
+      },
+      "0757": {
+        "parent": "b918d907f4ae6d8bc14f54bd257362b766ad511d",
+        "patchHash": "8299315513fdb5d26facbf1ce1c3f2a0b50f975f1b5b83a8d58c4c69bf479a47",
+        "factsHash": "405184406488937f8d784ba661ce653a6c98de2a47706322aa6e80a3e5e7374d",
+        "tree": "8d9dea34cc16e00cce60943b4b8747432d4867cb",
+        "inputHash": "41d6cb5e6750290d9c33ecb3d65883c7349a14f53b7196e1009b51666668a195",
+        "id": "0757",
+        "unit": "mario/Map/MapWireManager",
+        "job": "748df192-d386-485a-8409-6bcc410c7099",
+        "symbol": "load__15TMapWireManagerFR20JSUMemoryInputStream",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "review",
+            "review",
+            "review"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0019": {
+        "parent": "71b3fd7cd0a2d21a55077d0a48fdd0d97d53ff60",
+        "patchHash": "7dd28ecc2e9390c3a045bb57410734ddd547bf20d03af332c9fe3de5e785c86c",
+        "factsHash": "05e3ba3e64fb45e4dbc907dc4be17bf2ccfeea39b06497b7ae8ab01391a7e275",
+        "tree": "69c36ba819b30a20f01ee2fb070f9f9448721a0b",
+        "inputHash": "84e8128109e6d2b3e411279521ab21e6f6d76dd21a542ef2f3056e169224925f",
+        "id": "0019",
+        "unit": "mario/Animal/fishoid",
+        "job": "a5427673-d6d8-4c04-9dc0-902be8afe8a8",
+        "symbol": "perform__8TFishoidFUlPQ26JDrama9TGraphics",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "review",
+            "review",
+            "review"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "context",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "review",
+            "review",
+            "accept"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "accept"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "natural"
+          ]
+        }
+      },
+      "0739": {
+        "parent": "3f9a79da8b22ca1cec859ba87f0e801cd7e4052d",
+        "patchHash": "3e795dadb9aaf79747de5b4356f69e92fccc72b144568fd46ed16ca6329e9b6a",
+        "factsHash": "4d9b20ccbe942ba4d84086472825d0dd21c77d88814288d968fc6db2fa7f6720",
+        "tree": "2f069568cd1ea9b611541e9b99090951894b859e",
+        "inputHash": "80a3ca561e07fddb298641707401c43e7f13bb184e5863a4991d0e66210637c8",
+        "id": "0739",
+        "unit": "mario/Map/MapEventSirena",
+        "job": "7ef73dae-7ca9-4b0a-86fa-1d729e38600f",
+        "symbol": "watch__19TMapEventSirenaSinkFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "review",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "0101": {
+        "parent": "60695169b3d3cba9a8b09852aa6eef4190aa36d2",
+        "patchHash": "c030211db1f1bb01962cc543525ea8ceae308d780a9f6c3ce7bb7c3318394c53",
+        "factsHash": "df514dcde68f5567819d81faa17a74743d8000baa2c11d7084f5c4691377aa34",
+        "tree": "95ccd48b78d337df942717ec6257a22e8636e544",
+        "inputHash": "036cd588391426959d2923ec66b8a6de91b40287f5c5b5f82940c9240ab7460a",
+        "id": "0101",
+        "unit": "mario/Enemy/TabePuku",
+        "job": "41f39792-d5d3-48a1-a397-9a6775459e70",
+        "symbol": "init__9TTabePukuFP12TLiveManager",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        }
+      },
+      "0557": {
+        "parent": "b7ba91a0087926d895e2e8a7d524435a5d0b3137",
+        "patchHash": "52f0a3214b93b3bdea01f13502ae07ad7c2f3e32b62252e34be066e07c42df0e",
+        "factsHash": "b08239978251026abddabc6a820240f26dafaaec29c6b1b34e5f7c77e14d879e",
+        "tree": "1490f37f33fc24165c8144f66ea254a75d4f05a5",
+        "inputHash": "15941fa0dbae1823da06a73e01c1150b57f3c1fa01ee57d5d8a7148c17aec73e",
+        "id": "0557",
+        "unit": "mario/GC2D/CardLoad",
+        "job": "dd566d38-e6bf-44b9-a8f8-5a82284c4850",
+        "symbol": "selectBookmark__9TCardLoadF10TEProgress10TEProgressb",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "reject"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "reject"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "accept",
+          "form": "concept",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "accept",
+            "accept",
+            "accept"
+          ],
+          "combined": [
+            "review",
+            "review",
+            "review"
+          ],
+          "engineCombined": [
+            "held",
+            "held",
+            "held"
+          ]
+        }
+      },
+      "0663": {
+        "parent": "a292700ac57c904642b598508b904224dcc2a414",
+        "patchHash": "9a99351f50015e19685033d784f5230d0c582e82c3ac5942fd0de4db29c8549c",
+        "factsHash": "fa28a8a64731db01a4ead1eb378fe0498399943cb70f7c0fd43bc09afc89b6c6",
+        "tree": "66392ff69e889aa3d8e669eb250b6f6c92905280",
+        "inputHash": "d7651491c25d89657f707cd37650b74fdb256fe483a41dff6b1d6cc801afefc8",
+        "id": "0663",
+        "unit": "mario/JSystem/JParticle/JPAParticle",
+        "job": "a309b9fa-d95c-4d92-a950-e9b3cf040cf6",
+        "symbol": "checkCreateChildParticle__11JPAParticleFv",
+        "label": 2,
+        "split": "held",
+        "checked": true,
+        "verified": false,
+        "quality": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        },
+        "quality_label": {
+          "decision": "reject",
+          "form": "alias",
+          "verified": false
+        },
+        "evidence": {
+          "first": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "second": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "combined": [
+            "reject",
+            "reject",
+            "reject"
+          ],
+          "engineCombined": [
+            "nudge",
+            "nudge",
+            "nudge"
+          ]
+        }
+      }
+    }
+  },
+  "scores": {
+    "tune": {
+      "evidence": {
+        "first": {
+          "cases": 12,
+          "correctByRepeat": [
+            9,
+            9,
+            8
+          ],
+          "correct": 26,
+          "total": 36,
+          "exactRate": 0.7222222222222222,
+          "majorityCorrect": 9,
+          "varied": 4,
+          "actual": {
+            "accept": 8,
+            "review": 11,
+            "reject": 17
+          },
+          "matrix": {
+            "accept": {
+              "accept": 7,
+              "review": 4,
+              "reject": 1
+            },
+            "review": {
+              "accept": 1,
+              "review": 7,
+              "reject": 4
+            },
+            "reject": {
+              "accept": 0,
+              "review": 0,
+              "reject": 12
+            }
+          },
+          "acceptedReview": 1,
+          "acceptedReject": 0,
+          "rejectedAccept": 1,
+          "unexpectedPassRepeats": {
+            "0425": [
+              3
+            ]
+          }
+        },
+        "second": {
+          "cases": 12,
+          "correctByRepeat": [
+            6,
+            7,
+            7
+          ],
+          "correct": 20,
+          "total": 36,
+          "exactRate": 0.5555555555555556,
+          "majorityCorrect": 7,
+          "varied": 1,
+          "actual": {
+            "accept": 18,
+            "review": 1,
+            "reject": 17
+          },
+          "matrix": {
+            "accept": {
+              "accept": 9,
+              "review": 0,
+              "reject": 3
+            },
+            "review": {
+              "accept": 9,
+              "review": 0,
+              "reject": 3
+            },
+            "reject": {
+              "accept": 0,
+              "review": 1,
+              "reject": 11
+            }
+          },
+          "acceptedReview": 9,
+          "acceptedReject": 0,
+          "rejectedAccept": 3,
+          "unexpectedPassRepeats": {
+            "0425": [
+              1,
+              2,
+              3
+            ],
+            "0640": [
+              1,
+              2,
+              3
+            ],
+            "0902": [
+              1,
+              2,
+              3
+            ]
+          }
+        },
+        "combined": {
+          "cases": 12,
+          "correctByRepeat": [
+            8,
+            10,
+            8
+          ],
+          "correct": 26,
+          "total": 36,
+          "exactRate": 0.7222222222222222,
+          "majorityCorrect": 9,
+          "varied": 4,
+          "actual": {
+            "accept": 8,
+            "review": 13,
+            "reject": 15
+          },
+          "matrix": {
+            "accept": {
+              "accept": 7,
+              "review": 4,
+              "reject": 1
+            },
+            "review": {
+              "accept": 1,
+              "review": 8,
+              "reject": 3
+            },
+            "reject": {
+              "accept": 0,
+              "review": 1,
+              "reject": 11
+            }
+          },
+          "acceptedReview": 1,
+          "acceptedReject": 0,
+          "rejectedAccept": 1,
+          "unexpectedPassRepeats": {
+            "0425": [
+              3
+            ]
+          }
+        }
+      },
+      "quality": {
+        "first": {
+          "cases": 12,
+          "correctByRepeat": [
+            10,
+            9,
+            10
+          ],
+          "correct": 29,
+          "total": 36,
+          "exactRate": 0.8055555555555556,
+          "majorityCorrect": 10,
+          "varied": 1,
+          "actual": {
+            "accept": 9,
+            "review": 8,
+            "reject": 19
+          },
+          "matrix": {
+            "accept": {
+              "accept": 9,
+              "review": 0,
+              "reject": 3
+            },
+            "review": {
+              "accept": 0,
+              "review": 8,
+              "reject": 4
+            },
+            "reject": {
+              "accept": 0,
+              "review": 0,
+              "reject": 12
+            }
+          },
+          "acceptedReview": 0,
+          "acceptedReject": 0,
+          "rejectedAccept": 3,
+          "unexpectedPassRepeats": {}
+        },
+        "second": {
+          "cases": 12,
+          "correctByRepeat": [
+            9,
+            9,
+            9
+          ],
+          "correct": 27,
+          "total": 36,
+          "exactRate": 0.75,
+          "majorityCorrect": 9,
+          "varied": 0,
+          "actual": {
+            "accept": 12,
+            "review": 6,
+            "reject": 18
+          },
+          "matrix": {
+            "accept": {
+              "accept": 9,
+              "review": 0,
+              "reject": 3
+            },
+            "review": {
+              "accept": 3,
+              "review": 6,
+              "reject": 3
+            },
+            "reject": {
+              "accept": 0,
+              "review": 0,
+              "reject": 12
+            }
+          },
+          "acceptedReview": 3,
+          "acceptedReject": 0,
+          "rejectedAccept": 3,
+          "unexpectedPassRepeats": {
+            "0902": [
+              1,
+              2,
+              3
+            ]
+          }
+        },
+        "combined": {
+          "cases": 12,
+          "correctByRepeat": [
+            10,
+            10,
+            10
+          ],
+          "correct": 30,
+          "total": 36,
+          "exactRate": 0.8333333333333334,
+          "majorityCorrect": 10,
+          "varied": 0,
+          "actual": {
+            "accept": 9,
+            "review": 9,
+            "reject": 18
+          },
+          "matrix": {
+            "accept": {
+              "accept": 9,
+              "review": 0,
+              "reject": 3
+            },
+            "review": {
+              "accept": 0,
+              "review": 9,
+              "reject": 3
+            },
+            "reject": {
+              "accept": 0,
+              "review": 0,
+              "reject": 12
+            }
+          },
+          "acceptedReview": 0,
+          "acceptedReject": 0,
+          "rejectedAccept": 3,
+          "unexpectedPassRepeats": {}
+        }
+      }
+    },
+    "held": {
+      "evidence": {
+        "first": {
+          "cases": 36,
+          "correctByRepeat": [
+            24,
+            24,
+            24
+          ],
+          "correct": 72,
+          "total": 108,
+          "exactRate": 0.6666666666666666,
+          "majorityCorrect": 23,
+          "varied": 5,
+          "actual": {
+            "accept": 24,
+            "review": 34,
+            "reject": 50
+          },
+          "matrix": {
+            "accept": {
+              "accept": 24,
+              "review": 6,
+              "reject": 6
+            },
+            "review": {
+              "accept": 0,
+              "review": 20,
+              "reject": 16
+            },
+            "reject": {
+              "accept": 0,
+              "review": 8,
+              "reject": 28
+            }
+          },
+          "acceptedReview": 0,
+          "acceptedReject": 0,
+          "rejectedAccept": 6,
+          "unexpectedPassRepeats": {}
+        },
+        "second": {
+          "cases": 36,
+          "correctByRepeat": [
+            23,
+            21,
+            20
+          ],
+          "correct": 64,
+          "total": 108,
+          "exactRate": 0.5925925925925926,
+          "majorityCorrect": 21,
+          "varied": 6,
+          "actual": {
+            "accept": 47,
+            "review": 25,
+            "reject": 36
+          },
+          "matrix": {
+            "accept": {
+              "accept": 29,
+              "review": 2,
+              "reject": 5
+            },
+            "review": {
+              "accept": 14,
+              "review": 13,
+              "reject": 9
+            },
+            "reject": {
+              "accept": 4,
+              "review": 10,
+              "reject": 22
+            }
+          },
+          "acceptedReview": 14,
+          "acceptedReject": 4,
+          "rejectedAccept": 5,
+          "unexpectedPassRepeats": {
+            "0007": [
+              1,
+              2,
+              3
+            ],
+            "0129": [
+              1,
+              2,
+              3
+            ],
+            "0784": [
+              2,
+              3
+            ],
+            "0898": [
+              1,
+              2,
+              3
+            ],
+            "1065": [
+              2,
+              3
+            ],
+            "1086": [
+              1,
+              2,
+              3
+            ],
+            "1186": [
+              1,
+              2
+            ]
+          }
+        },
+        "combined": {
+          "cases": 36,
+          "correctByRepeat": [
+            25,
+            23,
+            23
+          ],
+          "correct": 71,
+          "total": 108,
+          "exactRate": 0.6574074074074074,
+          "majorityCorrect": 23,
+          "varied": 5,
+          "actual": {
+            "accept": 21,
+            "review": 55,
+            "reject": 32
+          },
+          "matrix": {
+            "accept": {
+              "accept": 21,
+              "review": 13,
+              "reject": 2
+            },
+            "review": {
+              "accept": 0,
+              "review": 28,
+              "reject": 8
+            },
+            "reject": {
+              "accept": 0,
+              "review": 14,
+              "reject": 22
+            }
+          },
+          "acceptedReview": 0,
+          "acceptedReject": 0,
+          "rejectedAccept": 2,
+          "unexpectedPassRepeats": {}
+        }
+      },
+      "quality": {
+        "first": {
+          "cases": 36,
+          "correctByRepeat": [
+            21,
+            22,
+            19
+          ],
+          "correct": 62,
+          "total": 108,
+          "exactRate": 0.5740740740740741,
+          "majorityCorrect": 21,
+          "varied": 5,
+          "actual": {
+            "accept": 20,
+            "review": 26,
+            "reject": 62
+          },
+          "matrix": {
+            "accept": {
+              "accept": 20,
+              "review": 10,
+              "reject": 6
+            },
+            "review": {
+              "accept": 0,
+              "review": 11,
+              "reject": 25
+            },
+            "reject": {
+              "accept": 0,
+              "review": 5,
+              "reject": 31
+            }
+          },
+          "acceptedReview": 0,
+          "acceptedReject": 0,
+          "rejectedAccept": 6,
+          "unexpectedPassRepeats": {}
+        },
+        "second": {
+          "cases": 36,
+          "correctByRepeat": [
+            22,
+            22,
+            24
+          ],
+          "correct": 68,
+          "total": 108,
+          "exactRate": 0.6296296296296297,
+          "majorityCorrect": 22,
+          "varied": 6,
+          "actual": {
+            "accept": 38,
+            "review": 7,
+            "reject": 63
+          },
+          "matrix": {
+            "accept": {
+              "accept": 30,
+              "review": 0,
+              "reject": 6
+            },
+            "review": {
+              "accept": 7,
+              "review": 5,
+              "reject": 24
+            },
+            "reject": {
+              "accept": 1,
+              "review": 2,
+              "reject": 33
+            }
+          },
+          "acceptedReview": 7,
+          "acceptedReject": 1,
+          "rejectedAccept": 6,
+          "unexpectedPassRepeats": {
+            "0007": [
+              1,
+              2,
+              3
+            ],
+            "0129": [
+              1,
+              2,
+              3
+            ],
+            "1086": [
+              1
+            ],
+            "1186": [
+              3
+            ]
+          }
+        },
+        "combined": {
+          "cases": 36,
+          "correctByRepeat": [
+            21,
+            21,
+            21
+          ],
+          "correct": 63,
+          "total": 108,
+          "exactRate": 0.5833333333333334,
+          "majorityCorrect": 21,
+          "varied": 6,
+          "actual": {
+            "accept": 17,
+            "review": 36,
+            "reject": 55
+          },
+          "matrix": {
+            "accept": {
+              "accept": 17,
+              "review": 16,
+              "reject": 3
+            },
+            "review": {
+              "accept": 0,
+              "review": 15,
+              "reject": 21
+            },
+            "reject": {
+              "accept": 0,
+              "review": 5,
+              "reject": 31
+            }
+          },
+          "acceptedReview": 0,
+          "acceptedReject": 0,
+          "rejectedAccept": 3,
+          "unexpectedPassRepeats": {}
+        }
+      }
+    },
+    "agreed": {
+      "evidence": {
+        "first": {
+          "cases": 26,
+          "correctByRepeat": [
+            17,
+            18,
+            18
+          ],
+          "correct": 53,
+          "total": 78,
+          "exactRate": 0.6794871794871795,
+          "majorityCorrect": 17,
+          "varied": 4,
+          "actual": {
+            "accept": 24,
+            "review": 24,
+            "reject": 30
+          },
+          "matrix": {
+            "accept": {
+              "accept": 24,
+              "review": 6,
+              "reject": 3
+            },
+            "review": {
+              "accept": 0,
+              "review": 10,
+              "reject": 8
+            },
+            "reject": {
+              "accept": 0,
+              "review": 8,
+              "reject": 19
+            }
+          },
+          "acceptedReview": 0,
+          "acceptedReject": 0,
+          "rejectedAccept": 3,
+          "unexpectedPassRepeats": {}
+        },
+        "second": {
+          "cases": 26,
+          "correctByRepeat": [
+            20,
+            20,
+            19
+          ],
+          "correct": 59,
+          "total": 78,
+          "exactRate": 0.7564102564102564,
+          "majorityCorrect": 20,
+          "varied": 2,
+          "actual": {
+            "accept": 34,
+            "review": 20,
+            "reject": 24
+          },
+          "matrix": {
+            "accept": {
+              "accept": 29,
+              "review": 1,
+              "reject": 3
+            },
+            "review": {
+              "accept": 3,
+              "review": 12,
+              "reject": 3
+            },
+            "reject": {
+              "accept": 2,
+              "review": 7,
+              "reject": 18
+            }
+          },
+          "acceptedReview": 3,
+          "acceptedReject": 2,
+          "rejectedAccept": 3,
+          "unexpectedPassRepeats": {
+            "1086": [
+              1,
+              2,
+              3
+            ],
+            "1186": [
+              1,
+              2
+            ]
+          }
+        },
+        "combined": {
+          "cases": 26,
+          "correctByRepeat": [
+            18,
+            18,
+            18
+          ],
+          "correct": 54,
+          "total": 78,
+          "exactRate": 0.6923076923076923,
+          "majorityCorrect": 18,
+          "varied": 2,
+          "actual": {
+            "accept": 21,
+            "review": 36,
+            "reject": 21
+          },
+          "matrix": {
+            "accept": {
+              "accept": 21,
+              "review": 12,
+              "reject": 0
+            },
+            "review": {
+              "accept": 0,
+              "review": 15,
+              "reject": 3
+            },
+            "reject": {
+              "accept": 0,
+              "review": 9,
+              "reject": 18
+            }
+          },
+          "acceptedReview": 0,
+          "acceptedReject": 0,
+          "rejectedAccept": 0,
+          "unexpectedPassRepeats": {}
+        }
+      },
+      "quality": {
+        "first": {
+          "cases": 26,
+          "correctByRepeat": [
+            15,
+            16,
+            14
+          ],
+          "correct": 45,
+          "total": 78,
+          "exactRate": 0.5769230769230769,
+          "majorityCorrect": 15,
+          "varied": 4,
+          "actual": {
+            "accept": 20,
+            "review": 18,
+            "reject": 40
+          },
+          "matrix": {
+            "accept": {
+              "accept": 20,
+              "review": 10,
+              "reject": 3
+            },
+            "review": {
+              "accept": 0,
+              "review": 3,
+              "reject": 15
+            },
+            "reject": {
+              "accept": 0,
+              "review": 5,
+              "reject": 22
+            }
+          },
+          "acceptedReview": 0,
+          "acceptedReject": 0,
+          "rejectedAccept": 3,
+          "unexpectedPassRepeats": {}
+        },
+        "second": {
+          "cases": 26,
+          "correctByRepeat": [
+            19,
+            19,
+            19
+          ],
+          "correct": 57,
+          "total": 78,
+          "exactRate": 0.7307692307692307,
+          "majorityCorrect": 19,
+          "varied": 4,
+          "actual": {
+            "accept": 31,
+            "review": 6,
+            "reject": 41
+          },
+          "matrix": {
+            "accept": {
+              "accept": 29,
+              "review": 0,
+              "reject": 4
+            },
+            "review": {
+              "accept": 1,
+              "review": 4,
+              "reject": 13
+            },
+            "reject": {
+              "accept": 1,
+              "review": 2,
+              "reject": 24
+            }
+          },
+          "acceptedReview": 1,
+          "acceptedReject": 1,
+          "rejectedAccept": 4,
+          "unexpectedPassRepeats": {
+            "1086": [
+              1
+            ],
+            "1186": [
+              3
+            ]
+          }
+        },
+        "combined": {
+          "cases": 26,
+          "correctByRepeat": [
+            15,
+            15,
+            15
+          ],
+          "correct": 45,
+          "total": 78,
+          "exactRate": 0.5769230769230769,
+          "majorityCorrect": 15,
+          "varied": 5,
+          "actual": {
+            "accept": 17,
+            "review": 26,
+            "reject": 35
+          },
+          "matrix": {
+            "accept": {
+              "accept": 17,
+              "review": 15,
+              "reject": 1
+            },
+            "review": {
+              "accept": 0,
+              "review": 6,
+              "reject": 12
+            },
+            "reject": {
+              "accept": 0,
+              "review": 5,
+              "reject": 22
+            }
+          },
+          "acceptedReview": 0,
+          "acceptedReject": 0,
+          "rejectedAccept": 1,
+          "unexpectedPassRepeats": {}
+        }
+      }
+    }
+  },
+  "blind": {
+    "matrix": {
+      "accept": {
+        "accept": 11,
+        "review": 1
+      },
+      "review": {
+        "review": 6,
+        "accept": 3,
+        "reject": 3
+      },
+      "reject": {
+        "reject": 9,
+        "accept": 1,
+        "review": 2
+      }
+    },
+    "disagreements": [
+      "0898",
+      "0007",
+      "0129",
+      "0996",
+      "1065",
+      "0454",
+      "0766",
+      "0784",
+      "0757",
+      "0739"
+    ]
+  },
+  "introducedTokensInPrompt": [
+    "it",
+    "line",
+    "side"
+  ],
+  "heldJointInterval": {
+    "exploratory": true,
+    "metric": "exactRate",
+    "first": "quality",
+    "second": "evidence",
+    "difference": -0.07407407407407407,
+    "unit": "case",
+    "cases": 36,
+    "seed": 498,
+    "draws": 10000,
+    "method": "paired percentile (nearest rank)",
+    "ci95": [
+      -0.2222222222222222,
+      0.07407407407407407
+    ]
+  },
+  "previousPanel": {
+    "claude-opus-5-6/low": {
+      "cases": 36,
+      "correctByRepeat": [
+        26,
+        26,
+        24
+      ],
+      "correct": 76,
+      "total": 108,
+      "exactRate": 0.7037037037037037,
+      "majorityCorrect": 27,
+      "varied": 8,
+      "actual": {
+        "accept": 22,
+        "review": 35,
+        "reject": 51
+      },
+      "matrix": {
+        "accept": {
+          "accept": 22,
+          "review": 13,
+          "reject": 1
+        },
+        "review": {
+          "accept": 0,
+          "review": 20,
+          "reject": 16
+        },
+        "reject": {
+          "accept": 0,
+          "review": 2,
+          "reject": 34
+        }
+      },
+      "acceptedReview": 0,
+      "acceptedReject": 0,
+      "rejectedAccept": 1,
+      "unexpectedPassRepeats": {}
+    },
+    "claude-opus-5-6/medium": {
+      "cases": 36,
+      "correctByRepeat": [
+        24,
+        27,
+        23
+      ],
+      "correct": 74,
+      "total": 108,
+      "exactRate": 0.6851851851851852,
+      "majorityCorrect": 24,
+      "varied": 8,
+      "actual": {
+        "accept": 23,
+        "review": 36,
+        "reject": 49
+      },
+      "matrix": {
+        "accept": {
+          "accept": 23,
+          "review": 13,
+          "reject": 0
+        },
+        "review": {
+          "accept": 0,
+          "review": 19,
+          "reject": 17
+        },
+        "reject": {
+          "accept": 0,
+          "review": 4,
+          "reject": 32
+        }
+      },
+      "acceptedReview": 0,
+      "acceptedReject": 0,
+      "rejectedAccept": 0,
+      "unexpectedPassRepeats": {}
+    },
+    "gpt-6.1-sol/low": {
+      "cases": 36,
+      "correctByRepeat": [
+        25,
+        25,
+        24
+      ],
+      "correct": 74,
+      "total": 108,
+      "exactRate": 0.6851851851851852,
+      "majorityCorrect": 24,
+      "varied": 2,
+      "actual": {
+        "accept": 35,
+        "review": 8,
+        "reject": 65
+      },
+      "matrix": {
+        "accept": {
+          "accept": 30,
+          "review": 0,
+          "reject": 6
+        },
+        "review": {
+          "accept": 5,
+          "review": 8,
+          "reject": 23
+        },
+        "reject": {
+          "accept": 0,
+          "review": 0,
+          "reject": 36
+        }
+      },
+      "acceptedReview": 5,
+      "acceptedReject": 0,
+      "rejectedAccept": 6,
+      "unexpectedPassRepeats": {
+        "0950": [
+          1,
+          2,
+          3
+        ],
+        "1006": [
+          2,
+          3
+        ]
+      }
+    },
+    "gpt-6.3-astra/high": {
+      "cases": 36,
+      "correctByRepeat": [
+        25,
+        25,
+        24
+      ],
+      "correct": 74,
+      "total": 108,
+      "exactRate": 0.6851851851851852,
+      "majorityCorrect": 24,
+      "varied": 4,
+      "actual": {
+        "accept": 46,
+        "review": 13,
+        "reject": 49
+      },
+      "matrix": {
+        "accept": {
+          "accept": 36,
+          "review": 0,
+          "reject": 0
+        },
+        "review": {
+          "accept": 9,
+          "review": 8,
+          "reject": 19
+        },
+        "reject": {
+          "accept": 1,
+          "review": 5,
+          "reject": 30
+        }
+      },
+      "acceptedReview": 9,
+      "acceptedReject": 1,
+      "rejectedAccept": 0,
+      "unexpectedPassRepeats": {
+        "0950": [
+          1,
+          2,
+          3
+        ],
+        "0039": [
+          1
+        ],
+        "1006": [
+          1
+        ],
+        "1096": [
+          1,
+          3
+        ],
+        "0857": [
+          1,
+          2,
+          3
+        ]
+      }
+    },
+    "gpt-6.3-astra/medium": {
+      "cases": 36,
+      "correctByRepeat": [
+        24,
+        25,
+        24
+      ],
+      "correct": 73,
+      "total": 108,
+      "exactRate": 0.6759259259259259,
+      "majorityCorrect": 24,
+      "varied": 4,
+      "actual": {
+        "accept": 45,
+        "review": 15,
+        "reject": 48
+      },
+      "matrix": {
+        "accept": {
+          "accept": 36,
+          "review": 0,
+          "reject": 0
+        },
+        "review": {
+          "accept": 9,
+          "review": 8,
+          "reject": 19
+        },
+        "reject": {
+          "accept": 0,
+          "review": 7,
+          "reject": 29
+        }
+      },
+      "acceptedReview": 9,
+      "acceptedReject": 0,
+      "rejectedAccept": 0,
+      "unexpectedPassRepeats": {
+        "0950": [
+          1,
+          2,
+          3
+        ],
+        "0057": [
+          1,
+          3
+        ],
+        "1096": [
+          1
+        ],
+        "0857": [
+          1,
+          2,
+          3
+        ]
+      }
+    },
+    "claude-opus-5-6/xhigh": {
+      "cases": 36,
+      "correctByRepeat": [
+        24,
+        24,
+        24
+      ],
+      "correct": 72,
+      "total": 108,
+      "exactRate": 0.6666666666666666,
+      "majorityCorrect": 24,
+      "varied": 4,
+      "actual": {
+        "accept": 23,
+        "review": 36,
+        "reject": 49
+      },
+      "matrix": {
+        "accept": {
+          "accept": 23,
+          "review": 13,
+          "reject": 0
+        },
+        "review": {
+          "accept": 0,
+          "review": 18,
+          "reject": 18
+        },
+        "reject": {
+          "accept": 0,
+          "review": 5,
+          "reject": 31
+        }
+      },
+      "acceptedReview": 0,
+      "acceptedReject": 0,
+      "rejectedAccept": 0,
+      "unexpectedPassRepeats": {}
+    },
+    "gpt-6.3-astra/low": {
+      "cases": 36,
+      "correctByRepeat": [
+        25,
+        23,
+        24
+      ],
+      "correct": 72,
+      "total": 108,
+      "exactRate": 0.6666666666666666,
+      "majorityCorrect": 24,
+      "varied": 3,
+      "actual": {
+        "accept": 49,
+        "review": 12,
+        "reject": 47
+      },
+      "matrix": {
+        "accept": {
+          "accept": 36,
+          "review": 0,
+          "reject": 0
+        },
+        "review": {
+          "accept": 13,
+          "review": 6,
+          "reject": 17
+        },
+        "reject": {
+          "accept": 0,
+          "review": 6,
+          "reject": 30
+        }
+      },
+      "acceptedReview": 13,
+      "acceptedReject": 0,
+      "rejectedAccept": 0,
+      "unexpectedPassRepeats": {
+        "0950": [
+          1,
+          2,
+          3
+        ],
+        "0057": [
+          1,
+          2,
+          3
+        ],
+        "1038": [
+          1
+        ],
+        "1096": [
+          2,
+          3
+        ],
+        "0857": [
+          1,
+          2,
+          3
+        ],
+        "1205": [
+          2
+        ]
+      }
+    },
+    "gpt-6.3-astra/xhigh": {
+      "cases": 36,
+      "correctByRepeat": [
+        25,
+        25,
+        22
+      ],
+      "correct": 72,
+      "total": 108,
+      "exactRate": 0.6666666666666666,
+      "majorityCorrect": 25,
+      "varied": 6,
+      "actual": {
+        "accept": 51,
+        "review": 13,
+        "reject": 44
+      },
+      "matrix": {
+        "accept": {
+          "accept": 36,
+          "review": 0,
+          "reject": 0
+        },
+        "review": {
+          "accept": 14,
+          "review": 7,
+          "reject": 15
+        },
+        "reject": {
+          "accept": 1,
+          "review": 6,
+          "reject": 29
+        }
+      },
+      "acceptedReview": 14,
+      "acceptedReject": 1,
+      "rejectedAccept": 0,
+      "unexpectedPassRepeats": {
+        "0950": [
+          1,
+          2,
+          3
+        ],
+        "1006": [
+          1,
+          2,
+          3
+        ],
+        "0057": [
+          2
+        ],
+        "0630": [
+          2
+        ],
+        "1096": [
+          1,
+          2,
+          3
+        ],
+        "1165": [
+          3
+        ],
+        "0857": [
+          1,
+          2,
+          3
+        ]
+      }
+    },
+    "claude-opus-5-6/high": {
+      "cases": 36,
+      "correctByRepeat": [
+        25,
+        22,
+        23
+      ],
+      "correct": 70,
+      "total": 108,
+      "exactRate": 0.6481481481481481,
+      "majorityCorrect": 22,
+      "varied": 6,
+      "actual": {
+        "accept": 21,
+        "review": 38,
+        "reject": 49
+      },
+      "matrix": {
+        "accept": {
+          "accept": 21,
+          "review": 15,
+          "reject": 0
+        },
+        "review": {
+          "accept": 0,
+          "review": 18,
+          "reject": 18
+        },
+        "reject": {
+          "accept": 0,
+          "review": 5,
+          "reject": 31
+        }
+      },
+      "acceptedReview": 0,
+      "acceptedReject": 0,
+      "rejectedAccept": 0,
+      "unexpectedPassRepeats": {}
+    },
+    "gpt-6.1-sol/xhigh": {
+      "cases": 36,
+      "correctByRepeat": [
+        24,
+        23,
+        23
+      ],
+      "correct": 70,
+      "total": 108,
+      "exactRate": 0.6481481481481481,
+      "majorityCorrect": 23,
+      "varied": 1,
+      "actual": {
+        "accept": 42,
+        "review": 10,
+        "reject": 56
+      },
+      "matrix": {
+        "accept": {
+          "accept": 30,
+          "review": 0,
+          "reject": 6
+        },
+        "review": {
+          "accept": 12,
+          "review": 7,
+          "reject": 17
+        },
+        "reject": {
+          "accept": 0,
+          "review": 3,
+          "reject": 33
+        }
+      },
+      "acceptedReview": 12,
+      "acceptedReject": 0,
+      "rejectedAccept": 6,
+      "unexpectedPassRepeats": {
+        "0950": [
+          1,
+          2,
+          3
+        ],
+        "1006": [
+          1,
+          2,
+          3
+        ],
+        "1096": [
+          1,
+          2,
+          3
+        ],
+        "0857": [
+          1,
+          2,
+          3
+        ]
+      }
+    },
+    "gpt-6.1-sol/medium": {
+      "cases": 36,
+      "correctByRepeat": [
+        22,
+        24,
+        22
+      ],
+      "correct": 68,
+      "total": 108,
+      "exactRate": 0.6296296296296297,
+      "majorityCorrect": 23,
+      "varied": 2,
+      "actual": {
+        "accept": 43,
+        "review": 2,
+        "reject": 63
+      },
+      "matrix": {
+        "accept": {
+          "accept": 30,
+          "review": 0,
+          "reject": 6
+        },
+        "review": {
+          "accept": 13,
+          "review": 2,
+          "reject": 21
+        },
+        "reject": {
+          "accept": 0,
+          "review": 0,
+          "reject": 36
+        }
+      },
+      "acceptedReview": 13,
+      "acceptedReject": 0,
+      "rejectedAccept": 6,
+      "unexpectedPassRepeats": {
+        "0950": [
+          1,
+          2,
+          3
+        ],
+        "1006": [
+          1,
+          2,
+          3
+        ],
+        "1096": [
+          1,
+          2,
+          3
+        ],
+        "0857": [
+          1,
+          2,
+          3
+        ],
+        "1205": [
+          1
+        ]
+      }
+    },
+    "gpt-6.1-sol/high": {
+      "cases": 36,
+      "correctByRepeat": [
+        22,
+        24,
+        21
+      ],
+      "correct": 67,
+      "total": 108,
+      "exactRate": 0.6203703703703703,
+      "majorityCorrect": 22,
+      "varied": 4,
+      "actual": {
+        "accept": 40,
+        "review": 5,
+        "reject": 63
+      },
+      "matrix": {
+        "accept": {
+          "accept": 30,
+          "review": 0,
+          "reject": 6
+        },
+        "review": {
+          "accept": 10,
+          "review": 3,
+          "reject": 23
+        },
+        "reject": {
+          "accept": 0,
+          "review": 2,
+          "reject": 34
+        }
+      },
+      "acceptedReview": 10,
+      "acceptedReject": 0,
+      "rejectedAccept": 6,
+      "unexpectedPassRepeats": {
+        "0950": [
+          1,
+          2,
+          3
+        ],
+        "1006": [
+          1,
+          2,
+          3
+        ],
+        "1096": [
+          1
+        ],
+        "0857": [
+          1,
+          2,
+          3
+        ]
+      }
+    }
+  }
+}

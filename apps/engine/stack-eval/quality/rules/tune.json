@@ -1,0 +1,182 @@
+[
+  {
+    "id": "0050",
+    "unit": "mario/Enemy/Amenbo",
+    "job": "b09a2756-a84b-42e3-ad49-e208095ba76f",
+    "symbol": "init__7TAmenboFP12TLiveManager",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "accept",
+      "form": "context",
+      "verified": false
+    }
+  },
+  {
+    "id": "0902",
+    "unit": "mario/MoveBG/MapObjItem2",
+    "job": "01ec8eca-c3ce-4723-aa75-48a79b6f8560",
+    "symbol": "control__12TMushroom1upFv",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "review",
+      "form": "context",
+      "verified": false
+    }
+  },
+  {
+    "id": "0075",
+    "unit": "mario/Enemy/Kazekun",
+    "job": "45becab2-5a97-4311-9141-546aa051e15c",
+    "symbol": "reset__8TKazekunFv",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "reject",
+      "form": "split",
+      "verified": false
+    }
+  },
+  {
+    "id": "0425",
+    "unit": "mario/Enemy/killer",
+    "job": "a9ce368d-44fd-42b4-a62b-7a35df1229d8",
+    "symbol": "execute__21TNerveKillerExplosionCFP24TSpineBase<10TLiveActor>",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "review",
+      "form": "alias",
+      "verified": false
+    }
+  },
+  {
+    "id": "0747",
+    "unit": "mario/Map/MapMirror",
+    "job": "1da99090-da8c-41d4-9960-74d41da45aac",
+    "symbol": "setPlane__15TMirrorModelObjFv",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "reject",
+      "form": "alias",
+      "verified": false
+    }
+  },
+  {
+    "id": "0704",
+    "unit": "mario/MSound/MSoundBGM",
+    "job": "65146af2-a7bd-4701-9480-9fdba1753731",
+    "symbol": "init__5MSBgmFv",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "reject",
+      "form": "alias",
+      "verified": false
+    }
+  },
+  {
+    "id": "0640",
+    "unit": "mario/JSystem/JParticle/JPADrawVisitor",
+    "job": "ba95d963-d228-4524-a8e6-fff131e1345c",
+    "symbol": "dirTypePrevPtcl__FP15JPABaseParticleP14JPABaseEmitterRQ29JGeometry8TVec3<f>",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "review",
+      "form": "other",
+      "verified": false
+    }
+  },
+  {
+    "id": "1122",
+    "unit": "mario/Player/MarioReceiveMsg",
+    "job": "ca8dc4cc-d714-4037-91e2-fa9e8a43e402",
+    "symbol": "getGesso__6TMarioFP9THitActor",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "reject",
+      "form": "split",
+      "verified": false
+    }
+  },
+  {
+    "id": "0588",
+    "unit": "mario/GC2D/Guide",
+    "job": "daf9399b-6195-4e41-8421-899a2dfc261b",
+    "symbol": "resetObjects__6TGuideFv",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "accept",
+      "form": "loop",
+      "verified": false
+    }
+  },
+  {
+    "id": "0309",
+    "unit": "mario/Enemy/fruitsboat",
+    "job": "619e946d-914a-4d93-b939-a84d8d44bb25",
+    "symbol": "execute__24TNerveFruitsBoatBckTraceCFP24TSpineBase<10TLiveActor>",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "review",
+      "form": "alias",
+      "verified": false
+    }
+  },
+  {
+    "id": "0550",
+    "unit": "mario/Enemy/wireTrap",
+    "job": "b3f331bb-1977-488a-aa8d-2363c58651a4",
+    "symbol": "load__9TWireTrapFR20JSUMemoryInputStream",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "accept",
+      "form": "other",
+      "verified": false
+    }
+  },
+  {
+    "id": "0135",
+    "unit": "mario/Enemy/bosseel",
+    "job": "76d169c4-85f3-4783-97b3-edec3b0e4e44",
+    "symbol": "ExecBackNerve_Sub__FP24TSpineBase<10TLiveActor>f",
+    "label": 2,
+    "split": "tune",
+    "checked": true,
+    "verified": false,
+    "quality": {
+      "decision": "accept",
+      "form": "concept",
+      "verified": false
+    }
+  }
+]
