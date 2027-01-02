@@ -1,0 +1,5017 @@
+{
+  "0003": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0004": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0007": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0010": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0011": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0014": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0017": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0019": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0022": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0023": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0024": {
+    "decision": "accept",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0025": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0026": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0028": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0030": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0031": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0035": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0036": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0039": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0040": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0041": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0043": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0044": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0045": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0046": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false
+  },
+  "0047": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0048": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0049": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false
+  },
+  "0050": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0051": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0052": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0053": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0055": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0056": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0057": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0061": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0062": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0065": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0066": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0068": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0070": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "reject",
+      "neon": "accept"
+    }
+  },
+  "0071": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0072": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0073": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0074": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0075": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0076": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0077": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0080": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0081": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0082": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0084": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0085": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0086": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0090": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0091": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0092": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0093": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0094": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0095": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0096": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0098": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0101": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0102": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0106": {
+    "decision": "accept",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0108": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0111": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0113": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0115": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0118": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0121": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0122": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0123": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0124": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0125": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0126": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0127": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0128": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0129": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0130": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0131": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0132": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0133": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false
+  },
+  "0135": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0136": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0137": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0138": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0140": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0141": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0142": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0143": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0144": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0145": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0146": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0148": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0149": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0150": {
+    "decision": "accept",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0151": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0152": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0156": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0157": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0158": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0159": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0160": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0161": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0162": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0165": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0167": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0168": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0172": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0173": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0177": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0179": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0180": {
+    "decision": "reject",
+    "form": "concept",
+    "verified": false
+  },
+  "0183": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0184": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0190": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0194": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0195": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0199": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0201": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0202": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0205": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0206": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0209": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0212": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0213": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0215": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0216": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0217": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0222": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0224": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0225": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0229": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0230": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0231": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0232": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0233": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0235": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0236": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0238": {
+    "decision": "reject",
+    "form": "concept",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0239": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0240": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0241": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0242": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0243": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0244": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0245": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0246": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0247": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0248": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0249": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0250": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0251": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0252": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0253": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0258": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0262": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0263": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0264": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0265": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0267": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "accept"
+    }
+  },
+  "0269": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0270": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0272": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0273": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0274": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0276": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0277": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0278": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0279": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0280": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0281": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0283": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0284": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0285": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0286": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0287": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0288": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0292": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0294": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0295": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0296": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0297": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0298": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0299": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0300": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0301": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0305": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0307": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0309": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0312": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0313": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0316": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0317": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0319": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0326": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0327": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0328": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0329": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0330": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0332": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0333": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0334": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0336": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0337": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0338": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0339": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0343": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0347": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0348": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0352": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0355": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0357": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0358": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0359": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0361": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0362": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0364": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0365": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0368": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0369": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0371": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0373": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0374": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0377": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0378": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0379": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0380": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0381": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0382": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0383": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0384": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0385": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0386": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0387": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0388": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0389": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0390": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0391": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0392": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "accept"
+    }
+  },
+  "0395": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0398": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0399": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0400": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0402": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0403": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0404": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0405": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0406": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0407": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0409": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0415": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0417": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0418": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0419": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "accept"
+    }
+  },
+  "0421": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0422": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0425": {
+    "decision": "accept",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0426": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0427": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0428": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0429": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0431": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0433": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0434": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0436": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0437": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0438": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0439": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0440": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0441": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0442": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "accept"
+    }
+  },
+  "0443": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0448": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0449": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0450": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0451": {
+    "decision": "accept",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0454": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0455": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0460": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0461": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0462": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0463": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0464": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0465": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0468": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0470": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0472": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0474": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0475": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0476": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0478": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0479": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0480": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0481": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0484": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0485": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0487": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0488": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0489": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0490": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0493": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0495": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0497": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0499": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0500": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0505": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0509": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0511": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0512": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0515": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0521": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0523": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0526": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0527": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0528": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0530": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0534": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0536": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0537": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0542": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0543": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0546": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "accept"
+    }
+  },
+  "0547": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0548": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0549": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0550": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0552": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0554": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0557": {
+    "decision": "reject",
+    "form": "concept",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0564": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0565": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0566": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0567": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0568": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0570": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0571": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0572": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0573": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0574": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0575": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0576": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0577": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0581": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0583": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0587": {
+    "decision": "reject",
+    "form": "concept",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0588": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0591": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0593": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0594": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0596": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0597": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0600": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0601": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0602": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0603": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0604": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0605": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0606": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0609": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0610": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0611": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0615": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0616": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0617": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0620": {
+    "decision": "reject",
+    "form": "concept",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0622": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0623": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0624": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0625": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0626": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0627": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0630": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0633": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0634": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0635": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0636": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0637": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0638": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0639": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0640": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0641": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0642": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0643": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0644": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0645": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0646": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0647": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0648": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0649": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0651": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0652": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0653": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0655": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0659": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0660": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0661": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0663": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0664": {
+    "decision": "reject",
+    "form": "loop",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0669": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0671": {
+    "decision": "reject",
+    "form": "loop",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0675": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0676": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0685": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0686": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0687": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0688": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0691": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0692": {
+    "decision": "reject",
+    "form": "loop",
+    "verified": false
+  },
+  "0693": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0694": {
+    "decision": "accept",
+    "form": "split",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0695": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0696": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0698": {
+    "decision": "accept",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0699": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0701": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0702": {
+    "decision": "accept",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0704": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0706": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0707": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0708": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0711": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0712": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0713": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0715": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0722": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0725": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0726": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0728": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0730": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0731": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0732": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0733": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0734": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0735": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0736": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0737": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0738": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0739": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0740": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0741": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0742": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0744": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0745": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0746": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0747": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0749": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0751": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0754": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0755": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0757": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0758": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0759": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0760": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0762": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0766": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0767": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0769": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0771": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0772": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0775": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0776": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0778": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0779": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0781": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "0782": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0784": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0785": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0786": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0787": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0788": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0789": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0791": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0792": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0793": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0796": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0797": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0798": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0799": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0800": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0801": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0804": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0805": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0806": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0807": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0808": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0809": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0811": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0812": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0813": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "accept"
+    }
+  },
+  "0814": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0817": {
+    "decision": "accept",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0818": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0820": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0823": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0824": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0825": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0829": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0830": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0833": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0836": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0837": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0838": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0840": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0841": {
+    "decision": "accept",
+    "form": "loop",
+    "verified": false
+  },
+  "0843": {
+    "decision": "reject",
+    "form": "loop",
+    "verified": false
+  },
+  "0845": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0846": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0847": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0849": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0850": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0851": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0853": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0855": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0857": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0858": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0861": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0863": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0864": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0865": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0866": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0867": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0870": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0872": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0873": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0875": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0878": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0879": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0880": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0881": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0882": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0885": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0886": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0887": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0888": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0891": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0892": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0893": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0894": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0898": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0899": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0900": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0902": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0904": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0907": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0912": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0915": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0916": {
+    "decision": "reject",
+    "form": "loop",
+    "verified": false
+  },
+  "0917": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0920": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false
+  },
+  "0921": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0923": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false
+  },
+  "0924": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0925": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0926": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0928": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0929": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0930": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0932": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0933": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0934": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0935": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0937": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "0940": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0942": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0944": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "0945": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0946": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0947": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0948": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0949": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0950": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0951": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0952": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0953": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0955": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0956": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0958": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0959": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0960": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "0961": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0963": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0965": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "0970": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0972": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0974": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "0977": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0978": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "0981": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "0985": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0986": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0988": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0990": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0991": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0992": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0994": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "0996": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1001": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1002": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1004": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "1006": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1008": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1010": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1011": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "1012": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "1013": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1015": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1016": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1021": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1023": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "1026": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1027": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1028": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1030": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1032": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "1033": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "1034": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1035": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1038": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1044": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1045": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1046": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1047": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1048": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1049": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1050": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "1051": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "1052": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "1055": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1056": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1057": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1058": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "1059": {
+    "decision": "accept",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1060": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1065": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1066": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1069": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "1077": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1083": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "accept"
+    }
+  },
+  "1084": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1085": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1086": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1091": {
+    "decision": "reject",
+    "form": "flag",
+    "verified": false
+  },
+  "1092": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1096": {
+    "decision": "reject",
+    "form": "concept",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1097": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "1102": {
+    "decision": "reject",
+    "form": "concept",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1104": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1107": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1112": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1113": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1116": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1117": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "1118": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "1120": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "1122": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "1124": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "1125": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "1126": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1127": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "1128": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "1129": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1130": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "1131": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "1133": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1134": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1136": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1138": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1140": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "1141": {
+    "decision": "reject",
+    "form": "context",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1142": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "1143": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1146": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1147": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1149": {
+    "decision": "accept",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1150": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1152": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "1153": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1154": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "1155": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "1156": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1157": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "1161": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1162": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1163": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1165": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1169": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "1170": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "accept"
+    }
+  },
+  "1171": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "1172": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1173": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "1174": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "1175": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false
+  },
+  "1176": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1177": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1180": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1181": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1182": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1183": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1184": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1185": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1186": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1187": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1188": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "1189": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1190": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "1191": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "1192": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "1193": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "1194": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1195": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1200": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1201": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1203": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1205": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1206": {
+    "decision": "accept",
+    "form": "alias",
+    "verified": false
+  },
+  "1208": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1211": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1212": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1214": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "1215": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1216": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "1217": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1218": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1219": {
+    "decision": "reject",
+    "form": "split",
+    "verified": false
+  },
+  "1220": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "1221": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1222": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1223": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1224": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1225": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1226": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1227": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1228": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1229": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "1230": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1231": {
+    "decision": "reject",
+    "form": "other",
+    "verified": false
+  },
+  "1232": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "1233": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false
+  },
+  "1236": {
+    "decision": "accept",
+    "form": "concept",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "1238": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "reject"
+    }
+  },
+  "1243": {
+    "decision": "accept",
+    "form": "context",
+    "verified": false
+  },
+  "1244": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false
+  },
+  "1245": {
+    "decision": "reject",
+    "form": "alias",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "reject",
+      "neon": "reject"
+    }
+  },
+  "1250": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "accept",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  },
+  "1251": {
+    "decision": "accept",
+    "form": "other",
+    "verified": false,
+    "council": {
+      "fable": "reject",
+      "astra": "accept",
+      "neon": "accept"
+    }
+  }
+}

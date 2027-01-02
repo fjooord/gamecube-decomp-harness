@@ -7,6 +7,7 @@ import { resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { version } from "../agent"
 import { listen } from "../mcp"
+import { binaryBase, binaryPrompt } from "./binary"
 import { rubricPrompt } from "./quality"
 import { cases, file, loadArchive, prepare, ReplayError, sha } from "./inputs"
 import { panel } from "./matrix"
@@ -36,13 +37,14 @@ function options() {
   } })
   if (!v.out || !v.image || !v.game || !v.objects || !!v.db === !!v.archive ||
       [v.id, v.split, v.all].filter(x => x !== undefined).length !== 1)
-    throw new Error("Use --out NEW --image IMAGE --game ORIGINAL --objects GIT_DIR (--db DB | --archive JSON) (--id ID | --split tune|held | --all) [--cases FILE] [--repeat N] [--parallel N] [--rubric evidence|quality] [--panel low|medium|xhigh|sol-low|sol-high] [--run]")
+    throw new Error("Use --out NEW --image IMAGE --game ORIGINAL --objects GIT_DIR (--db DB | --archive JSON) (--id ID | --split tune|held | --all) [--cases FILE] [--repeat N] [--parallel N] [--rubric evidence|quality|binary-base|binary] [--panel low|medium|xhigh|sol-low|sol-high] [--run]")
   const repeat = Number(v.repeat ?? 1), parallel = Number(v.parallel ?? 1)
   if (![repeat, parallel].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error("Expected positive counts")
   const rubric = v.rubric ?? "evidence"
-  const prompt = rubricPrompt(rubric)
+  const binary = rubric === "binary-base" || rubric === "binary"
+  const prompt = rubric === "binary-base" ? binaryBase : rubric === "binary" ? binaryPrompt : rubricPrompt(rubric)
   if (v.panel !== undefined && rubric !== "quality") throw new Error("--panel requires --rubric quality")
-  const models = panel(v.panel)
+  const models = binary ? [{ model: "claude-opus-5-6", effort: "low" }] as const : panel(v.panel)
   const raw = readFileSync(v.cases ?? resolve(import.meta.dir, "cases.json"), "utf8")
   const entries = Schema.decodeUnknownSync(Schema.fromJsonString(cases))(raw)
   if (new Set(entries.map(c => String(c.id))).size !== entries.length) throw new Error("Duplicate case id")
@@ -55,6 +57,8 @@ function options() {
   }
   const selected = entries.filter(c => v.all || c.split === v.split || String(c.id) === v.id)
   if (!selected.length) throw new Error("Empty selection")
+  if (binary && selected.some(c => c.label !== 2 || c.quality))
+    throw new Error("Binary replay needs checked rewrite IDs with targets stored separately")
   if (rubric === "quality" && selected.some(c => c.label !== 2 || !c.quality))
     throw new Error("Quality replay requires checked rewrite cases with a separate quality decision")
   if (new Set(selected.map(c => c.job)).size !== selected.length) throw new Error("Select one case per checked job")
@@ -67,7 +71,7 @@ function options() {
 const sources = [
   "../agent.ts", "../review.ts", "../review-cli.ts", "../pair.ts", "../frame-parts.ts", "../tools.ts",
   "../inspection.ts", "../mcp.ts", "../facts.ts", "../model.ts", "../gateway.ts", "../sandbox.ts",
-  "../measure/build.py", "../measure/origin.ts", "prepare.py", "archive.py", "cli.ts", "inputs.ts", "replay.ts", "quality.ts", "matrix.ts"
+  "../measure/build.py", "../measure/origin.ts", "prepare.py", "archive.py", "cli.ts", "inputs.ts", "replay.ts", "quality.ts", "matrix.ts", "binary.ts"
 ]
 const message = (cause: Cause.Cause<unknown>) => {
   const failure = Cause.squash(cause)

@@ -1,8 +1,12 @@
 # Source-quality replay
 
-See the [new rules and actual review counts](rules/RESULTS.md) and the [earlier comparison of 12 settings](expansion/RESULTS.md).
-The latest round adds 36 held-out patches to the previous 72. The same 12 tuning cases are counted once.
-The candidate scored lower on fresh cases. The offline command retains its prior wording.
+Use [binary source quality](binary/README.md) and its [results](binary/RESULTS.md) for current decisions. The separate unattended gate still requires evidence.
+
+## Archived three-way experiments
+
+See the [three-way rules and referral counts](rules/RESULTS.md) and the [earlier comparison of 12 settings](expansion/RESULTS.md).
+The last three-way round added 36 held-out patches to the previous 72. The same 12 tuning cases are counted once.
+The candidate scored lower on fresh cases. The historical command retains its prior wording.
 
 This offline review asks which edits a C++ maintainer would keep at an unchanged match score. The unattended evidence gate and its dashboard preview keep their existing rules.
 

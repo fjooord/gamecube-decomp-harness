@@ -1,0 +1,482 @@
+[
+  {
+    "id": "0593",
+    "job": "923c60f4-6c01-46f4-b2ed-d48f4104746d",
+    "symbol": "adjust__17TOptionRumbleUnitFv",
+    "unit": "mario/GC2D/Option",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0907",
+    "job": "65ee30a4-7fbc-4628-b466-2ba80f0f090d",
+    "symbol": "joinToGroup__11TMapObjBaseFPCcP9THitActor",
+    "unit": "mario/MoveBG/MapObjLib",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0741",
+    "job": "41130042-3c51-4dbc-a5e5-304f551d6242",
+    "symbol": "addCheckDataToGrid__17TMapCollisionDataFP12TBGCheckDatai",
+    "unit": "mario/Map/MapMakeList",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0775",
+    "job": "5990ed82-61be-4590-8b74-753960dc53a8",
+    "symbol": "perform__8TShimmerFUlPQ26JDrama9TGraphics",
+    "unit": "mario/Map/Shimmer",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0004",
+    "job": "bca619fc-ae15-445d-9be1-2091571fc305",
+    "symbol": "execute__23TNerveAnimalGraphWanderCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Animal/AnimalNerve",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0031",
+    "job": "71fbf120-4d8a-4c14-a70a-df4eefda9768",
+    "symbol": "SMS_IsInSameCameraCube__FRC3Vec",
+    "unit": "mario/Camera/CubeManagerBase",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0070",
+    "job": "091e3c7b-c312-407c-bafd-51e857f516ea",
+    "symbol": "setDamageFog___22TBossHanachanPartsBaseFPQ26JDrama9TGraphics",
+    "unit": "mario/Enemy/BossHanachanParts",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0754",
+    "job": "96ce6f94-4346-40d9-87bb-5a1a2f772166",
+    "symbol": "getPointPosOnWire__8TMapWireCFfPQ29JGeometry8TVec3<f>",
+    "unit": "mario/Map/MapWire",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "1085",
+    "job": "769b3aad-8241-46b7-b5f5-bde639fc7400",
+    "symbol": "perform__12TMarioEffectFUlPQ26JDrama9TGraphics",
+    "unit": "mario/Player/MarioEffect",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0253",
+    "job": "06e86908-64ab-45ef-9639-3a7922b84095",
+    "symbol": "perform__10TConductorFUlPQ26JDrama9TGraphics",
+    "unit": "mario/Enemy/conductor",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0003",
+    "job": "e9ae5fe8-6ef9-4c20-bc75-73dee75377b2",
+    "symbol": "resetRandomCurPathNode__11TAnimalBaseFv",
+    "unit": "mario/Animal/AnimalBase",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0010",
+    "job": "3712a56e-36ac-4946-938c-3912dad7490d",
+    "symbol": "execute__28TNerveAnimalBirdChangeToCoinCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Animal/Bird",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "1069",
+    "job": "3569351f-1287-4b2f-a024-c044f57a180f",
+    "symbol": "decHP__6TMarioFi",
+    "unit": "mario/Player/MarioCollision",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "1243",
+    "job": "7490aff3-8a13-40d2-a9d5-9b15b7353d77",
+    "symbol": "fireGetBlueCoin__12TMarDirectorFP5TCoin",
+    "unit": "mario/System/MarDirectorEvent",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0771",
+    "job": "46617956-f3b8-486c-933e-c15d1d03dae1",
+    "symbol": "load__17TPollutionManagerFR20JSUMemoryInputStream",
+    "unit": "mario/Map/PollutionManager",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0634",
+    "job": "3cc809b7-76ef-4897-bea0-2a85c5cb9a37",
+    "symbol": "startRendering__Q26JDrama8TDisplayFv",
+    "unit": "mario/JSystem/JDrama/JDRDisplay",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "1140",
+    "job": "b93919d1-71e6-4984-9500-deb7db8bca96",
+    "symbol": "wireHanging__6TMarioFv",
+    "unit": "mario/Player/MarioSpecial",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0098",
+    "job": "99be3ea7-ad42-4034-b6f3-432102f268cd",
+    "symbol": "startFall__18TSleepBossHanachanFfff",
+    "unit": "mario/Enemy/SleepBossHanachan",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0267",
+    "job": "011c4a13-9039-465b-83cb-da00e78ef000",
+    "symbol": "doShortCut__11TSpineEnemyFv",
+    "unit": "mario/Enemy/enemy",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0040",
+    "job": "393836a3-3ebc-4076-8116-60775ed27ead",
+    "symbol": "load__7TSunMgrFR20JSUMemoryInputStream",
+    "unit": "mario/Camera/sunmgr",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "1097",
+    "job": "38d2b2b9-f0c6-4f74-a92a-ad779103a1d5",
+    "symbol": "drawSyncCallback__6TMarioFUs",
+    "unit": "mario/Player/MarioMain",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0091",
+    "job": "5d24cca8-6870-483f-a140-d71565fccaba",
+    "symbol": "calcRootMatrix__8TKumokunFv",
+    "unit": "mario/Enemy/Kumokun",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0762",
+    "job": "ff0a6065-dd58-45c0-b616-234d5a13bc1e",
+    "symbol": "calcViewMtx__22TPollutionCounterLayerFv",
+    "unit": "mario/Map/PollutionCount",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0603",
+    "job": "a516afbe-086f-421d-a42b-67c0c9b84584",
+    "symbol": "perform__9TSunShineFUlPQ26JDrama9TGraphics",
+    "unit": "mario/GC2D/SunGlass",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0633",
+    "job": "331285a4-4122-4a25-9c79-4dcc6c9bc36d",
+    "symbol": "perform__Q26JDrama12TPolarCameraFUlPQ26JDrama9TGraphics",
+    "unit": "mario/JSystem/JDrama/JDRCamera",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "1157",
+    "job": "17234d7e-449c-4964-bc3d-a5d7c7eba7ae",
+    "symbol": "makeDL__14TSplashManagerCFPQ26JDrama9TGraphics",
+    "unit": "mario/Player/SplashManager",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0596",
+    "job": "27995556-c3e8-4a7e-8a47-904ca24b1601",
+    "symbol": "disappearWindow__11TPauseMenu2Fv",
+    "unit": "mario/GC2D/PauseMenu2",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0024",
+    "job": "04968f36-00a7-45cc-af72-0b7b0346653f",
+    "symbol": "calcNoticeTargetYrot___15CPolarSubCameraFRC3Vec",
+    "unit": "mario/Camera/CameraNotice",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0600",
+    "job": "f429cabf-dc1e-415e-a971-5bf3df6d0a8e",
+    "symbol": "perform__11TSelectGradFUlPQ26JDrama9TGraphics",
+    "unit": "mario/GC2D/SelectMenu",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0591",
+    "job": "ccb2da94-cfc8-4503-8e02-5487216cfc42",
+    "symbol": "parseBlock__14TMessageLoaderFUlUlPv",
+    "unit": "mario/GC2D/MessageLoader",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "1051",
+    "job": "15bb2718-2f1d-4302-b940-0e8ba25038f6",
+    "symbol": "setIndividualDifference___8TBaseNPCFR20JSUMemoryInputStream",
+    "unit": "mario/NPC/NpcInitPrg",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0505",
+    "job": "6189f8cd-c282-4078-8eac-b292efc046e1",
+    "symbol": "calcRootMatrix__9TTamaNokoFv",
+    "unit": "mario/Enemy/tamaNoko",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0935",
+    "job": "fc6f6672-6672-468c-87cc-7d5cd8784153",
+    "symbol": "newUniqueObjByName__FPCc",
+    "unit": "mario/MoveBG/MapObjManager",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0623",
+    "job": "a14b5606-8f4f-4b60-978b-d27953a1f6d1",
+    "symbol": "checkPlayingStream__8JAIBasicFv",
+    "unit": "mario/JSystem/JAudio/JAInterface/JAIGFrameStream",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0659",
+    "job": "b146e4b2-0d7b-451f-8f0b-d1e749b87e0d",
+    "symbol": "affect__14JPAVortexFieldFP11JPAParticle",
+    "unit": "mario/JSystem/JParticle/JPAField",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0900",
+    "job": "9f982480-6c98-4c2a-849e-df7949c93ce1",
+    "symbol": "initActorData__11TMapObjBaseFv",
+    "unit": "mario/MoveBG/MapObjInit",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0749",
+    "job": "5ab7ad5b-2102-47a7-b4c7-13393e1128b1",
+    "symbol": "init__13TMapStaticObjFPCc",
+    "unit": "mario/Map/MapStaticObject",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0712",
+    "job": "6397d922-5ca5-437f-bee5-a5c2f37d8c84",
+    "symbol": "initMare__Fv",
+    "unit": "mario/Map/Map",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0772",
+    "job": "b92acafd-7942-4642-8cfd-d19ad0a84303",
+    "symbol": "getDepthFromMap__13TPollutionObjFii",
+    "unit": "mario/Map/PollutionObj",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "1250",
+    "job": "4a148652-d165-435a-978e-2843e86b19e1",
+    "symbol": "read__13TMarioGamePadFv",
+    "unit": "mario/System/MarioGamePad",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0552",
+    "job": "26dd8c0e-d8eb-4bb1-ba1d-df2e6ba59b86",
+    "symbol": "execute__17TNerveYumboAttackCFP24TSpineBase<10TLiveActor>",
+    "unit": "mario/Enemy/yunbo",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0438",
+    "job": "994ed5f1-9adf-41b5-ab27-d37a705b96aa",
+    "symbol": "makeCollisionPositions__17TKoopaJrSubmarineFv",
+    "unit": "mario/Enemy/koopajr",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0626",
+    "job": "26a55ee3-8ab9-45fc-bd91-8d50d234c71e",
+    "symbol": "updateAll__Q28JASystem11TDSPChannelFv",
+    "unit": "mario/JSystem/JAudio/JASystem/JASDSPChannel",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0661",
+    "job": "06133dad-cc72-421a-b5c4-dd139c81fd14",
+    "symbol": "JPAConvertFixVecToFloatVec__FRQ29JGeometry8TVec3<f>RCQ29JGeometry8TVec3<s>",
+    "unit": "mario/JSystem/JParticle/JPAMath",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0813",
+    "job": "0cb9a67b-c28a-4841-b96a-82ee59931606",
+    "symbol": "resetNozzleBoxesModel__12TItemManagerFi",
+    "unit": "mario/MoveBG/ItemManager",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0840",
+    "job": "023bd880-4b9b-464b-b477-6e14571c0e57",
+    "symbol": "setUpCurrentMapCollision__11TMapObjBaseFv",
+    "unit": "mario/MoveBG/MapObjBase",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0725",
+    "job": "e11e55bd-0c4e-4d21-8413-daaf656010a7",
+    "symbol": "setUp__17TMapCollisionWarpFv",
+    "unit": "mario/Map/MapCollisionEntry",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  },
+  {
+    "id": "0788",
+    "job": "81c02ae6-bd0a-4a54-89f0-32a3261fbeae",
+    "symbol": "drawShadowVolume__19TMBindShadowManagerFbP16TAlphaShadowQuad",
+    "unit": "mario/MarioUtil/ShadowUtil",
+    "checked": true,
+    "label": 2,
+    "split": "held",
+    "verified": false
+  }
+]
