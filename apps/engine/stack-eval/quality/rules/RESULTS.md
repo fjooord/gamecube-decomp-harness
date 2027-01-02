@@ -6,6 +6,14 @@ Both versions blocked all 72 Review or Reject attempts on the fresh set. That co
 
 The prior pair’s majority vote matched the target on 23 of 36 patches. The candidate matched 21. Five prior decisions and six candidate decisions varied across runs. The candidate missed at least one repeat on 17 patches.
 
+## Why the score fell
+
+The candidate sent 36 decisions to Review. The readers disagreed 32 times and explicitly requested Review together four times. Previously those counts were 41 and 14. Most referrals still reflect disagreement.
+
+The entire loss of four useful approvals came from five patches meant to clarify context. The prior pair accepted four of 15 attempts. The candidate deferred 13 and rejected two. This group includes mixed edits. In 0102 both readers valued a shared scale, but one also questioned a cast from raw matrix storage. In 0019 the readers differed on whether calling a local the carrier explained its role. A blanket exception for a helpful name would miss that distinction.
+
+The candidate moved 13 more borderline decisions to Reject. Six involved aliases, four involved context and three involved other rewrites. Neither version accepted a borderline edit on the fresh set.
+
 ## What changed
 
 The [candidate](quality.ts.txt) asks what a reader loses when the edit is reversed. It distinguishes uniform iteration from duplication, useful calculation stages from gratuitous splits and clarity from renaming. It reserves Review for unresolved risks and debatable gains. Both readers must agree, with adequate supporting facts, to accept. A disagreement or hold goes to Review.
